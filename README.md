@@ -1,0 +1,294 @@
+# bitAI (BTAI)
+
+Decentralized Layer-1 blockchain on the Polkadot SDK (Substrate) with **Proof of Useful Work** consensus. GPU miners train AI models, validators check proofs, and rewards are split according to Fair Launch rules.
+
+Source code: [https://github.com/Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain)
+
+Technical specification: [ARCHITECTURE.md](./ARCHITECTURE.md)
+
+## Clone
+
+```sh
+git clone https://github.com/Bored-dot/bitai-chain.git
+cd bitai-chain
+```
+
+## Fair Launch
+
+- **0 pre-mine.** Genesis starts with 0 BTAI in circulation. Tokens are created only as round rewards.
+- **100,000,000 BTAI** maximum supply, 12 decimals, locked in the runtime.
+- Reward split for each AI round (50 blocks): **84% miners / 15% validators / 1% founder**.
+- Initial reward: 100 BTAI per round, then a halving every 210,000 rounds.
+- Mainnet genesis has no `sudo` key.
+- For the first 10,000 blocks, miners do not need a bond. After that, `MinerBond` is 1,000 BTAI.
+- New tokens mature for 100 blocks before they can be spent.
+
+Public RPC: `wss://rpc.bitai.network`  
+Local RPC: `ws://127.0.0.1:9944`
+
+## Repository structure
+
+| Directory | Role |
+| --- | --- |
+| [`/node`](./node) | Node, P2P network, chain spec (dev / local / mainnet) |
+| [`/runtime`](./runtime) | Tokenomics, rounds, pallet wiring |
+| [`/pallets/bitai-pouw`](./pallets/bitai-pouw) | PoUW: DAA, Commit-Reveal, PoL, VRAM tiers |
+| [`/miner-client`](./miner-client) | Python miner/validator (PyTorch, CUDA/CPU, Docker) |
+| [`/website`](./website) | Public single-page site with live network status |
+
+The node binary name remains `solochain-template-node` (inherited from the template).
+
+## Prerequisites
+
+### Node (Rust)
+
+- Rust stable + `wasm32-unknown-unknown` (`rustup` according to [`env-setup/rust-toolchain.toml`](./env-setup/rust-toolchain.toml))
+- Ubuntu/Debian:
+
+```sh
+sudo apt update
+sudo apt install -y git clang curl libssl-dev llvm libudev-dev protobuf-compiler pkg-config
+```
+
+Details: [docs/rust-setup.md](./docs/rust-setup.md)
+
+### Miner (Python or Docker)
+
+- Python 3.10+ **or** Docker
+- For GPU: NVIDIA driver; for Docker GPU also [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+- Without a GPU the client runs on CPU
+
+## Starting the node
+
+From the repository root:
+
+```sh
+cargo build --release
+```
+
+### Local development chain (`--dev`)
+
+Does not persist state, uses Alice/Bob, suitable for testing the miner:
+
+```sh
+./target/release/solochain-template-node --dev --rpc-cors all
+```
+
+RPC WebSocket: `ws://127.0.0.1:9944`  
+P2P: `30333`
+
+Clear development state:
+
+```sh
+./target/release/solochain-template-node purge-chain --dev
+```
+
+Persistent local state:
+
+```sh
+mkdir -p my-chain-state
+./target/release/solochain-template-node --dev --base-path ./my-chain-state --rpc-cors all
+```
+
+### Local testnet (Alice + Bob)
+
+```sh
+./target/release/solochain-template-node --chain local --alice --rpc-cors all
+```
+
+Second node:
+
+```sh
+./target/release/solochain-template-node --chain local --bob --port 30334 --rpc-port 9934 --ws-port 9945
+```
+
+### Public / mainnet node
+
+The mainnet chain spec is Fair Launch (0 pre-mine, no sudo). The bootnode list is still empty until a public seed is entered in [`node/src/chain_spec.rs`](./node/src/chain_spec.rs).
+
+```sh
+./target/release/solochain-template-node \
+  --chain bitai \
+  --base-path /var/lib/bitai \
+  --name bitai-validator-1 \
+  --validator \
+  --rpc-cors all
+```
+
+For the explorer and website, the node must listen on WebSocket. Do not expose `--rpc-methods unsafe` on the public internet.
+
+Node Docker image (existing root `Dockerfile`):
+
+```sh
+docker build -t bitai-node .
+docker run --rm -p 9944:9944 -p 30333:30333 bitai-node --dev --rpc-external --ws-external --rpc-cors all
+```
+
+Command overview:
+
+```sh
+./target/release/solochain-template-node -h
+```
+
+Polkadot.js Apps (local):  
+[https://polkadot.js.org/apps/?rpc=ws%3A%2F%2F127.0.0.1%3A9944](https://polkadot.js.org/apps/?rpc=ws%3A%2F%2F127.0.0.1%3A9944)
+
+## Starting the miner
+
+The miner connects to the node, registers an account, trains a seeded model, and submits Commit-Reveal proofs. Artifacts go to `miner-client/artifacts/` and are exclusively `.safetensors`.
+
+### Docker — one command
+
+Any miner with Docker:
+
+```sh
+cd miner-client
+cp .env.example .env
+# edit BITAI_SURI (mnemonic, URI, or 0x seed)
+./docker-start.sh
+```
+
+`docker-start.sh` selects an NVIDIA GPU if `nvidia-smi` and the Docker NVIDIA runtime work; otherwise CPU.
+
+Manually:
+
+```sh
+cd miner-client
+# CPU, any machine
+BITAI_SURI='your twelve word mnemonic here' docker compose --profile cpu up --build
+
+# NVIDIA GPU
+BITAI_SURI='your twelve word mnemonic here' docker compose --profile gpu up --build
+```
+
+The default RPC in Docker is `wss://rpc.bitai.network`. For a local node:
+
+```sh
+BITAI_URL=ws://host.docker.internal:9944 BITAI_SURI=//Alice docker compose --profile cpu up --build
+```
+
+`BITAI_SURI` must be able to sign. An SS58 address alone is not enough. Use `//Alice` only on a `--dev` chain. Do not commit `.env`.
+
+### Python venv
+
+The node must already be listening on `ws://127.0.0.1:9944`.
+
+```sh
+cd miner-client
+chmod +x start-miner.sh
+./start-miner.sh //Alice
+```
+
+Roles:
+
+```sh
+BITAI_ROLE=miner ./start-miner.sh //Alice
+BITAI_ROLE=validator ./start-miner.sh //Bob
+```
+
+Manually:
+
+```sh
+source .venv/bin/activate
+python miner.py --url ws://127.0.0.1:9944 --suri //Alice --role both
+```
+
+Public network:
+
+```sh
+python miner.py --url wss://rpc.bitai.network --suri "your mnemonic" --role miner
+```
+
+More: [miner-client/README.md](./miner-client/README.md)
+
+## Wallet (Talisman / SubWallet)
+
+1. Install [Talisman](https://www.talisman.xyz/) or [SubWallet](https://www.subwallet.app/).
+2. Add a custom network:
+   - RPC: `wss://rpc.bitai.network` (locally: `ws://127.0.0.1:9944`)
+   - Token: `BTAI`, 12 decimals
+   - SS58: `42`
+3. For mining, the miner needs the mnemonic / seed of the same account, not only the public address.
+
+## Website
+
+The static page is in [`website/index.html`](./website/index.html): overview, Fair Launch, 3 steps to start mining, and live network status.
+
+```sh
+cd website
+python3 -m http.server 8080
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). Status first tries `ws://127.0.0.1:9944`, then `wss://rpc.bitai.network`. Start the local node with `--rpc-cors all`. HTTPS hosting cannot call `ws://` (mixed content); in that case use the public `wss://` RPC.
+
+## Testing the project
+
+### 1. Rust tests
+
+```sh
+cargo test
+```
+
+PoUW pallet only:
+
+```sh
+cargo test -p pallet-bitai-pouw
+```
+
+### 2. Node produces blocks
+
+```sh
+./target/release/solochain-template-node --dev --rpc-cors all
+```
+
+In another terminal:
+
+```sh
+curl -H "Content-Type: application/json" \
+  -d '{"id":1,"jsonrpc":"2.0","method":"system_health","params":[]}' \
+  http://127.0.0.1:9944
+```
+
+Expect JSON with `peers` and `isSyncing`.
+
+### 3. Miner on a local chain
+
+With a `--dev` node running:
+
+```sh
+cd miner-client
+./start-miner.sh //Alice
+```
+
+The log should show hardware detection, the active round, `commit_proof`, and `reveal_proof`. Files: `miner-client/artifacts/round_<n>/model.safetensors`.
+
+Short one-round test:
+
+```sh
+python miner.py --url ws://127.0.0.1:9944 --suri //Alice --role both --max-rounds 1
+```
+
+### 4. Docker miner (CPU)
+
+```sh
+cd miner-client
+BITAI_URL=ws://host.docker.internal:9944 BITAI_SURI=//Alice BITAI_ROLE=both \
+  docker compose --profile cpu up --build
+```
+
+On Linux without Docker Desktop, if `host.docker.internal` does not work, use the host IP or `network_mode: host` with `BITAI_URL=ws://127.0.0.1:9944`.
+
+### 5. Web status
+
+Start the node and `python3 -m http.server 8080` in `website/`. The **Live network status** card should show the chain name and an increasing block number.
+
+## Useful notes
+
+- Runtime difficulty starts at 1,000 iterations per round; the DAA adjusts it every 20 rounds.
+- The client rejects `.pkl`, `.pt`, and other pickle formats.
+- For the first 10,000 blocks, `open_miner_account` can open an account with 0 BTAI.
+- Alice and Bob are pre-funded only on `--dev` / `local` genesis, not on mainnet.
+
+## License
+
+See [LICENSE](./LICENSE).

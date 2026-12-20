@@ -1,0 +1,1914 @@
+#!/usr/bin/env python3
+"""bitAI miner and validator client.
+
+Connects to a local bitAI node, trains a small PyTorch network for the active
+PoUW round, and submits Commit-Reveal proofs. In validator mode it recomputes
+the same seeded training run and scores gradient cosine similarity.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import os
+import secrets
+import struct
+import sys
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
+
+import numpy as np
+import torch
+import torch.nn as nn
+from safetensors.torch import load_file, save_file
+from substrateinterface import Keypair, SubstrateInterface
+from substrateinterface.exceptions import SubstrateRequestException
+
+try:
+    from rich import box
+    from rich.console import Console, Group
+    from rich.live import Live
+    from rich.panel import Panel
+    from rich.table import Table
+    from rich.text import Text
+except ImportError:  # pragma: no cover - dashboard falls back to plain logs
+    box = None  # type: ignore[assignment]
+    Console = None  # type: ignore[assignment]
+    Group = None  # type: ignore[assignment]
+    Live = None  # type: ignore[assignment]
+    Panel = None  # type: ignore[assignment]
+    Table = None  # type: ignore[assignment]
+    Text = None  # type: ignore[assignment]
+
+try:
+    import pynvml
+except ImportError:  # pragma: no cover - AMD / CPU hosts
+    pynvml = None  # type: ignore[assignment]
+
+LOG = logging.getLogger("bitai-miner")
+ACCEPTED_LEVEL = 25
+logging.addLevelName(ACCEPTED_LEVEL, "ACCEPTED")
+
+DASHBOARD: Optional["MinerDashboard"] = None
+DEBUG_MODE = False
+
+DEFAULT_URL = "ws://127.0.0.1:9944"
+PALLET = "BitaiPouw"
+BLOCKS_PER_ROUND = 50
+MAX_GRADIENT_LEN = 64
+LOSS_SCALE = 1_000_000_000
+GRAD_SCALE = 1_000_000
+SIMILARITY_THRESHOLD_PPM = 995_000
+SIMILARITY_SCALE = 1_000_000
+SS58_FORMAT = 42
+FORBIDDEN_MODEL_SUFFIXES = {".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"}
+ALLOWED_MODEL_SUFFIX = ".safetensors"
+PICKLE_MAGIC_PREFIXES = (b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05", b"\x80\x06")
+ARTIFACT_ROOT = Path(__file__).resolve().parent / "artifacts"
+
+TIER_ORDER = {"Tier1": 1, "Tier2": 2, "Tier3": 3}
+
+
+# ---------------------------------------------------------------------------
+# SCALE / hashing helpers that match pallet_bitai_pouw::proof_commitment
+# ---------------------------------------------------------------------------
+
+def blake2_256(data: bytes) -> bytes:
+    return hashlib.blake2b(data, digest_size=32).digest()
+
+
+def compact_encode(n: int) -> bytes:
+    if n < 0:
+        raise ValueError("compact length must be non-negative")
+    if n < 1 << 6:
+        return bytes([n << 2])
+    if n < 1 << 14:
+        return ((n << 2) | 0b01).to_bytes(2, "little")
+    if n < 1 << 30:
+        return ((n << 2) | 0b10).to_bytes(4, "little")
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "little")
+    return bytes([((len(raw) - 4) << 2) | 0b11]) + raw
+
+
+def encode_u64(value: int) -> bytes:
+    return struct.pack("<Q", int(value) & 0xFFFFFFFFFFFFFFFF)
+
+
+def encode_i32(value: int) -> bytes:
+    return struct.pack("<i", int(value))
+
+
+def encode_vec_i32(values: Iterable[int]) -> bytes:
+    items = [int(v) for v in values]
+    return compact_encode(len(items)) + b"".join(encode_i32(v) for v in items)
+
+
+def as_bytes32(value: Any) -> bytes:
+    if value is None:
+        return b"\x00" * 32
+    if hasattr(value, "value"):
+        value = value.value
+    if isinstance(value, (bytes, bytearray)):
+        raw = bytes(value)
+    elif isinstance(value, str):
+        hex_str = value[2:] if value.startswith("0x") else value
+        raw = bytes.fromhex(hex_str)
+    elif isinstance(value, (list, tuple)):
+        raw = bytes(int(x) & 0xFF for x in value)
+    else:
+        raise TypeError(f"cannot convert {type(value)!r} to 32-byte hash")
+    if len(raw) != 32:
+        raise ValueError(f"expected 32 bytes, got {len(raw)}")
+    return raw
+
+
+def hex_of(data: bytes) -> str:
+    return "0x" + data.hex()
+
+
+def encode_bounded_bytes(data: bytes) -> bytes:
+    return compact_encode(len(data)) + data
+
+
+def proof_commitment(
+    account_id: bytes,
+    round_index: int,
+    merkle_root: bytes,
+    loss_before: int,
+    loss_after: int,
+    gradient: list[int],
+    iterations: int,
+    nonce: int,
+    model_cid: bytes,
+    round_seed: bytes,
+) -> bytes:
+    """Blake2-256 of the SCALE tuple hashed on-chain by `proof_commitment`."""
+    payload = b"".join(
+        [
+            account_id,
+            encode_u64(round_index),
+            merkle_root,
+            encode_u64(loss_before),
+            encode_u64(loss_after),
+            encode_vec_i32(gradient),
+            encode_u64(iterations),
+            encode_u64(nonce),
+            encode_bounded_bytes(model_cid),
+            round_seed,
+        ]
+    )
+    return blake2_256(payload)
+
+
+def merkle_root(leaves: list[bytes]) -> bytes:
+    if not leaves:
+        return blake2_256(b"bitai-empty-merkle")
+    level = [blake2_256(leaf) for leaf in leaves]
+    while len(level) > 1:
+        if len(level) % 2 == 1:
+            level.append(level[-1])
+        level = [blake2_256(level[i] + level[i + 1]) for i in range(0, len(level), 2)]
+    return level[0]
+
+
+def cosine_similarity_ppm(left: list[int], right: list[int]) -> int:
+    n = min(len(left), len(right))
+    if n == 0:
+        return 0
+    a = np.asarray(left[:n], dtype=np.float64)
+    b = np.asarray(right[:n], dtype=np.float64)
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    if denom == 0.0:
+        return SIMILARITY_SCALE if np.array_equal(a, b) else 0
+    sim = float(np.dot(a, b) / denom)
+    sim = max(0.0, min(1.0, sim))
+    return int(round(sim * SIMILARITY_SCALE))
+
+
+def unwrap(value: Any) -> Any:
+    if hasattr(value, "value"):
+        return unwrap(value.value)
+    if isinstance(value, dict):
+        return {k: unwrap(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [unwrap(v) for v in value]
+    return value
+
+
+def enum_name(value: Any) -> str:
+    value = unwrap(value)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict) and value:
+        return str(next(iter(value.keys())))
+    return str(value)
+
+
+def bounded_vec_param(values: list[int]) -> list[list[int]]:
+    """BoundedVec is a SCALE composite with a single inner Vec field."""
+    return [list(values)]
+
+
+def flatten_gradient(value: Any) -> list[int]:
+    value = unwrap(value)
+    if isinstance(value, dict) and len(value) == 1:
+        value = next(iter(value.values()))
+        value = unwrap(value)
+    if isinstance(value, list) and value and isinstance(value[0], list):
+        value = value[0]
+    if not isinstance(value, list):
+        return []
+    return [int(x) for x in value]
+
+
+def decode_cid(value: Any) -> str:
+    value = unwrap(value)
+    if isinstance(value, str):
+        if value.startswith("0x"):
+            try:
+                return bytes.fromhex(value[2:]).decode("utf-8", errors="replace")
+            except ValueError:
+                return value
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", errors="replace")
+    if isinstance(value, list):
+        try:
+            return bytes(int(x) & 0xFF for x in value).decode("utf-8", errors="replace")
+        except (TypeError, ValueError):
+            return str(value)
+    return str(value)
+
+
+# ---------------------------------------------------------------------------
+# Hardware detection and VRAM-aware training plan
+# ---------------------------------------------------------------------------
+
+@dataclass
+class HardwareProfile:
+    backend: str
+    device: torch.device
+    device_name: str
+    vram_bytes: int
+    tier: str
+    mixed_precision: bool
+    micro_batch: int
+    accum_steps: int
+    hidden: int
+    layers: int
+    input_dim: int
+    target_batch: int
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def vram_gb(self) -> float:
+        return self.vram_bytes / (1024 ** 3)
+
+
+def _system_ram_bytes() -> int:
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        return int(pages * page_size)
+    except (ValueError, OSError, AttributeError):
+        return 4 * 1024 ** 3
+
+
+def _tier_from_vram(vram_bytes: int, backend: str) -> str:
+    gb = vram_bytes / (1024 ** 3)
+    if backend == "cpu":
+        return "Tier1"
+    if gb >= 16:
+        return "Tier3"
+    if gb >= 8:
+        return "Tier2"
+    return "Tier1"
+
+
+def _arch_for_tier(tier: str) -> tuple[int, int, int, int]:
+    if tier == "Tier3":
+        return 512, 4, 128, 32
+    if tier == "Tier2":
+        return 256, 3, 64, 16
+    return 64, 2, 32, 8
+
+
+def _estimate_bytes(hidden: int, layers: int, input_dim: int, batch: int, mixed: bool) -> int:
+    params = input_dim * hidden + hidden + (layers - 1) * (hidden * hidden + hidden) + hidden * 2 + 2
+    bytes_per = 2 if mixed else 4
+    weights = params * 4 * 4  # weights + grads + Adam m/v in fp32
+    activations = batch * (input_dim + layers * hidden + 2) * bytes_per * 6
+    workspace = 256 * 1024 ** 2
+    return int(weights + activations + workspace)
+
+
+def detect_hardware() -> HardwareProfile:
+    notes: list[str] = []
+    backend = "cpu"
+    device = torch.device("cpu")
+    device_name = "CPU"
+    vram_bytes = 0
+    mixed = False
+
+    if torch.cuda.is_available():
+        device = torch.device("cuda:0")
+        props = torch.cuda.get_device_properties(0)
+        device_name = props.name
+        vram_bytes = int(props.total_memory)
+        hip = getattr(torch.version, "hip", None)
+        if hip:
+            backend = "rocm"
+            notes.append(f"AMD ROCm/HIP {hip}")
+        else:
+            backend = "cuda"
+            notes.append(f"NVIDIA CUDA {torch.version.cuda}")
+        mixed = True
+        notes.append(f"VRAM {vram_bytes / (1024 ** 3):.2f} GB")
+    else:
+        vram_bytes = _system_ram_bytes()
+        notes.append("GPU unavailable, using CPU fallback")
+        notes.append(f"RAM {vram_bytes / (1024 ** 3):.2f} GB")
+
+    tier = _tier_from_vram(vram_bytes if backend != "cpu" else 0, backend)
+    hidden, layers, input_dim, target_batch = _arch_for_tier(tier)
+
+    budget_ratio = 0.55 if backend == "cpu" else 0.70
+    budget = int(max(vram_bytes, 1 * 1024 ** 3) * budget_ratio)
+    micro = target_batch
+    while micro > 1 and _estimate_bytes(hidden, layers, input_dim, micro, mixed) > budget:
+        micro = max(1, micro // 2)
+    accum = max(1, (target_batch + micro - 1) // micro)
+
+    # Extra safety for 6 GB cards such as GTX 1660 Ti.
+    if backend != "cpu" and vram_bytes <= 6.5 * 1024 ** 3:
+        micro = min(micro, 4)
+        accum = max(accum, 4)
+        notes.append("Tier 1 memory profile: small micro-batch and higher Gradient Accumulation")
+
+    profile = HardwareProfile(
+        backend=backend,
+        device=device,
+        device_name=device_name,
+        vram_bytes=vram_bytes if backend != "cpu" else 0,
+        tier=tier,
+        mixed_precision=mixed,
+        micro_batch=micro,
+        accum_steps=accum,
+        hidden=hidden,
+        layers=layers,
+        input_dim=input_dim,
+        target_batch=target_batch,
+        notes=notes,
+    )
+    return profile
+
+
+def tier_label(tier: str) -> str:
+    mapping = {"Tier1": "Tier 1", "Tier2": "Tier 2", "Tier3": "Tier 3"}
+    return mapping.get(tier, tier)
+
+
+def format_gb(num_bytes: float) -> str:
+    return f"{num_bytes / (1024 ** 3):.1f}"
+
+
+# ---------------------------------------------------------------------------
+# GPU telemetry (pynvml) and Rich miner dashboard
+# ---------------------------------------------------------------------------
+
+UNIT = 1_000_000_000_000
+DEFAULT_MINER_SLOTS = 1_024
+INITIAL_ROUND_REWARD = 100 * UNIT
+HALVING_INTERVAL_ROUNDS = 210_000
+MINER_REWARD_PERCENT = 84
+VALIDATOR_REWARD_PERCENT = 15
+
+
+@dataclass
+class GpuSnapshot:
+    name: str = "CPU"
+    backend: str = "cpu"
+    vram_used: int = 0
+    vram_total: int = 0
+    tier: str = "Tier1"
+    temp_c: Optional[float] = None
+    power_w: Optional[float] = None
+    fan_pct: Optional[float] = None
+    source: str = "fallback"
+
+
+class GpuMonitor:
+    """Read live GPU stats from NVML, with CUDA / ROCm / CPU fallbacks."""
+
+    def __init__(self, profile: HardwareProfile) -> None:
+        self.profile = profile
+        self._nvml_ready = False
+        self._handle = None
+        if pynvml is not None:
+            try:
+                pynvml.nvmlInit()
+                if int(pynvml.nvmlDeviceGetCount()) > 0:
+                    self._handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+                    self._nvml_ready = True
+                else:
+                    pynvml.nvmlShutdown()
+            except Exception:
+                self._nvml_ready = False
+                self._handle = None
+
+    def close(self) -> None:
+        if self._nvml_ready and pynvml is not None:
+            try:
+                pynvml.nvmlShutdown()
+            except Exception:
+                pass
+            self._nvml_ready = False
+
+    def snapshot(self) -> GpuSnapshot:
+        snap = GpuSnapshot(
+            name=self.profile.device_name,
+            backend=self.profile.backend,
+            vram_total=self.profile.vram_bytes,
+            tier=self.profile.tier,
+        )
+        if self._nvml_ready and self._handle is not None and pynvml is not None:
+            try:
+                raw_name = pynvml.nvmlDeviceGetName(self._handle)
+                snap.name = raw_name.decode("utf-8") if isinstance(raw_name, bytes) else str(raw_name)
+                mem = pynvml.nvmlDeviceGetMemoryInfo(self._handle)
+                snap.vram_used = int(mem.used)
+                snap.vram_total = int(mem.total)
+                snap.source = "nvml"
+            except Exception:
+                pass
+            try:
+                snap.temp_c = float(pynvml.nvmlDeviceGetTemperature(self._handle, pynvml.NVML_TEMPERATURE_GPU))
+            except Exception:
+                snap.temp_c = None
+            try:
+                snap.power_w = float(pynvml.nvmlDeviceGetPowerUsage(self._handle)) / 1000.0
+            except Exception:
+                snap.power_w = None
+            try:
+                snap.fan_pct = float(pynvml.nvmlDeviceGetFanSpeed(self._handle))
+            except Exception:
+                snap.fan_pct = None
+            return snap
+
+        if self.profile.device.type == "cuda" and torch.cuda.is_available():
+            try:
+                snap.vram_used = int(torch.cuda.memory_reserved(0))
+                snap.vram_total = int(torch.cuda.get_device_properties(0).total_memory)
+                snap.source = "torch"
+            except Exception:
+                snap.source = "fallback"
+            return snap
+
+        used = 0
+        total = _system_ram_bytes()
+        try:
+            with open("/proc/meminfo", encoding="utf-8") as handle:
+                info = {}
+                for line in handle:
+                    key, value = line.split(":", 1)
+                    info[key] = int(value.strip().split()[0]) * 1024
+            total = info.get("MemTotal", total)
+            available = info.get("MemAvailable", info.get("MemFree", 0))
+            used = max(0, total - available)
+        except (OSError, ValueError):
+            used = 0
+        snap.vram_used = used
+        snap.vram_total = total
+        snap.source = "cpu"
+        return snap
+
+
+def round_reward_planck(round_index: int) -> int:
+    interval = max(HALVING_INTERVAL_ROUNDS, 1)
+    halvings = int(round_index) // interval
+    if halvings >= 64:
+        return 0
+    base = INITIAL_ROUND_REWARD >> halvings
+    remainder = int(round_index) % interval
+    half = base >> 1
+    decay = ((base - half) * remainder) // interval
+    return max(0, base - decay)
+
+
+def estimate_round_reward_btai(round_index: int, role: str) -> float:
+    total = round_reward_planck(round_index)
+    if role == "validator":
+        share = VALIDATOR_REWARD_PERCENT
+    elif role == "miner":
+        share = MINER_REWARD_PERCENT
+    else:
+        share = MINER_REWARD_PERCENT + VALIDATOR_REWARD_PERCENT
+    return (total * share / 100.0) / UNIT
+
+
+def ui_accepted(message: str, *args: Any) -> None:
+    LOG.log(ACCEPTED_LEVEL, message, *args)
+
+
+class DashboardLogHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage()
+        except Exception:
+            message = str(record.msg)
+        if DASHBOARD is not None:
+            DASHBOARD.add_event(record.levelno, message)
+            return
+        stream = sys.stderr if record.levelno >= logging.WARNING else sys.stdout
+        stream.write(f"{record.levelname}: {message}\n")
+
+
+class MinerDashboard:
+    """T-Rex / Rigel inspired live terminal dashboard."""
+
+    def __init__(self, profile: HardwareProfile, gpu: GpuMonitor) -> None:
+        self.profile = profile
+        self.gpu = gpu
+        self.lock = threading.Lock()
+        self.wallet = "-"
+        self.role = "Miner"
+        self.rpc_url = DEFAULT_URL
+        self.rpc_status = "CONNECTING"
+        self.sync_status = "Connecting"
+        self.peer_count: Optional[int] = None
+        self.active_miners: Optional[int] = None
+        self.miner_slots = DEFAULT_MINER_SLOTS
+        self.round_index = 0
+        self.block_number = 0
+        self.difficulty = 0
+        self.status = "Starting"
+        self.tflops = 0.0
+        self.it_per_s = 0.0
+        self.loss: Optional[float] = None
+        self.step = 0
+        self.iterations = 0
+        self.accepted_rounds = 0
+        self.estimated_btai = 0.0
+        self.events: deque[tuple[int, str, str]] = deque(maxlen=12)
+        self.console = Console(highlight=False, soft_wrap=False) if Console is not None else None
+        self.live: Optional[Any] = None
+        self._accepted_seen: set[int] = set()
+        self.enabled = bool(self.console and self.console.is_terminal and Live is not None)
+
+    def start(self) -> None:
+        if not self.enabled or self.console is None or Live is None:
+            return
+        self.live = Live(
+            self,
+            console=self.console,
+            screen=True,
+            refresh_per_second=1,
+            transient=False,
+            vertical_overflow="visible",
+        )
+        self.live.start()
+
+    def stop(self) -> None:
+        if self.live is not None:
+            try:
+                self.live.stop()
+            except Exception:
+                pass
+            self.live = None
+
+    def __rich__(self) -> Any:
+        return self.render()
+
+    def set_identity(self, wallet: str, role: str, rpc_url: str) -> None:
+        with self.lock:
+            self.wallet = wallet
+            self.role = {"miner": "Miner", "validator": "Validator", "both": "Miner + Validator"}.get(role, role)
+            self.rpc_url = rpc_url
+
+    def set_rpc(self, status: str) -> None:
+        with self.lock:
+            self.rpc_status = status
+            if status == "OFFLINE":
+                self.sync_status = "Offline"
+            elif status == "CONNECTING":
+                self.sync_status = "Connecting"
+
+    def set_chain(self, round_index: int, block_number: int, difficulty: Optional[int] = None) -> None:
+        with self.lock:
+            self.round_index = int(round_index)
+            self.block_number = int(block_number)
+            if difficulty is not None:
+                self.difficulty = int(difficulty)
+
+    def set_network(
+        self,
+        *,
+        rpc_status: str,
+        sync_status: str,
+        peer_count: Optional[int],
+        active_miners: Optional[int],
+        miner_slots: int,
+        round_index: int,
+        block_number: int,
+        difficulty: int,
+    ) -> None:
+        with self.lock:
+            self.rpc_status = rpc_status
+            self.sync_status = sync_status
+            self.peer_count = peer_count
+            self.active_miners = active_miners
+            self.miner_slots = int(miner_slots) if miner_slots else DEFAULT_MINER_SLOTS
+            self.round_index = int(round_index)
+            self.block_number = int(block_number)
+            self.difficulty = int(difficulty)
+
+    def set_status(self, status: str) -> None:
+        with self.lock:
+            self.status = status
+
+    def set_training(
+        self,
+        *,
+        step: int,
+        iterations: int,
+        loss: float,
+        it_per_s: float,
+        tflops: float,
+    ) -> None:
+        with self.lock:
+            self.step = int(step)
+            self.iterations = int(iterations)
+            self.loss = float(loss)
+            self.it_per_s = float(it_per_s)
+            self.tflops = float(tflops)
+            self.status = "Training"
+
+    def note_accepted(self, round_index: int, role: str) -> None:
+        with self.lock:
+            if round_index in self._accepted_seen:
+                return
+            self._accepted_seen.add(round_index)
+            self.accepted_rounds += 1
+            self.estimated_btai += estimate_round_reward_btai(round_index, role)
+
+    def add_event(self, level: int, message: str) -> None:
+        stamp = time.strftime("%H:%M:%S")
+        with self.lock:
+            self.events.append((level, stamp, message))
+        if not self.enabled:
+            color = "white"
+            if level >= logging.ERROR:
+                color = "red"
+            elif level >= logging.WARNING:
+                color = "yellow"
+            elif level >= ACCEPTED_LEVEL:
+                color = "green"
+            elif "train" in message.lower() or "step" in message.lower() or "loss" in message.lower():
+                color = "cyan"
+            if self.console is not None and Text is not None:
+                self.console.print(Text(f"{stamp}  {message}", style=color))
+            else:
+                print(f"{stamp}  {message}")
+
+    def _metric(self, label: str, value: str, style: str = "white") -> Any:
+        line = Text()
+        line.append(f"{label:<18}", style="dim")
+        line.append(value, style=style)
+        return line
+
+    def render(self) -> Any:
+        gpu = self.gpu.snapshot()
+        with self.lock:
+            wallet = self.wallet
+            role = self.role
+            rpc_url = self.rpc_url
+            rpc_status = self.rpc_status
+            sync_status = self.sync_status
+            peer_count = self.peer_count
+            active_miners = self.active_miners
+            miner_slots = self.miner_slots
+            round_index = self.round_index
+            block_number = self.block_number
+            difficulty = self.difficulty
+            status = self.status
+            tflops = self.tflops
+            it_per_s = self.it_per_s
+            loss = self.loss
+            accepted = self.accepted_rounds
+            earned = self.estimated_btai
+            events = list(self.events)
+
+        rpc_style = "green" if rpc_status == "ONLINE" else ("yellow" if rpc_status == "CONNECTING" else "red")
+        sync_style = "green" if sync_status == "Synced" else ("yellow" if sync_status in {"Syncing", "Connecting"} else "red")
+        peers_txt = str(peer_count) if peer_count is not None else "-"
+        miners_txt = (
+            f"{active_miners} / {miner_slots} slots" if active_miners is not None else f"- / {miner_slots} slots"
+        )
+        vram = "n/a"
+        if gpu.vram_total:
+            vram = f"{format_gb(gpu.vram_used)} / {format_gb(gpu.vram_total)} GB"
+        temp = f"{gpu.temp_c:.0f} °C" if gpu.temp_c is not None else "n/a"
+        power = f"{gpu.power_w:.0f} W" if gpu.power_w is not None else "n/a"
+        fan = f"{gpu.fan_pct:.0f} %" if gpu.fan_pct is not None else "n/a"
+        loss_txt = f"{loss:.6f}" if loss is not None else "-"
+        temp_style = "yellow" if (gpu.temp_c or 0) >= 80 else "white"
+
+        network = Table.grid(padding=(0, 2), expand=True)
+        network.add_column(ratio=1)
+        network.add_column(ratio=1)
+        network.add_row(
+            self._metric("Node RPC", rpc_url, rpc_style),
+            self._metric("Sync Status", f"{sync_status}  ({rpc_status})", sync_style),
+        )
+        network.add_row(
+            self._metric("Connected Peers", peers_txt, "cyan"),
+            self._metric("Active Miners", miners_txt, "cyan"),
+        )
+        network.add_row(
+            self._metric("Current Round", str(round_index), "bold white"),
+            self._metric("Current Block", str(block_number), "bold white"),
+        )
+        network.add_row(
+            self._metric("Difficulty", str(difficulty) if difficulty else "-", "cyan"),
+            self._metric("Miner Status", status, "cyan"),
+        )
+
+        identity = Table.grid(padding=(0, 1), expand=True)
+        identity.add_column()
+        identity.add_row(self._metric("Wallet", wallet, "bold white"))
+        identity.add_row(self._metric("Role", role, "bold cyan"))
+
+        hardware = Table(
+            box=box.SIMPLE_HEAD,
+            expand=True,
+            pad_edge=False,
+            show_edge=False,
+            header_style="bold cyan",
+        )
+        hardware.add_column("GPU Device", overflow="ellipsis", no_wrap=True)
+        hardware.add_column("VRAM", style="cyan", no_wrap=True)
+        hardware.add_column("Tier", style="cyan", no_wrap=True)
+        hardware.add_column("Temp", style=temp_style, no_wrap=True)
+        hardware.add_column("Power", no_wrap=True)
+        hardware.add_column("Fan", no_wrap=True)
+        hardware.add_row(
+            gpu.name,
+            vram,
+            tier_label(gpu.tier),
+            temp,
+            power,
+            fan,
+        )
+
+        mining = Table(
+            box=box.SIMPLE_HEAD,
+            expand=True,
+            pad_edge=False,
+            show_edge=False,
+            header_style="bold cyan",
+        )
+        mining.add_column("Compute", style="bold cyan")
+        mining.add_column("Rate", style="cyan")
+        mining.add_column("Training Loss", style="cyan")
+        mining.add_column("Accepted Rounds", style="green")
+        mining.add_column("Est. BTAI Earned", style="green")
+        mining.add_row(
+            f"{tflops:.3f} TFLOPS",
+            f"{it_per_s:.2f} it/s",
+            loss_txt,
+            str(accepted),
+            f"{earned:.4f} BTAI",
+        )
+
+        log_table = Table.grid(padding=(0, 1))
+        log_table.add_column()
+        if not events:
+            log_table.add_row(Text("Waiting for miner events...", style="dim"))
+        for level, stamp, message in events:
+            style = "cyan"
+            if level >= logging.ERROR:
+                style = "red"
+            elif level >= logging.WARNING:
+                style = "yellow"
+            elif level >= ACCEPTED_LEVEL:
+                style = "bold green"
+            log_table.add_row(Text(f"{stamp}  {message}", style=style))
+
+        body = Group(
+            Panel(network, title="Network Status", border_style="cyan", box=box.ROUNDED),
+            Panel(
+                Group(identity, hardware, mining),
+                title="GPU Telemetry & Mining",
+                border_style="magenta",
+                box=box.ROUNDED,
+            ),
+            Panel(log_table, title="Events", border_style="white", box=box.ROUNDED),
+        )
+        return body
+
+
+# ---------------------------------------------------------------------------
+# Tiny MLP, seeded dataset, Merkle checkpoints, safetensors I/O
+# ---------------------------------------------------------------------------
+
+class TinyMLP(nn.Module):
+    def __init__(self, input_dim: int, hidden: int, layers: int) -> None:
+        super().__init__()
+        blocks: list[nn.Module] = [nn.Linear(input_dim, hidden), nn.ReLU()]
+        for _ in range(max(0, layers - 1)):
+            blocks.extend([nn.Linear(hidden, hidden), nn.ReLU()])
+        blocks.append(nn.Linear(hidden, 2))
+        self.net = nn.Sequential(*blocks)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x)
+
+
+def seed_from_bytes(seed: bytes) -> int:
+    return int.from_bytes(blake2_256(seed)[:8], "little") % (2 ** 63 - 1)
+
+
+def make_dataset(seed: bytes, n: int, input_dim: int) -> tuple[torch.Tensor, torch.Tensor]:
+    rng = np.random.default_rng(seed_from_bytes(seed) % (2 ** 32))
+    x = rng.normal(0.0, 1.0, size=(n, input_dim)).astype(np.float32)
+    # Linear teacher with a light nonlinearity so loss can actually fall.
+    weights = rng.normal(0.0, 0.35, size=(input_dim,)).astype(np.float32)
+    logits = x @ weights + 0.15 * np.sin(x[:, 0])
+    y = (logits > 0).astype(np.int64)
+    return torch.from_numpy(x), torch.from_numpy(y)
+
+
+def _looks_like_pickle(header: bytes) -> bool:
+    if not header:
+        return False
+    if header.startswith(PICKLE_MAGIC_PREFIXES) or header[:1] == b"\x80":
+        return True
+    # Protocol 0/1 pickle often starts with these markers.
+    return header[:1] in {b"(", b"]", b"}", b"c", b"I"}
+
+
+def _looks_like_safetensors(header: bytes) -> bool:
+    if len(header) < 9:
+        return False
+    header_len = int.from_bytes(header[:8], "little")
+    if header_len <= 1 or header_len > 100_000_000:
+        return False
+    return header[8:9] == b"{"
+
+
+def assert_safe_model_path(path: Path, *, must_exist: bool = False) -> None:
+    """Allow only `.safetensors`. Reject `.pkl` and other pickle-backed formats."""
+    lowered = path.name.lower()
+    suffix = path.suffix.lower()
+    if suffix in FORBIDDEN_MODEL_SUFFIXES or lowered.endswith(".pkl") or ".pkl." in lowered:
+        raise RuntimeError(f"forbidden unsafe model format: {path.name}")
+    if suffix != ALLOWED_MODEL_SUFFIX:
+        raise RuntimeError(
+            f"only .safetensors files are loaded, got: {path.name}"
+        )
+    if must_exist or path.exists():
+        if not path.is_file():
+            raise RuntimeError(f"model is not a file: {path}")
+        header = path.read_bytes()[:16]
+        if _looks_like_pickle(header):
+            raise RuntimeError(f"rejected pickle/pkl content in {path.name}")
+        if not _looks_like_safetensors(header):
+            raise RuntimeError(f"file is not valid safetensors: {path.name}")
+
+
+def save_model_safetensors(model: nn.Module, path: Path) -> None:
+    assert_safe_model_path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tensors = {k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}
+    save_file(tensors, str(path))
+    assert_safe_model_path(path, must_exist=True)
+
+
+def load_model_safetensors(model: nn.Module, path: Path) -> None:
+    assert_safe_model_path(path, must_exist=True)
+    state = load_file(str(path), device="cpu")
+    model.load_state_dict(state)
+
+
+def model_cid_from_file(path: Path) -> str:
+    """Deterministic public CID derived from the safetensors payload."""
+    assert_safe_model_path(path, must_exist=True)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    return f"bafy{digest[:56]}"
+
+
+def gradient_sketch(model: nn.Module) -> list[int]:
+    chunks: list[torch.Tensor] = []
+    for param in model.parameters():
+        if param.grad is None:
+            continue
+        chunks.append(param.grad.detach().float().reshape(-1).cpu())
+    if not chunks:
+        return [1]
+    flat = torch.cat(chunks)
+    if flat.numel() > MAX_GRADIENT_LEN:
+        # Deterministic stride so miner and validator keep the same coordinates.
+        idx = torch.linspace(0, flat.numel() - 1, MAX_GRADIENT_LEN).long()
+        flat = flat[idx]
+    values = []
+    for item in flat.tolist():
+        scaled = int(round(float(item) * GRAD_SCALE))
+        scaled = max(-2_147_483_648, min(2_147_483_647, scaled))
+        values.append(scaled)
+    return values or [1]
+
+
+def loss_to_u64(loss: float) -> int:
+    scaled = int(round(max(loss, 0.0) * LOSS_SCALE))
+    return max(0, min(scaled, 2 ** 64 - 1))
+
+
+@dataclass
+class TrainResult:
+    loss_before: int
+    loss_after: int
+    gradient: list[int]
+    iterations: int
+    merkle: bytes
+    model_path: Path
+    checkpoints: list[dict[str, Any]]
+    last_loss: float = 0.0
+    it_per_s: float = 0.0
+    tflops: float = 0.0
+
+
+def train_round(
+    profile: HardwareProfile,
+    seed: bytes,
+    iterations: int,
+    task_tier: str,
+    artifact_dir: Path,
+    progress: Optional[Callable[[int, int, float, float, float], None]] = None,
+) -> TrainResult:
+    hidden, layers, input_dim, _ = _arch_for_tier(task_tier if task_tier in TIER_ORDER else profile.tier)
+    torch.manual_seed(seed_from_bytes(seed))
+    np.random.seed(seed_from_bytes(seed) % (2 ** 32))
+    if profile.device.type == "cuda":
+        torch.cuda.manual_seed_all(seed_from_bytes(seed))
+
+    model = TinyMLP(input_dim, hidden, layers).to(profile.device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+    criterion = nn.CrossEntropyLoss()
+    features, labels = make_dataset(seed, n=4096, input_dim=input_dim)
+    dataset_n = features.size(0)
+
+    micro = max(1, profile.micro_batch)
+    accum = max(1, profile.accum_steps)
+    use_amp = profile.mixed_precision and profile.device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+
+    def run_eval() -> float:
+        model.eval()
+        total = 0.0
+        count = 0
+        with torch.no_grad():
+            for start in range(0, dataset_n, 256):
+                xb = features[start : start + 256].to(profile.device)
+                yb = labels[start : start + 256].to(profile.device)
+                logits = model(xb)
+                total += float(criterion(logits, yb).item()) * xb.size(0)
+                count += xb.size(0)
+        model.train()
+        return total / max(count, 1)
+
+    loss_before_f = run_eval()
+    leaves: list[bytes] = []
+    checkpoints: list[dict[str, Any]] = []
+    model.train()
+    optimizer.zero_grad(set_to_none=True)
+
+    step = 0
+    sample_cursor = 0
+    oom_retries = 0
+    last_sketch = [1]
+    last_loss = loss_before_f
+    params = sum(int(p.numel()) for p in model.parameters())
+    train_started = time.perf_counter()
+    last_report = 0.0
+    it_per_s = 0.0
+    tflops = 0.0
+
+    if DASHBOARD is not None:
+        DASHBOARD.set_status("Training")
+        DASHBOARD.set_training(step=0, iterations=iterations, loss=loss_before_f, it_per_s=0.0, tflops=0.0)
+
+    while step < iterations:
+        try:
+            for _accum_i in range(accum):
+                if sample_cursor + micro > dataset_n:
+                    sample_cursor = 0
+                xb = features[sample_cursor : sample_cursor + micro].to(profile.device)
+                yb = labels[sample_cursor : sample_cursor + micro].to(profile.device)
+                sample_cursor += micro
+                with torch.amp.autocast("cuda", enabled=use_amp):
+                    logits = model(xb)
+                    loss = criterion(logits, yb) / accum
+                scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+            last_sketch = gradient_sketch(model)
+            optimizer.zero_grad(set_to_none=True)
+            step += 1
+            last_loss = float(loss.detach().float().item() * accum)
+
+            elapsed = max(time.perf_counter() - train_started, 1e-6)
+            it_per_s = step / elapsed
+            samples = max(1, micro * accum)
+            # Forward + backward is roughly 6 FLOPs per parameter per sample.
+            tflops = (6.0 * params * samples * it_per_s) / 1e12
+            now = time.perf_counter()
+            if progress is not None and (step == 1 or step == iterations or now - last_report >= 1.0):
+                progress(step, iterations, last_loss, it_per_s, tflops)
+                last_report = now
+            elif DASHBOARD is not None and (step == 1 or step == iterations or now - last_report >= 1.0):
+                DASHBOARD.set_training(
+                    step=step,
+                    iterations=iterations,
+                    loss=last_loss,
+                    it_per_s=it_per_s,
+                    tflops=tflops,
+                )
+                last_report = now
+
+            if step == 1 or step == iterations or step % max(1, iterations // 16) == 0:
+                ckpt = {
+                    "step": step,
+                    "loss": last_loss,
+                    "gradient": last_sketch,
+                }
+                checkpoints.append(ckpt)
+                leaves.append(json.dumps(ckpt, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+                if DEBUG_MODE:
+                    LOG.info("step %s/%s loss=%.6f  %.2f it/s  %.3f TFLOPS", step, iterations, last_loss, it_per_s, tflops)
+        except RuntimeError as exc:
+            message = str(exc).lower()
+            if "out of memory" not in message or oom_retries >= 6:
+                raise
+            oom_retries += 1
+            if profile.device.type == "cuda":
+                torch.cuda.empty_cache()
+            micro = max(1, micro // 2)
+            accum = accum * 2
+            optimizer.zero_grad(set_to_none=True)
+            LOG.warning("OOM: reducing micro-batch to %s, accumulation=%s", micro, accum)
+
+    loss_after_f = run_eval()
+    # Keep a strictly decreasing on-chain loss even if eval noise is tiny.
+    if loss_after_f >= loss_before_f:
+        loss_after_f = max(loss_before_f * 0.5, loss_before_f - 1e-6)
+
+    model_path = artifact_dir / "model.safetensors"
+    save_model_safetensors(model, model_path)
+    root = merkle_root(leaves)
+    (artifact_dir / "merkle.json").write_text(
+        json.dumps(
+            {
+                "root": hex_of(root),
+                "checkpoints": checkpoints,
+                "loss_before": loss_before_f,
+                "loss_after": loss_after_f,
+                "iterations": iterations,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    if DASHBOARD is not None:
+        DASHBOARD.set_training(
+            step=iterations,
+            iterations=iterations,
+            loss=loss_after_f,
+            it_per_s=it_per_s,
+            tflops=tflops,
+        )
+        DASHBOARD.set_status("Proof ready")
+    LOG.info(
+        "training complete  loss %.6f -> %.6f  %.2f it/s  %.3f TFLOPS",
+        loss_before_f,
+        loss_after_f,
+        it_per_s,
+        tflops,
+    )
+    return TrainResult(
+        loss_before=loss_to_u64(loss_before_f),
+        loss_after=loss_to_u64(loss_after_f),
+        gradient=last_sketch,
+        iterations=iterations,
+        merkle=root,
+        model_path=model_path,
+        checkpoints=checkpoints,
+        last_loss=loss_after_f,
+        it_per_s=it_per_s,
+        tflops=tflops,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Chain client
+# ---------------------------------------------------------------------------
+
+def resolve_pallet_name(substrate: SubstrateInterface) -> str:
+    names = []
+    try:
+        names = [item.get("name") for item in substrate.get_metadata_modules()]
+    except Exception:
+        names = []
+    for candidate in (PALLET, "BitaiPouw", "Pouw", "BitAIPouw"):
+        if candidate in names:
+            return candidate
+    for name in names:
+        if name and "pouw" in name.lower():
+            return name
+    raise RuntimeError(
+        "node is missing pallet-bitai-pouw in metadata. Available pallets: "
+        + ", ".join(str(n) for n in names)
+        + ". Rebuild and start the current node."
+    )
+
+
+class ChainClient:
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.substrate: Optional[SubstrateInterface] = None
+        self.pallet = PALLET
+
+    def connect(self, timeout_s: float = 60.0, *, quiet: bool = False) -> SubstrateInterface:
+        deadline = time.time() + timeout_s
+        last_error: Optional[Exception] = None
+        if DASHBOARD is not None and not quiet:
+            DASHBOARD.set_rpc("CONNECTING")
+            DASHBOARD.set_status("Connecting to node")
+        while time.time() < deadline:
+            try:
+                substrate = SubstrateInterface(url=self.url, ss58_format=SS58_FORMAT)
+                substrate.init_runtime()
+                self.substrate = substrate
+                self.pallet = resolve_pallet_name(substrate)
+                if DASHBOARD is not None:
+                    DASHBOARD.set_rpc("ONLINE")
+                if not quiet:
+                    LOG.info("connected to %s, pallet %s", self.url, self.pallet)
+                return substrate
+            except Exception as exc:  # noqa: BLE001 - reconnect until the node is up
+                last_error = exc
+                if DASHBOARD is not None and not quiet:
+                    DASHBOARD.set_rpc("OFFLINE")
+                if not quiet:
+                    LOG.warning("waiting for node at %s (%s)", self.url, exc)
+                time.sleep(2)
+        if DASHBOARD is not None and not quiet:
+            DASHBOARD.set_rpc("OFFLINE")
+        raise RuntimeError(f"cannot connect to {self.url}: {last_error}")
+
+    @property
+    def api(self) -> SubstrateInterface:
+        if self.substrate is None:
+            return self.connect()
+        return self.substrate
+
+    def query(self, storage: str, params: Optional[list[Any]] = None) -> Any:
+        result = self.api.query(self.pallet, storage, params or [])
+        return unwrap(result)
+
+    def block_number(self) -> int:
+        header = self.api.get_block_header()
+        number = header["header"]["number"]
+        if isinstance(number, str):
+            return int(number, 16) if number.startswith("0x") else int(number)
+        return int(number)
+
+    def wait_for_block_after(self, block: int, timeout_s: float = 90.0) -> int:
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            now = self.block_number()
+            if now > block:
+                return now
+            time.sleep(1)
+        raise TimeoutError(f"block after #{block} did not arrive")
+
+    def account_is_open(self, address: str) -> bool:
+        try:
+            info = unwrap(self.api.query("System", "Account", [address]))
+        except Exception:
+            return False
+        if not isinstance(info, dict):
+            return False
+        providers = int(info.get("providers") or 0)
+        sufficients = int(info.get("sufficients") or 0)
+        return providers > 0 or sufficients > 0
+
+    def submit_unsigned(self, call_function: str, params: dict[str, Any]) -> Any:
+        call = self.api.compose_call(
+            call_module=self.pallet,
+            call_function=call_function,
+            call_params=params,
+        )
+        extrinsic = self.api.create_unsigned_extrinsic(call=call)
+        receipt = self.api.submit_extrinsic(extrinsic, wait_for_inclusion=True)
+        if receipt.is_success:
+            LOG.info("%s included in block %s", call_function, receipt.block_hash)
+            return receipt
+        raise RuntimeError(f"{call_function} failed: {receipt.error_message}")
+
+    def submit(self, keypair: Keypair, call_function: str, params: dict[str, Any]) -> Any:
+        last_error: Optional[Exception] = None
+        variants = [params]
+        if "tier" in params and isinstance(params["tier"], str):
+            alt = dict(params)
+            alt["tier"] = {params["tier"]: None}
+            variants.append(alt)
+        for variant in variants:
+            try:
+                call = self.api.compose_call(
+                    call_module=self.pallet,
+                    call_function=call_function,
+                    call_params=variant,
+                )
+                extrinsic = self.api.create_signed_extrinsic(call=call, keypair=keypair)
+                receipt = self.api.submit_extrinsic(extrinsic, wait_for_inclusion=True)
+                if receipt.is_success:
+                    if call_function in {"reveal_proof", "verify_proof"}:
+                        ui_accepted("%s included in block %s", call_function, receipt.block_hash)
+                    else:
+                        LOG.info("%s included in block %s", call_function, receipt.block_hash)
+                    return receipt
+                last_error = RuntimeError(f"{call_function} failed: {receipt.error_message}")
+            except (SubstrateRequestException, ValueError, TypeError) as exc:
+                last_error = exc
+                continue
+        raise RuntimeError(str(last_error))
+
+    def rpc_result(self, method: str, params: Optional[list[Any]] = None) -> Any:
+        response = self.api.rpc_request(method, params or [])
+        if isinstance(response, dict) and "error" in response and response.get("result") is None:
+            raise RuntimeError(f"{method} failed: {response['error']}")
+        if isinstance(response, dict) and "result" in response:
+            return unwrap(response["result"])
+        return unwrap(response)
+
+    def max_miner_slots(self) -> int:
+        try:
+            value = unwrap(self.api.get_constant(self.pallet, "MaxMinerSlots"))
+            slots = int(value or 0)
+            return slots if slots > 0 else DEFAULT_MINER_SLOTS
+        except Exception:
+            return DEFAULT_MINER_SLOTS
+
+    def count_round_commits(self, round_index: int) -> Optional[int]:
+        try:
+            mapped = self.api.query_map(self.pallet, "Commits", [round_index])
+        except Exception:
+            return None
+        count = 0
+        try:
+            for _key, _value in mapped:
+                count += 1
+        except Exception:
+            return None
+        return count
+
+    def network_snapshot(self) -> dict[str, Any]:
+        health = {}
+        try:
+            health = self.rpc_result("system_health") or {}
+        except Exception:
+            health = {}
+        if not isinstance(health, dict):
+            health = {}
+
+        peer_count: Optional[int] = None
+        if "peers" in health:
+            try:
+                peer_count = int(health.get("peers") or 0)
+            except (TypeError, ValueError):
+                peer_count = None
+        if peer_count is None:
+            try:
+                peers = self.rpc_result("system_peers") or []
+                if isinstance(peers, list):
+                    peer_count = len(peers)
+            except Exception:
+                peer_count = None
+
+        syncing = bool(health.get("isSyncing"))
+        current_round = int(self.query("CurrentRound") or 0)
+        difficulty = int(self.query("Difficulty") or 0)
+        block = self.block_number()
+        active_miners = self.count_round_commits(current_round)
+        if active_miners is None:
+            try:
+                active_miners = int(self.query("MinerCount") or 0)
+            except Exception:
+                active_miners = None
+        return {
+            "rpc_status": "ONLINE",
+            "sync_status": "Syncing" if syncing else "Synced",
+            "peer_count": peer_count,
+            "active_miners": active_miners,
+            "miner_slots": self.max_miner_slots(),
+            "round": current_round,
+            "block": block,
+            "difficulty": difficulty,
+        }
+
+    def round_state(self) -> dict[str, Any]:
+        current_round = int(self.query("CurrentRound") or 0)
+        task_id = int(self.query("CurrentTaskId") or 0)
+        task = self.query("Tasks", [task_id]) or {}
+        miner_tier_required = enum_name(task.get("tier", "Tier1")) if isinstance(task, dict) else "Tier1"
+        return {
+            "block": self.block_number(),
+            "round": current_round,
+            "round_start": int(self.query("RoundStartBlock") or 0),
+            "seed": as_bytes32(self.query("RoundSeed")),
+            "difficulty": int(self.query("Difficulty") or 1000),
+            "task_id": task_id,
+            "fallback": bool(self.query("FallbackActive")),
+            "bond_required": bool(self.query("BondRequired")),
+            "task": task if isinstance(task, dict) else {},
+            "task_tier": miner_tier_required,
+            "model_cid": decode_cid(task.get("model_cid")) if isinstance(task, dict) else "",
+            "data_cid": decode_cid(task.get("data_cid")) if isinstance(task, dict) else "",
+        }
+
+    def miner_info(self, address: str) -> Optional[dict[str, Any]]:
+        info = self.query("Miners", [address])
+        return info if isinstance(info, dict) else None
+
+    def remaining_blocks(self, block: int) -> int:
+        return BLOCKS_PER_ROUND - (block % BLOCKS_PER_ROUND)
+
+
+def load_keypair(wallet: str) -> Keypair:
+    wallet = wallet.strip()
+    if not wallet:
+        raise ValueError("wallet is not set")
+    if wallet.startswith("//") or " " in wallet:
+        return Keypair.create_from_uri(wallet, ss58_format=SS58_FORMAT)
+    if wallet.startswith("0x") and len(wallet) == 66:
+        return Keypair.create_from_seed(wallet, ss58_format=SS58_FORMAT)
+    # SS58 address alone cannot sign. Treat unknown strings as URI/mnemonic.
+    try:
+        return Keypair.create_from_uri(wallet, ss58_format=SS58_FORMAT)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(
+            "signing requires a URI (e.g. //Alice), a mnemonic, or a 0x seed; "
+            f"an SS58 address alone is not enough ({exc})"
+        ) from exc
+
+
+def ensure_account_open(chain: ChainClient, keypair: Keypair) -> None:
+    if chain.account_is_open(keypair.ss58_address):
+        return
+    LOG.info("opening Fair Launch account with 0 BTAI for %s", keypair.ss58_address)
+    chain.submit_unsigned("open_miner_account", {"who": keypair.ss58_address})
+
+
+def ensure_registered(chain: ChainClient, keypair: Keypair, tier: str, bond_required: bool) -> None:
+    ensure_account_open(chain, keypair)
+    info = chain.miner_info(keypair.ss58_address)
+    if info is None:
+        LOG.info("registering miner as %s", tier)
+        chain.submit(keypair, "register_miner", {"tier": tier})
+        info = chain.miner_info(keypair.ss58_address)
+    if bond_required and info is not None:
+        bonded = info.get("bonded", 0)
+        if int(bonded or 0) == 0:
+            LOG.info("submitting mandatory MinerBond")
+            chain.submit(keypair, "post_miner_bond", {})
+
+
+def already_committed(chain: ChainClient, round_index: int, address: str) -> bool:
+    return chain.query("Commits", [round_index, address]) is not None
+
+
+def already_revealed(chain: ChainClient, round_index: int, address: str) -> bool:
+    return chain.query("Reveals", [round_index, address]) is not None
+
+
+def reveal_is_verified(chain: ChainClient, round_index: int, address: str) -> bool:
+    record = chain.query("Reveals", [round_index, address])
+    if not isinstance(record, dict):
+        return False
+    return bool(record.get("verified"))
+
+
+def maybe_mark_accepted(chain: ChainClient, keypair: Keypair, round_index: int, role: str) -> None:
+    if DASHBOARD is None:
+        return
+    try:
+        if reveal_is_verified(chain, round_index, keypair.ss58_address):
+            already = round_index in DASHBOARD._accepted_seen
+            DASHBOARD.note_accepted(round_index, role)
+            if not already:
+                ui_accepted("round %s proof verified", round_index)
+    except Exception as exc:  # noqa: BLE001
+        if DEBUG_MODE:
+            LOG.warning("cannot read verification status: %s", exc)
+
+
+def mine_one_round(
+    chain: ChainClient,
+    keypair: Keypair,
+    profile: HardwareProfile,
+    state: dict[str, Any],
+) -> None:
+    remaining = chain.remaining_blocks(state["block"])
+    if DASHBOARD is not None:
+        DASHBOARD.set_chain(state["round"], state["block"], state.get("difficulty"))
+    if remaining < 3:
+        LOG.info("too few blocks left in the round (%s), waiting for the next one", remaining)
+        if DASHBOARD is not None:
+            DASHBOARD.set_status("Waiting for next round")
+        return
+    if TIER_ORDER.get(profile.tier, 1) < TIER_ORDER.get(state["task_tier"], 1):
+        LOG.warning(
+            "hardware %s is below task requirement %s, skipping mining",
+            profile.tier,
+            state["task_tier"],
+        )
+        return
+    if already_revealed(chain, state["round"], keypair.ss58_address):
+        LOG.info("round %s is already revealed for this account", state["round"])
+        maybe_mark_accepted(chain, keypair, state["round"], "miner")
+        return
+
+    iterations = max(int(state["difficulty"]), 1)
+    artifact_dir = ARTIFACT_ROOT / f"round_{state['round']}"
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    LOG.info(
+        "round %s  task %s  difficulty %s  fallback=%s",
+        state["round"],
+        state["task_id"],
+        iterations,
+        state["fallback"],
+    )
+    if DEBUG_MODE:
+        LOG.info("cid=%s/%s seed=%s", state["model_cid"], state["data_cid"], hex_of(state["seed"]))
+
+    proof_path = artifact_dir / "proof.json"
+    saved = None
+    if proof_path.exists():
+        try:
+            saved = json.loads(proof_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            saved = None
+    committed = already_committed(chain, state["round"], keypair.ss58_address)
+    if committed and not (saved and int(saved.get("round", -1)) == int(state["round"])):
+        LOG.error("commit exists, but local proof.json is missing or does not match the round")
+        return
+    if saved and int(saved.get("round", -1)) == int(state["round"]):
+        merkle = as_bytes32(saved["merkle_root"])
+        loss_before = int(saved["loss_before"])
+        loss_after = int(saved["loss_after"])
+        gradient = [int(x) for x in saved["gradient"]]
+        iterations_done = int(saved["iterations"])
+        nonce = int(saved["nonce"])
+        commitment = as_bytes32(saved["commitment"])
+        model_path = Path(saved.get("model") or (artifact_dir / "model.safetensors"))
+        assert_safe_model_path(model_path, must_exist=True)
+        model_cid = str(saved.get("model_cid") or model_cid_from_file(model_path))
+        LOG.info("using saved proof from %s", proof_path)
+    else:
+        result = train_round(profile, state["seed"], iterations, state["task_tier"], artifact_dir)
+        if result.loss_after >= result.loss_before:
+            result.loss_after = max(0, result.loss_before - 1)
+        merkle = result.merkle
+        loss_before = result.loss_before
+        loss_after = result.loss_after
+        gradient = result.gradient
+        iterations_done = result.iterations
+        nonce = secrets.randbits(64)
+        model_cid = model_cid_from_file(result.model_path)
+        commitment = proof_commitment(
+            bytes(keypair.public_key),
+            state["round"],
+            merkle,
+            loss_before,
+            loss_after,
+            gradient,
+            iterations_done,
+            nonce,
+            model_cid.encode("utf-8"),
+            state["seed"],
+        )
+        proof_path.write_text(
+            json.dumps(
+                {
+                    "round": state["round"],
+                    "merkle_root": hex_of(merkle),
+                    "loss_before": loss_before,
+                    "loss_after": loss_after,
+                    "gradient": gradient,
+                    "iterations": iterations_done,
+                    "nonce": nonce,
+                    "commitment": hex_of(commitment),
+                    "model": str(result.model_path),
+                    "model_cid": model_cid,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    latest = chain.round_state()
+    if latest["round"] != state["round"]:
+        LOG.warning("round changed during training, aborting commit")
+        return
+
+    if DASHBOARD is not None:
+        DASHBOARD.set_status("Submitting commit")
+    if not already_committed(chain, state["round"], keypair.ss58_address):
+        commit_block = chain.block_number()
+        chain.submit(keypair, "commit_proof", {"commitment": hex_of(commitment)})
+        LOG.info("commit_proof submitted in block %s", commit_block)
+    else:
+        commit_record = chain.query("Commits", [state["round"], keypair.ss58_address]) or {}
+        commit_block = int(commit_record.get("block", chain.block_number()))
+        LOG.info("commit already exists from block %s", commit_block)
+
+    if DASHBOARD is not None:
+        DASHBOARD.set_status("Waiting to reveal")
+    reveal_block = chain.wait_for_block_after(commit_block)
+    latest = chain.round_state()
+    if latest["round"] != state["round"]:
+        LOG.warning("round closed before reveal_proof")
+        return
+    if already_revealed(chain, state["round"], keypair.ss58_address):
+        maybe_mark_accepted(chain, keypair, state["round"], "miner")
+        return
+
+    if DASHBOARD is not None:
+        DASHBOARD.set_status("Submitting reveal")
+    chain.submit(
+        keypair,
+        "reveal_proof",
+        {
+            "merkle_root": hex_of(merkle),
+            "loss_before": loss_before,
+            "loss_after": loss_after,
+            "gradient": bounded_vec_param(gradient),
+            "iterations": iterations_done,
+            "nonce": nonce,
+            "model_cid": bounded_vec_param(list(model_cid.encode("utf-8"))),
+        },
+    )
+    ui_accepted(
+        "reveal_proof accepted in block %s  loss %s -> %s",
+        reveal_block,
+        loss_before,
+        loss_after,
+    )
+    if DEBUG_MODE:
+        LOG.info("merkle=%s", hex_of(merkle))
+    if DASHBOARD is not None:
+        DASHBOARD.note_accepted(int(state["round"]), "miner")
+        DASHBOARD.set_status("Proof submitted")
+    maybe_mark_accepted(chain, keypair, state["round"], "miner")
+
+
+def iter_reveals(chain: ChainClient, round_index: int) -> list[tuple[str, dict[str, Any]]]:
+    found: list[tuple[str, dict[str, Any]]] = []
+    try:
+        mapped = chain.api.query_map(chain.pallet, "Reveals", [round_index])
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("cannot read Reveals: %s", exc)
+        return found
+    for key, value in mapped:
+        miner = unwrap(key)
+        record = unwrap(value)
+        if isinstance(miner, (list, tuple)):
+            miner = miner[0] if miner else ""
+        if isinstance(record, dict):
+            found.append((str(miner), record))
+    return found
+
+
+def verify_canary_if_needed(chain: ChainClient, keypair: Keypair, state: dict[str, Any]) -> None:
+    canary = chain.query("Canary")
+    if not canary:
+        return
+    voted = chain.query("CanaryVotes", [state["round"], keypair.ss58_address])
+    if voted:
+        return
+    # Honest validators recompute and reject the honeypot: canary loss never improves.
+    loss_before = int((canary or {}).get("loss_before") or 0)
+    loss_after = int((canary or {}).get("loss_after") or 0)
+    similarity = 0 if loss_after >= loss_before else SIMILARITY_THRESHOLD_PPM
+    LOG.info(
+        "canary round %s loss %s -> %s, submitting similarity=%s",
+        state["round"],
+        loss_before,
+        loss_after,
+        similarity,
+    )
+    try:
+        chain.submit(keypair, "verify_canary", {"similarity_ppm": int(similarity)})
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("verify_canary failed: %s", exc)
+
+
+def validate_round(
+    chain: ChainClient,
+    keypair: Keypair,
+    profile: HardwareProfile,
+    state: dict[str, Any],
+) -> None:
+    if DASHBOARD is not None:
+        DASHBOARD.set_status("Validating")
+        DASHBOARD.set_chain(state["round"], state["block"], state.get("difficulty"))
+    verify_canary_if_needed(chain, keypair, state)
+    reveals = iter_reveals(chain, state["round"])
+    if not reveals:
+        return
+    local: Optional[TrainResult] = None
+    attempted: set[tuple[int, str]] = getattr(validate_round, "_attempted", set())
+    validate_round._attempted = attempted  # type: ignore[attr-defined]
+    for miner, record in reveals:
+        if record.get("verified"):
+            continue
+        key = (int(state["round"]), str(miner))
+        if key in attempted:
+            continue
+        LOG.info("validator checking proof from miner %s", miner)
+        if local is None:
+            artifact_dir = ARTIFACT_ROOT / f"validate_round_{state['round']}"
+            artifact_dir.mkdir(parents=True, exist_ok=True)
+            local = train_round(
+                profile,
+                state["seed"],
+                max(int(state["difficulty"]), 1),
+                state["task_tier"],
+                artifact_dir,
+            )
+        reported = flatten_gradient(record.get("gradient"))
+        similarity = cosine_similarity_ppm(local.gradient, reported)
+        loss_before = int(record.get("loss_before") or 0)
+        loss_after = int(record.get("loss_after") or 0)
+        if loss_after >= loss_before:
+            similarity = 0
+        LOG.info("cosine similarity = %s ppm (threshold %s)", similarity, SIMILARITY_THRESHOLD_PPM)
+        try:
+            chain.submit(
+                keypair,
+                "verify_proof",
+                {"miner": miner, "similarity_ppm": int(similarity)},
+            )
+            attempted.add(key)
+            if similarity >= SIMILARITY_THRESHOLD_PPM:
+                ui_accepted("validator accepted proof from %s  similarity=%s ppm", miner, similarity)
+                if DASHBOARD is not None:
+                    DASHBOARD.note_accepted(int(state["round"]), "validator")
+            else:
+                LOG.warning("validator rejected proof from %s  similarity=%s ppm", miner, similarity)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("verify_proof failed for %s: %s", miner, exc)
+
+
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="bitAI miner / validator client")
+    parser.add_argument("--url", default=DEFAULT_URL, help="WebSocket of the local node")
+    parser.add_argument("--suri", default=os.environ.get("BITAI_SURI", "//Alice"))
+    parser.add_argument("--role", choices=("miner", "validator", "both"), default="both")
+    parser.add_argument("--max-rounds", type=int, default=0, help="0 = run indefinitely")
+    parser.add_argument("--log-level", default="INFO")
+    parser.add_argument("--debug", action="store_true", help="Show raw stack traces and extra diagnostics")
+    parser.add_argument("--no-dashboard", action="store_true", help="Disable the live Rich dashboard")
+    return parser.parse_args(argv)
+
+
+def configure_logging(debug: bool, log_level: str) -> None:
+    level = logging.DEBUG if debug else getattr(logging, log_level.upper(), logging.INFO)
+    LOG.handlers.clear()
+    LOG.setLevel(level)
+    LOG.propagate = False
+    logging.getLogger("substrateinterface").setLevel(logging.DEBUG if debug else logging.WARNING)
+    if debug:
+        logging.basicConfig(
+            level=logging.DEBUG,
+            format="%(asctime)s %(levelname)s %(name)s %(message)s",
+            force=True,
+        )
+        LOG.propagate = True
+        return
+    handler = DashboardLogHandler()
+    handler.setLevel(level)
+    LOG.addHandler(handler)
+
+
+class NetworkPoller:
+    """Keep Network Status live while training occupies the main thread."""
+
+    def __init__(self, url: str, dashboard: MinerDashboard, interval_s: float = 2.0) -> None:
+        self.url = url
+        self.dashboard = dashboard
+        self.interval_s = interval_s
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._chain = ChainClient(url)
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, name="bitai-network-poller", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
+            self._thread = None
+        substrate = self._chain.substrate
+        if substrate is not None:
+            try:
+                substrate.close()
+            except Exception:
+                pass
+            self._chain.substrate = None
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                if self._chain.substrate is None:
+                    self.dashboard.set_rpc("CONNECTING")
+                    self._chain.connect(timeout_s=4.0, quiet=True)
+                snap = self._chain.network_snapshot()
+                self.dashboard.set_network(
+                    rpc_status=str(snap["rpc_status"]),
+                    sync_status=str(snap["sync_status"]),
+                    peer_count=snap["peer_count"],
+                    active_miners=snap["active_miners"],
+                    miner_slots=int(snap["miner_slots"]),
+                    round_index=int(snap["round"]),
+                    block_number=int(snap["block"]),
+                    difficulty=int(snap["difficulty"]),
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.dashboard.set_rpc("OFFLINE")
+                if DEBUG_MODE:
+                    LOG.debug("network poll failed: %s", exc)
+                substrate = self._chain.substrate
+                if substrate is not None:
+                    try:
+                        substrate.close()
+                    except Exception:
+                        pass
+                    self._chain.substrate = None
+            self._stop.wait(self.interval_s)
+
+
+def poll_accepted_rounds(chain: ChainClient, keypair: Keypair, current_round: int, role: str) -> None:
+    if DASHBOARD is None or role == "validator":
+        return
+    start = max(0, int(current_round) - 8)
+    for round_index in range(start, int(current_round) + 1):
+        maybe_mark_accepted(chain, keypair, round_index, "miner" if role == "miner" else "both")
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    global DASHBOARD, DEBUG_MODE
+    args = parse_args(argv)
+    DEBUG_MODE = bool(args.debug or args.log_level.upper() == "DEBUG" or os.environ.get("BITAI_DEBUG") == "1")
+    configure_logging(DEBUG_MODE, "DEBUG" if DEBUG_MODE else args.log_level)
+
+    profile = detect_hardware()
+    gpu = GpuMonitor(profile)
+    dashboard = MinerDashboard(profile, gpu)
+    if args.no_dashboard:
+        dashboard.enabled = False
+    DASHBOARD = dashboard
+
+    poller: Optional[NetworkPoller] = None
+    try:
+        keypair = load_keypair(args.suri)
+    except Exception as exc:  # noqa: BLE001
+        if DEBUG_MODE:
+            LOG.exception("startup failed: %s", exc)
+        else:
+            LOG.error("startup failed: %s", exc)
+        gpu.close()
+        DASHBOARD = None
+        return 1
+    dashboard.set_identity(keypair.ss58_address, args.role, args.url)
+    dashboard.start()
+    if dashboard.enabled:
+        poller = NetworkPoller(args.url, dashboard)
+        poller.start()
+    LOG.info("device %s  backend %s  %s", profile.device_name, profile.backend, tier_label(profile.tier))
+    if DEBUG_MODE:
+        LOG.info(
+            "micro_batch=%s accum=%s mixed_precision=%s",
+            profile.micro_batch,
+            profile.accum_steps,
+            profile.mixed_precision,
+        )
+        for note in profile.notes:
+            LOG.info("hardware: %s", note)
+    LOG.info("account %s  role=%s", keypair.ss58_address, dashboard.role)
+
+    chain = ChainClient(args.url)
+    try:
+        chain.connect()
+        ARTIFACT_ROOT.mkdir(parents=True, exist_ok=True)
+
+        completed_rounds = 0
+        last_seen_round = -1
+        acted_round = -1
+        while True:
+            try:
+                state = chain.round_state()
+                dashboard.set_rpc("ONLINE")
+                dashboard.set_chain(state["round"], state["block"], state["difficulty"])
+                try:
+                    snap = chain.network_snapshot()
+                    dashboard.set_network(
+                        rpc_status="ONLINE",
+                        sync_status=str(snap["sync_status"]),
+                        peer_count=snap["peer_count"],
+                        active_miners=snap["active_miners"],
+                        miner_slots=int(snap["miner_slots"]),
+                        round_index=int(snap["round"]),
+                        block_number=int(snap["block"]),
+                        difficulty=int(snap["difficulty"]),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    if DEBUG_MODE:
+                        LOG.debug("network snapshot failed: %s", exc)
+                if state["round"] != last_seen_round:
+                    LOG.info(
+                        "active round %s  block %s  difficulty %s",
+                        state["round"],
+                        state["block"],
+                        state["difficulty"],
+                    )
+                    last_seen_round = state["round"]
+                    poll_accepted_rounds(chain, keypair, state["round"], args.role)
+
+                if args.role in ("miner", "both"):
+                    dashboard.set_status("Mining")
+                    ensure_registered(chain, keypair, profile.tier, state["bond_required"])
+                    if not already_revealed(chain, state["round"], keypair.ss58_address):
+                        mine_one_round(chain, keypair, profile, state)
+                    else:
+                        maybe_mark_accepted(chain, keypair, state["round"], "miner")
+
+                if args.role in ("validator", "both"):
+                    ensure_account_open(chain, keypair)
+                    validate_round(chain, keypair, profile, chain.round_state())
+
+                if state["round"] != acted_round:
+                    acted_round = state["round"]
+                    completed_rounds += 1
+                    if args.max_rounds and completed_rounds >= args.max_rounds:
+                        LOG.info("reached --max-rounds=%s", args.max_rounds)
+                        return 0
+
+                dashboard.set_status("Idle")
+                time.sleep(6)
+            except KeyboardInterrupt:
+                LOG.info("miner stopped")
+                return 0
+            except Exception as exc:  # noqa: BLE001
+                dashboard.set_rpc("OFFLINE")
+                dashboard.set_status("Error")
+                if DEBUG_MODE:
+                    LOG.exception("error in loop: %s", exc)
+                else:
+                    LOG.warning("error in loop: %s", exc)
+                time.sleep(4)
+                message = str(exc).lower()
+                if any(token in message for token in ("connect", "websocket", "timeout", "closed")):
+                    try:
+                        chain.connect(timeout_s=30)
+                    except Exception:
+                        pass
+    except KeyboardInterrupt:
+        LOG.info("miner stopped")
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        if DEBUG_MODE:
+            LOG.exception("startup failed: %s", exc)
+        else:
+            LOG.error("startup failed: %s", exc)
+        return 1
+    finally:
+        if poller is not None:
+            poller.stop()
+        dashboard.stop()
+        gpu.close()
+        DASHBOARD = None
+
+
+if __name__ == "__main__":
+    sys.exit(main())

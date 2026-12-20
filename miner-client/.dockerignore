@@ -1,0 +1,12 @@
+.venv
+.tmp
+artifacts
+__pycache__
+*.pyc
+*.pyo
+.env
+.git
+.gitignore
+README.md
+start-miner.sh
+docker-start.sh

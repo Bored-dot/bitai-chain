@@ -1,0 +1,32 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# Miner client local environment and outputs
+/miner-client/.env
+/miner-client/.venv/
+/miner-client/.tmp/
+/miner-client/artifacts/
+/miner-client/__pycache__/
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+*.pyo
+
+# Temporary test and scratch files
+_verify_task.py
+**/_verify_task.py
+*.tmp
+*.log
+
+# Local chain data
+/my-chain-state/
+
+# Environment files
+.env
+.env.*
+!.env.example
+!miner-client/.env.example

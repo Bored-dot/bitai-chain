@@ -1,0 +1,1549 @@
+//! # bitAI Proof of Useful Work Pallet
+//!
+//! MVP runtime logic for AI training rounds:
+//! - 50-block rounds with 100 BTAI initial reward split 84 / 15 / 1
+//! - 100,000,000 BTAI hard cap, smooth halving, 100-block coinbase maturity
+//! - Bootstrap without `MinerBond` for the first 10,000 blocks, then mandatory bond + slashing
+//! - Paid AI tasks (IPFS CID + VRAM tier) and a built-in fallback public task
+//! - Commit-Reveal training proofs (Merkle root, loss, gradient)
+//! - Validator verification via gradient similarity and proportional miner rewards
+//! - Difficulty adjustment every 20 rounds (1,000 blocks)
+//! - At most 1,024 miner slots per round
+//! - Honeypot/Canary tasks that slash lazy validators
+//! - Reporter `report_fraud` during coinbase maturity (50% reporter / 50% burn)
+//! - Fair Launch: feeless `commit_proof` / `reveal_proof` with per-account/block rate limits
+//! - Best-model IPFS CID published at the end of every round
+
+#![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
+pub use pallet::*;
+
+#[cfg(test)]
+mod mock;
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
+pub mod weights;
+pub use weights::*;
+
+use alloc::vec::Vec;
+use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
+use frame_support::traits::{
+	Currency, Imbalance, LockIdentifier, LockableCurrency, ReservableCurrency, WithdrawReasons,
+};
+use scale_info::TypeInfo;
+use sp_runtime::{
+	traits::{SaturatedConversion, Saturating, UniqueSaturatedFrom, UniqueSaturatedInto, Zero},
+	Debug,
+};
+
+/// Lock identifier for newly minted coinbase rewards.
+pub const COINBASE_LOCK_ID: LockIdentifier = *b"btaicbse";
+
+/// Cosine-similarity is stored in parts-per-million. 995_000 == 0.995.
+pub const SIMILARITY_SCALE: u32 = 1_000_000;
+
+/// VRAM hardware class advertised by a miner or required by a task.
+#[derive(
+	Clone,
+	Copy,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	Eq,
+	PartialEq,
+	Debug,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub enum VramTier {
+	/// 4–6 GB VRAM: small models and LoRA adapters.
+	Tier1,
+	/// 8–12 GB VRAM: medium models with quantization.
+	Tier2,
+	/// 16–24+ GB VRAM: large models.
+	Tier3,
+}
+
+impl VramTier {
+	/// Relative work multiplier used when scoring confirmed training.
+	pub fn work_multiplier(self) -> u32 {
+		match self {
+			Self::Tier1 => 1,
+			Self::Tier2 => 2,
+			Self::Tier3 => 4,
+		}
+	}
+}
+
+/// Registered GPU miner.
+#[derive(
+	Clone, Encode, Decode, DecodeWithMemTracking, Eq, PartialEq, Debug, TypeInfo, MaxEncodedLen,
+)]
+pub struct MinerInfo<Balance> {
+	pub tier: VramTier,
+	pub bonded: Balance,
+	pub active: bool,
+}
+
+/// AI training task published to miners.
+#[derive(
+	Clone, Encode, Decode, DecodeWithMemTracking, Eq, PartialEq, Debug, TypeInfo, MaxEncodedLen,
+)]
+#[scale_info(skip_type_params(MaxCidLen))]
+pub struct TaskInfo<AccountId, MaxCidLen: frame_support::traits::Get<u32>> {
+	pub owner: Option<AccountId>,
+	pub model_cid: frame_support::BoundedVec<u8, MaxCidLen>,
+	pub data_cid: frame_support::BoundedVec<u8, MaxCidLen>,
+	pub tier: VramTier,
+	pub paid: bool,
+	pub active: bool,
+}
+
+/// Hidden proof submitted in the commit phase.
+#[derive(
+	Clone, Encode, Decode, DecodeWithMemTracking, Eq, PartialEq, Debug, TypeInfo, MaxEncodedLen,
+)]
+pub struct CommitRecord<Hash, BlockNumber> {
+	pub commitment: Hash,
+	pub block: BlockNumber,
+}
+
+/// Opened training proof.
+#[derive(
+	Clone, Encode, Decode, DecodeWithMemTracking, Eq, PartialEq, Debug, TypeInfo, MaxEncodedLen,
+)]
+#[scale_info(skip_type_params(MaxGradientLen, MaxCidLen))]
+pub struct RevealRecord<
+	Hash,
+	MaxGradientLen: frame_support::traits::Get<u32>,
+	MaxCidLen: frame_support::traits::Get<u32>,
+> {
+	pub merkle_root: Hash,
+	pub loss_before: u64,
+	pub loss_after: u64,
+	pub gradient: frame_support::BoundedVec<i32, MaxGradientLen>,
+	pub iterations: u64,
+	pub work: u128,
+	pub verified: bool,
+	pub valid: bool,
+	pub model_cid: frame_support::BoundedVec<u8, MaxCidLen>,
+}
+
+/// Coinbase output waiting for maturity.
+#[derive(
+	Clone, Encode, Decode, DecodeWithMemTracking, Eq, PartialEq, Debug, TypeInfo, MaxEncodedLen,
+)]
+pub struct ImmatureOutput<AccountId, Balance> {
+	pub who: AccountId,
+	pub amount: Balance,
+}
+
+/// Random invalid honeypot proof used to catch lazy validators.
+#[derive(
+	Clone, Encode, Decode, DecodeWithMemTracking, Eq, PartialEq, Debug, TypeInfo, MaxEncodedLen,
+)]
+#[scale_info(skip_type_params(MaxGradientLen))]
+pub struct CanaryChallenge<Hash, MaxGradientLen: frame_support::traits::Get<u32>> {
+	pub merkle_root: Hash,
+	pub loss_before: u64,
+	pub loss_after: u64,
+	pub gradient: frame_support::BoundedVec<i32, MaxGradientLen>,
+	pub active: bool,
+}
+
+#[frame_support::pallet]
+pub mod pallet {
+	use super::*;
+	use frame_support::pallet_prelude::*;
+	use frame_system::pallet_prelude::*;
+	use sp_runtime::traits::Hash;
+
+	pub type BalanceOf<T> =
+		<<T as Config>::Currency as Currency<<T as frame_system::Config>::AccountId>>::Balance;
+	pub type Cid<T> = BoundedVec<u8, <T as Config>::MaxCidLen>;
+	pub type Gradient<T> = BoundedVec<i32, <T as Config>::MaxGradientLen>;
+	pub type RevealOf<T> = RevealRecord<
+		<T as frame_system::Config>::Hash,
+		<T as Config>::MaxGradientLen,
+		<T as Config>::MaxCidLen,
+	>;
+	pub type CanaryOf<T> =
+		CanaryChallenge<<T as frame_system::Config>::Hash, <T as Config>::MaxGradientLen>;
+
+	#[pallet::pallet]
+	pub struct Pallet<T>(_);
+
+	#[pallet::config]
+	pub trait Config: frame_system::Config {
+		/// The overarching runtime event type.
+		#[allow(deprecated)]
+		type RuntimeEvent: From<Event<Self>> + IsType<<Self as frame_system::Config>::RuntimeEvent>;
+
+		/// Native currency used for rewards, bonds and slashing.
+		type Currency: ReservableCurrency<Self::AccountId>
+			+ LockableCurrency<Self::AccountId, Moment = BlockNumberFor<Self>>;
+
+		/// Account that receives the 1% founder share.
+		#[pallet::constant]
+		type FounderAccount: Get<Self::AccountId>;
+
+		/// Hard cap on total issuance.
+		#[pallet::constant]
+		type MaxSupply: Get<BalanceOf<Self>>;
+
+		/// Initial reward minted per AI round, before halvings.
+		#[pallet::constant]
+		type InitialRoundReward: Get<BalanceOf<Self>>;
+
+		/// Length of one AI training round, in blocks.
+		#[pallet::constant]
+		type BlocksPerRound: Get<BlockNumberFor<Self>>;
+
+		/// Newly minted rewards stay locked for this many blocks.
+		#[pallet::constant]
+		type CoinbaseMaturity: Get<BlockNumberFor<Self>>;
+
+		/// Number of bootstrap blocks during which `MinerBond` is optional.
+		#[pallet::constant]
+		type BootstrapBlocks: Get<BlockNumberFor<Self>>;
+
+		/// Mandatory miner bond after bootstrap.
+		#[pallet::constant]
+		type MinerBond: Get<BalanceOf<Self>>;
+
+		/// Amount slashed from a lazy validator that accepts a canary proof.
+		#[pallet::constant]
+		type ValidatorBond: Get<BalanceOf<Self>>;
+
+		/// Smooth-halving period measured in rounds.
+		#[pallet::constant]
+		type HalvingIntervalRounds: Get<u64>;
+
+		/// Maximum rewarded miner slots per round.
+		#[pallet::constant]
+		type MaxMinerSlots: Get<u32>;
+
+		/// DAA interval measured in rounds.
+		#[pallet::constant]
+		type DaaIntervalRounds: Get<u64>;
+
+		/// Minimum cosine similarity in parts-per-million.
+		#[pallet::constant]
+		type SimilarityThresholdPpm: Get<u32>;
+
+		/// Miner share of the round reward, in percent.
+		#[pallet::constant]
+		type MinerRewardPercent: Get<u32>;
+
+		/// Validator share of the round reward, in percent.
+		#[pallet::constant]
+		type ValidatorRewardPercent: Get<u32>;
+
+		/// Founder share of the round reward, in percent.
+		#[pallet::constant]
+		type FounderRewardPercent: Get<u32>;
+
+		/// Share of a slashed bond paid to a successful reporter, in percent.
+		#[pallet::constant]
+		type ReporterSharePercent: Get<u32>;
+
+		/// Maximum IPFS CID length in bytes.
+		#[pallet::constant]
+		type MaxCidLen: Get<u32>;
+
+		/// Maximum gradient sketch length.
+		#[pallet::constant]
+		type MaxGradientLen: Get<u32>;
+
+		/// Maximum coinbase outputs unlocked in a single block.
+		#[pallet::constant]
+		type MaxUnlocksPerBlock: Get<u32>;
+
+		/// Starting DAA difficulty, expressed as required training iterations.
+		#[pallet::constant]
+		type InitialDifficulty: Get<u64>;
+
+		/// Target number of verified miners per round used by the DAA.
+		#[pallet::constant]
+		type DaaTargetCompletions: Get<u32>;
+
+		/// Maximum feeless proof transactions per account in one block.
+		#[pallet::constant]
+		type MaxFreeProofsPerAccountPerBlock: Get<u32>;
+
+		/// Maximum feeless proof transactions in one block.
+		#[pallet::constant]
+		type MaxFreeProofsPerBlock: Get<u32>;
+
+		/// Maximum zero-balance miner accounts opened for Fair Launch.
+		#[pallet::constant]
+		type MaxOpenedMinerAccounts: Get<u32>;
+
+		/// Weight information for extrinsics.
+		type WeightInfo: WeightInfo;
+	}
+
+	/// Current AI round index.
+	#[pallet::storage]
+	pub type CurrentRound<T> = StorageValue<_, u64, ValueQuery>;
+
+	/// Block at which the current round started.
+	#[pallet::storage]
+	pub type RoundStartBlock<T: Config> = StorageValue<_, BlockNumberFor<T>, ValueQuery>;
+
+	/// Deterministic seed derived from the parent hash at round start.
+	#[pallet::storage]
+	pub type RoundSeed<T: Config> = StorageValue<_, T::Hash, ValueQuery>;
+
+	/// Required training iterations for the current difficulty.
+	#[pallet::storage]
+	pub type Difficulty<T> = StorageValue<_, u64, ValueQuery>;
+
+	/// Cumulative confirmed useful work of the chain.
+	#[pallet::storage]
+	pub type CumulativeUsefulWork<T> = StorageValue<_, u128, ValueQuery>;
+
+	/// Whether the mandatory miner bond is currently enforced.
+	#[pallet::storage]
+	pub type BondRequired<T> = StorageValue<_, bool, ValueQuery>;
+
+	/// Next paid-task identifier. Task `0` is reserved for the fallback task.
+	#[pallet::storage]
+	pub type NextTaskId<T> = StorageValue<_, u64, ValueQuery>;
+
+	/// Number of currently active paid tasks.
+	#[pallet::storage]
+	pub type ActivePaidTasks<T> = StorageValue<_, u32, ValueQuery>;
+
+	/// Task assigned to the current round.
+	#[pallet::storage]
+	pub type CurrentTaskId<T> = StorageValue<_, u64, ValueQuery>;
+
+	/// Whether the fallback public task is assigned.
+	#[pallet::storage]
+	pub type FallbackActive<T> = StorageValue<_, bool, ValueQuery>;
+
+	/// Number of registered miners.
+	#[pallet::storage]
+	pub type MinerCount<T> = StorageValue<_, u32, ValueQuery>;
+
+	/// Completions accumulated in the current DAA window.
+	#[pallet::storage]
+	pub type DaaCompletions<T> = StorageValue<_, u32, ValueQuery>;
+
+	/// Registered miners.
+	#[pallet::storage]
+	pub type Miners<T: Config> =
+		StorageMap<_, Blake2_128Concat, T::AccountId, MinerInfo<BalanceOf<T>>, OptionQuery>;
+
+	/// Published AI tasks.
+	#[pallet::storage]
+	pub type Tasks<T: Config> =
+		StorageMap<_, Blake2_128Concat, u64, TaskInfo<T::AccountId, T::MaxCidLen>, OptionQuery>;
+
+	/// Commit records keyed by `(round, miner)`.
+	#[pallet::storage]
+	pub type Commits<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		u64,
+		Blake2_128Concat,
+		T::AccountId,
+		CommitRecord<T::Hash, BlockNumberFor<T>>,
+		OptionQuery,
+	>;
+
+	/// Reveal records keyed by `(round, miner)`.
+	#[pallet::storage]
+	pub type Reveals<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		u64,
+		Blake2_128Concat,
+		T::AccountId,
+		RevealOf<T>,
+		OptionQuery,
+	>;
+
+	/// Confirmed work keyed by `(round, miner)`.
+	#[pallet::storage]
+	pub type MinerWork<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		u64,
+		Blake2_128Concat,
+		T::AccountId,
+		u128,
+		ValueQuery,
+	>;
+
+	/// Successful verification count keyed by `(round, validator)`.
+	#[pallet::storage]
+	pub type ValidatorWork<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		u64,
+		Blake2_128Concat,
+		T::AccountId,
+		u32,
+		ValueQuery,
+	>;
+
+	/// Validator that accepted a proof, keyed by `(round, miner)`.
+	#[pallet::storage]
+	pub type ProofApprover<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		u64,
+		Blake2_128Concat,
+		T::AccountId,
+		T::AccountId,
+		OptionQuery,
+	>;
+
+	/// Immature coinbase locked on an account.
+	#[pallet::storage]
+	pub type ImmatureBalance<T: Config> =
+		StorageMap<_, Blake2_128Concat, T::AccountId, BalanceOf<T>, ValueQuery>;
+
+	/// Coinbase outputs that unlock at a given block.
+	#[pallet::storage]
+	pub type PendingUnlocks<T: Config> = StorageMap<
+		_,
+		Twox64Concat,
+		BlockNumberFor<T>,
+		BoundedVec<ImmatureOutput<T::AccountId, BalanceOf<T>>, T::MaxUnlocksPerBlock>,
+		ValueQuery,
+	>;
+
+	/// Honeypot challenge for the current round.
+	#[pallet::storage]
+	pub type Canary<T: Config> = StorageValue<_, CanaryOf<T>, OptionQuery>;
+
+	/// Validators that already answered the canary, keyed by `(round, validator)`.
+	#[pallet::storage]
+	pub type CanaryVotes<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		u64,
+		Blake2_128Concat,
+		T::AccountId,
+		bool,
+		ValueQuery,
+	>;
+
+	/// Validators slashed for accepting a canary or a fraudulent proof.
+	#[pallet::storage]
+	pub type SlashedValidators<T: Config> =
+		StorageMap<_, Blake2_128Concat, T::AccountId, bool, ValueQuery>;
+
+	/// Block at which a round was settled.
+	#[pallet::storage]
+	pub type RoundSettledAt<T: Config> =
+		StorageMap<_, Twox64Concat, u64, BlockNumberFor<T>, OptionQuery>;
+
+	/// Fraud reports already processed, keyed by `(round, miner)`.
+	#[pallet::storage]
+	pub type FraudReported<T: Config> =
+		StorageDoubleMap<_, Twox64Concat, u64, Blake2_128Concat, T::AccountId, bool, ValueQuery>;
+
+	/// Best verified model CID published for a round.
+	#[pallet::storage]
+	pub type BestModelCid<T: Config> = StorageMap<_, Twox64Concat, u64, Cid<T>, OptionQuery>;
+
+	/// Block number of the current feeless-proof rate-limit window.
+	#[pallet::storage]
+	pub type RateLimitBlock<T: Config> = StorageValue<_, BlockNumberFor<T>, ValueQuery>;
+
+	/// Feeless proof transactions accepted in the current block.
+	#[pallet::storage]
+	pub type FreeProofsInBlock<T> = StorageValue<_, u32, ValueQuery>;
+
+	/// Feeless proof transactions accepted from an account in the current window.
+	#[pallet::storage]
+	pub type FreeProofsByAccount<T: Config> = StorageMap<
+		_,
+		Blake2_128Concat,
+		T::AccountId,
+		(BlockNumberFor<T>, u32),
+		ValueQuery,
+	>;
+
+	/// Zero-balance accounts opened so Fair Launch miners can submit proofs.
+	#[pallet::storage]
+	pub type OpenedMinerAccounts<T: Config> =
+		StorageMap<_, Blake2_128Concat, T::AccountId, bool, ValueQuery>;
+
+	/// Number of Fair Launch accounts currently opened.
+	#[pallet::storage]
+	pub type OpenedMinerAccountCount<T> = StorageValue<_, u32, ValueQuery>;
+
+	#[pallet::genesis_config]
+	#[derive(frame_support::DefaultNoBound)]
+	pub struct GenesisConfig<T: Config> {
+		#[serde(skip)]
+		pub _config: core::marker::PhantomData<T>,
+	}
+
+	#[pallet::genesis_build]
+	impl<T: Config> BuildGenesisConfig for GenesisConfig<T> {
+		fn build(&self) {
+			Difficulty::<T>::put(T::InitialDifficulty::get());
+			NextTaskId::<T>::put(1);
+			CurrentRound::<T>::put(0);
+			RoundStartBlock::<T>::put(BlockNumberFor::<T>::zero());
+			BondRequired::<T>::put(false);
+			Pallet::<T>::install_fallback_task();
+			Pallet::<T>::assign_round_task();
+			Pallet::<T>::install_canary();
+		}
+	}
+
+	#[pallet::event]
+	#[pallet::generate_deposit(pub(super) fn deposit_event)]
+	pub enum Event<T: Config> {
+		/// A miner registered a VRAM tier.
+		MinerRegistered { miner: T::AccountId, tier: VramTier },
+		/// A miner posted the mandatory bond.
+		MinerBonded { miner: T::AccountId, amount: BalanceOf<T> },
+		/// A miner left the active set.
+		MinerUnregistered { miner: T::AccountId },
+		/// A paid AI task was published.
+		TaskSubmitted { task_id: u64, owner: T::AccountId, tier: VramTier },
+		/// A paid AI task was closed.
+		TaskClosed { task_id: u64 },
+		/// The fallback public task was assigned.
+		FallbackTaskActivated { round: u64 },
+		/// A miner committed a proof hash.
+		ProofCommitted { round: u64, miner: T::AccountId },
+		/// A miner revealed a training proof.
+		ProofRevealed { round: u64, miner: T::AccountId, work: u128 },
+		/// A validator accepted a proof.
+		ProofVerified { round: u64, miner: T::AccountId, validator: T::AccountId, similarity_ppm: u32 },
+		/// A proof was rejected and the miner was slashed.
+		ProofRejected { round: u64, miner: T::AccountId, validator: T::AccountId },
+		/// A miner bond was burned for cheating.
+		MinerSlashed { miner: T::AccountId, amount: BalanceOf<T> },
+		/// A round was settled and rewards were minted.
+		RoundSettled {
+			round: u64,
+			miner_reward: BalanceOf<T>,
+			validator_reward: BalanceOf<T>,
+			founder_reward: BalanceOf<T>,
+			rewarded_miners: u32,
+			best_model_cid: Cid<T>,
+		},
+		/// Difficulty was adjusted.
+		DifficultyAdjusted { round: u64, old: u64, new: u64 },
+		/// Coinbase matured and became spendable.
+		CoinbaseMatured { who: T::AccountId, amount: BalanceOf<T> },
+		/// Bond enforcement started after bootstrap.
+		BondRequirementActivated { block: BlockNumberFor<T> },
+		/// A honeypot/canary challenge was installed for the round.
+		CanaryInstalled { round: u64 },
+		/// A validator correctly rejected the canary.
+		CanaryRejected { round: u64, validator: T::AccountId },
+		/// A lazy validator accepted the canary and was slashed.
+		CanaryAccepted { round: u64, validator: T::AccountId, slashed: BalanceOf<T> },
+		/// A validator was slashed.
+		ValidatorSlashed { validator: T::AccountId, amount: BalanceOf<T> },
+		/// A reporter successfully challenged a fraudulent proof.
+		FraudReported {
+			round: u64,
+			miner: T::AccountId,
+			reporter: T::AccountId,
+			reporter_reward: BalanceOf<T>,
+			burned: BalanceOf<T>,
+		},
+		/// Best new model of the round is available at this IPFS CID.
+		BestModelPublished { round: u64, miner: T::AccountId, model_cid: Cid<T>, work: u128 },
+		/// A zero-balance Fair Launch account was opened.
+		MinerAccountOpened { who: T::AccountId },
+	}
+
+	#[pallet::error]
+	pub enum Error<T> {
+		/// Caller is not a registered miner.
+		NotMiner,
+		/// Miner is already registered.
+		AlreadyMiner,
+		/// All 1,024 miner slots are occupied.
+		MinerSlotsFull,
+		/// Mandatory bond is missing.
+		BondRequired,
+		/// Miner already posted the bond.
+		AlreadyBonded,
+		/// Account cannot cover the miner bond.
+		InsufficientBond,
+		/// CID is empty or longer than the configured maximum.
+		InvalidCid,
+		/// Task does not exist or is inactive.
+		UnknownTask,
+		/// Caller does not own the task.
+		NotTaskOwner,
+		/// Fallback can only be activated when no paid tasks are open.
+		PaidTasksAvailable,
+		/// Miner already committed in this round.
+		AlreadyCommitted,
+		/// Reveal submitted without a matching commit.
+		NoCommit,
+		/// Reveal must wait until the block after the commit.
+		RevealTooEarly,
+		/// Reveal payload does not match the commitment.
+		InvalidReveal,
+		/// Miner already revealed in this round.
+		AlreadyRevealed,
+		/// Training iterations are below the current difficulty.
+		InsufficientWork,
+		/// Loss did not improve.
+		LossNotImproved,
+		/// Gradient sketch is empty.
+		EmptyGradient,
+		/// Miner VRAM tier is below the task requirement.
+		TierTooLow,
+		/// Reveal is missing or already verified.
+		CannotVerify,
+		/// Similarity score is above the 1_000_000 ppm scale.
+		InvalidSimilarity,
+		/// Fraud report is not justified.
+		NoFraud,
+		/// Arithmetic overflow.
+		Overflow,
+		/// Feeless proof rate limit exceeded for this account or block.
+		ProofRateLimited,
+		/// No active canary challenge in this round.
+		NoCanary,
+		/// Validator already answered the canary in this round.
+		CanaryAlreadyVoted,
+		/// Validator was previously slashed.
+		ValidatorSlashed,
+		/// Fraud can only be reported during coinbase maturity.
+		FraudWindowClosed,
+		/// Fair Launch account cap reached.
+		OpenedAccountsFull,
+		/// Account is already usable.
+		AccountAlreadyOpen,
+	}
+
+	#[pallet::hooks]
+	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+		fn on_initialize(n: BlockNumberFor<T>) -> Weight {
+			Self::unlock_matured(n);
+			Self::maybe_activate_bond(n);
+			Self::reset_rate_limit_if_needed(n);
+
+			let blocks_per_round = T::BlocksPerRound::get();
+			if !n.is_zero() && (n % blocks_per_round).is_zero() {
+				Self::finalize_round();
+				Self::start_next_round(n);
+			}
+
+			T::WeightInfo::on_initialize()
+		}
+	}
+
+	#[pallet::call]
+	impl<T: Config> Pallet<T> {
+		/// Open a zero-balance account so a Fair Launch miner can submit signed proofs.
+		///
+		/// This call is unsigned. The account receives a sufficient reference and can then
+		/// send feeless `commit_proof` / `reveal_proof` transactions.
+		#[pallet::call_index(10)]
+		#[pallet::weight((T::WeightInfo::open_miner_account(), Pays::No))]
+		pub fn open_miner_account(origin: OriginFor<T>, who: T::AccountId) -> DispatchResult {
+			ensure_none(origin)?;
+			ensure!(
+				OpenedMinerAccountCount::<T>::get() < T::MaxOpenedMinerAccounts::get(),
+				Error::<T>::OpenedAccountsFull
+			);
+			ensure!(!OpenedMinerAccounts::<T>::get(&who), Error::<T>::AccountAlreadyOpen);
+
+			let account = frame_system::Account::<T>::get(&who);
+			if account.providers.is_zero() && account.sufficients.is_zero() {
+				let _ = frame_system::Pallet::<T>::inc_sufficients(&who);
+			}
+
+			OpenedMinerAccounts::<T>::insert(&who, true);
+			OpenedMinerAccountCount::<T>::mutate(|c| *c = c.saturating_add(1));
+			Self::deposit_event(Event::MinerAccountOpened { who });
+			Ok(())
+		}
+
+		/// Register as a GPU miner for a VRAM tier.
+		///
+		/// After bootstrap the mandatory `MinerBond` is reserved immediately.
+		/// Feeless so Fair Launch miners with 0 BTAI can join after opening an account.
+		#[pallet::call_index(0)]
+		#[pallet::weight((T::WeightInfo::register_miner(), Pays::No))]
+		pub fn register_miner(origin: OriginFor<T>, tier: VramTier) -> DispatchResult {
+			let who = ensure_signed(origin)?;
+			ensure!(!Miners::<T>::contains_key(&who), Error::<T>::AlreadyMiner);
+			ensure!(
+				MinerCount::<T>::get() < T::MaxMinerSlots::get(),
+				Error::<T>::MinerSlotsFull
+			);
+
+			let mut bonded = BalanceOf::<T>::zero();
+			if BondRequired::<T>::get() {
+				bonded = Self::reserve_bond(&who)?;
+			}
+
+			Miners::<T>::insert(&who, MinerInfo { tier, bonded, active: true });
+			MinerCount::<T>::mutate(|c| *c = c.saturating_add(1));
+			Self::deposit_event(Event::MinerRegistered { miner: who, tier });
+			Ok(())
+		}
+
+		/// Post the mandatory miner bond after bootstrap.
+		#[pallet::call_index(1)]
+		#[pallet::weight(T::WeightInfo::post_miner_bond())]
+		pub fn post_miner_bond(origin: OriginFor<T>) -> DispatchResult {
+			let who = ensure_signed(origin)?;
+			Miners::<T>::try_mutate(&who, |maybe| -> DispatchResult {
+				let miner = maybe.as_mut().ok_or(Error::<T>::NotMiner)?;
+				ensure!(miner.bonded.is_zero(), Error::<T>::AlreadyBonded);
+				miner.bonded = Self::reserve_bond(&who)?;
+				Ok(())
+			})?;
+			Self::deposit_event(Event::MinerBonded {
+				miner: who,
+				amount: T::MinerBond::get(),
+			});
+			Ok(())
+		}
+
+		/// Leave the miner set and recover any remaining bond.
+		#[pallet::call_index(2)]
+		#[pallet::weight(T::WeightInfo::unregister_miner())]
+		pub fn unregister_miner(origin: OriginFor<T>) -> DispatchResult {
+			let who = ensure_signed(origin)?;
+			let miner = Miners::<T>::take(&who).ok_or(Error::<T>::NotMiner)?;
+			if !miner.bonded.is_zero() {
+				T::Currency::unreserve(&who, miner.bonded);
+			}
+			MinerCount::<T>::mutate(|c| *c = c.saturating_sub(1));
+			Self::deposit_event(Event::MinerUnregistered { miner: who });
+			Ok(())
+		}
+
+		/// Publish a paid AI task identified by IPFS CIDs and a VRAM tier.
+		#[pallet::call_index(3)]
+		#[pallet::weight(T::WeightInfo::submit_task())]
+		pub fn submit_task(
+			origin: OriginFor<T>,
+			model_cid: Cid<T>,
+			data_cid: Cid<T>,
+			tier: VramTier,
+		) -> DispatchResult {
+			let who = ensure_signed(origin)?;
+			ensure!(!model_cid.is_empty() && !data_cid.is_empty(), Error::<T>::InvalidCid);
+
+			let task_id = NextTaskId::<T>::get();
+			let next = task_id.checked_add(1).ok_or(Error::<T>::Overflow)?;
+			NextTaskId::<T>::put(next);
+
+			Tasks::<T>::insert(
+				task_id,
+				TaskInfo {
+					owner: Some(who.clone()),
+					model_cid,
+					data_cid,
+					tier,
+					paid: true,
+					active: true,
+				},
+			);
+			ActivePaidTasks::<T>::mutate(|c| *c = c.saturating_add(1));
+			Self::assign_round_task();
+			Self::deposit_event(Event::TaskSubmitted { task_id, owner: who, tier });
+			Ok(())
+		}
+
+		/// Close a paid task owned by the caller.
+		#[pallet::call_index(4)]
+		#[pallet::weight(T::WeightInfo::close_task())]
+		pub fn close_task(origin: OriginFor<T>, task_id: u64) -> DispatchResult {
+			let who = ensure_signed(origin)?;
+			Tasks::<T>::try_mutate(task_id, |maybe| -> DispatchResult {
+				let task = maybe.as_mut().ok_or(Error::<T>::UnknownTask)?;
+				ensure!(task.paid && task.active, Error::<T>::UnknownTask);
+				ensure!(task.owner.as_ref() == Some(&who), Error::<T>::NotTaskOwner);
+				task.active = false;
+				Ok(())
+			})?;
+			ActivePaidTasks::<T>::mutate(|c| *c = c.saturating_sub(1));
+			Self::assign_round_task();
+			Self::deposit_event(Event::TaskClosed { task_id });
+			Ok(())
+		}
+
+		/// Assign the built-in public fallback task when no paid tasks are open.
+		#[pallet::call_index(5)]
+		#[pallet::weight(T::WeightInfo::activate_fallback_task())]
+		pub fn activate_fallback_task(origin: OriginFor<T>) -> DispatchResult {
+			ensure_signed(origin)?;
+			ensure!(ActivePaidTasks::<T>::get() == 0, Error::<T>::PaidTasksAvailable);
+			Self::install_fallback_task();
+			Self::assign_round_task();
+			Self::deposit_event(Event::FallbackTaskActivated { round: CurrentRound::<T>::get() });
+			Ok(())
+		}
+
+		/// Commit a hash of the training proof. The payload is revealed in a later block.
+		///
+		/// Valid calls are feeless (`Pays::No`) so miners with 0 BTAI can participate.
+		/// Per-account and per-block rate limits stop spam.
+		#[pallet::call_index(6)]
+		#[pallet::weight((T::WeightInfo::commit_proof(), Pays::No))]
+		pub fn commit_proof(origin: OriginFor<T>, commitment: T::Hash) -> DispatchResult {
+			let who = ensure_signed(origin)?;
+			Self::ensure_miner_ready(&who)?;
+			Self::consume_free_proof_slot(&who)?;
+
+			let round = CurrentRound::<T>::get();
+			ensure!(!Commits::<T>::contains_key(round, &who), Error::<T>::AlreadyCommitted);
+
+			let now = frame_system::Pallet::<T>::block_number();
+			Commits::<T>::insert(round, &who, CommitRecord { commitment, block: now });
+			Self::deposit_event(Event::ProofCommitted { round, miner: who });
+			Ok(())
+		}
+
+		/// Reveal Merkle root, loss values, gradient sketch, iteration count and model CID.
+		///
+		/// Valid calls are feeless (`Pays::No`) so miners with 0 BTAI can participate.
+		#[pallet::call_index(7)]
+		#[pallet::weight((T::WeightInfo::reveal_proof(), Pays::No))]
+		pub fn reveal_proof(
+			origin: OriginFor<T>,
+			merkle_root: T::Hash,
+			loss_before: u64,
+			loss_after: u64,
+			gradient: Gradient<T>,
+			iterations: u64,
+			nonce: u64,
+			model_cid: Cid<T>,
+		) -> DispatchResult {
+			let who = ensure_signed(origin)?;
+			let miner = Self::ensure_miner_ready(&who)?;
+			Self::consume_free_proof_slot(&who)?;
+
+			let round = CurrentRound::<T>::get();
+			ensure!(!Reveals::<T>::contains_key(round, &who), Error::<T>::AlreadyRevealed);
+
+			let commit = Commits::<T>::get(round, &who).ok_or(Error::<T>::NoCommit)?;
+			let now = frame_system::Pallet::<T>::block_number();
+			ensure!(now > commit.block, Error::<T>::RevealTooEarly);
+
+			ensure!(!gradient.is_empty(), Error::<T>::EmptyGradient);
+			ensure!(loss_after < loss_before, Error::<T>::LossNotImproved);
+			ensure!(iterations >= Difficulty::<T>::get(), Error::<T>::InsufficientWork);
+			ensure!(!model_cid.is_empty(), Error::<T>::InvalidCid);
+
+			let expected = Self::proof_commitment(
+				&who,
+				round,
+				&merkle_root,
+				loss_before,
+				loss_after,
+				&gradient,
+				iterations,
+				nonce,
+				&model_cid,
+			);
+			ensure!(expected == commit.commitment, Error::<T>::InvalidReveal);
+
+			let task = Tasks::<T>::get(CurrentTaskId::<T>::get()).ok_or(Error::<T>::UnknownTask)?;
+			ensure!(
+				miner.tier.work_multiplier() >= task.tier.work_multiplier(),
+				Error::<T>::TierTooLow
+			);
+
+			let work = Self::score_work(miner.tier, iterations, loss_before, loss_after);
+			Reveals::<T>::insert(
+				round,
+				&who,
+				RevealRecord {
+					merkle_root,
+					loss_before,
+					loss_after,
+					gradient,
+					iterations,
+					work,
+					verified: false,
+					valid: false,
+					model_cid,
+				},
+			);
+			Self::deposit_event(Event::ProofRevealed { round, miner: who, work });
+			Ok(())
+		}
+
+		/// Validator verification of a revealed proof using gradient cosine similarity.
+		///
+		/// `similarity_ppm` is cosine similarity * 1_000_000. The proof is accepted when the
+		/// score is at least the configured threshold (0.995) and the reported loss decreased.
+		#[pallet::call_index(8)]
+		#[pallet::weight(T::WeightInfo::verify_proof())]
+		pub fn verify_proof(
+			origin: OriginFor<T>,
+			miner: T::AccountId,
+			similarity_ppm: u32,
+		) -> DispatchResult {
+			let validator = ensure_signed(origin)?;
+			ensure!(!SlashedValidators::<T>::get(&validator), Error::<T>::ValidatorSlashed);
+			ensure!(similarity_ppm <= SIMILARITY_SCALE, Error::<T>::InvalidSimilarity);
+
+			let round = CurrentRound::<T>::get();
+			Reveals::<T>::try_mutate(round, &miner, |maybe| -> DispatchResult {
+				let reveal = maybe.as_mut().ok_or(Error::<T>::CannotVerify)?;
+				ensure!(!reveal.verified, Error::<T>::CannotVerify);
+
+				let loss_ok = reveal.loss_after < reveal.loss_before;
+				let similar = similarity_ppm >= T::SimilarityThresholdPpm::get();
+				reveal.verified = true;
+				reveal.valid = loss_ok && similar;
+
+				if reveal.valid {
+					MinerWork::<T>::insert(round, &miner, reveal.work);
+					ValidatorWork::<T>::mutate(round, &validator, |c| *c = c.saturating_add(1));
+					CumulativeUsefulWork::<T>::mutate(|w| *w = w.saturating_add(reveal.work));
+					ProofApprover::<T>::insert(round, &miner, validator.clone());
+					Self::deposit_event(Event::ProofVerified {
+						round,
+						miner: miner.clone(),
+						validator: validator.clone(),
+						similarity_ppm,
+					});
+				} else {
+					Self::slash_miner(&miner, None);
+					Self::deposit_event(Event::ProofRejected {
+						round,
+						miner: miner.clone(),
+						validator: validator.clone(),
+					});
+				}
+				Ok(())
+			})
+		}
+
+		/// Report a fraudulent proof during the 100-block coinbase maturity window.
+		///
+		/// Any node may act as a reporter. A successful report slashes the cheater: 50% of the
+		/// seized bond (and clawed-back immature reward) goes to the reporter, 50% is burned.
+		/// The validator who approved the fake proof is also slashed.
+		#[pallet::call_index(9)]
+		#[pallet::weight(T::WeightInfo::report_fraud())]
+		pub fn report_fraud(
+			origin: OriginFor<T>,
+			round: u64,
+			miner: T::AccountId,
+			similarity_ppm: u32,
+		) -> DispatchResult {
+			let reporter = ensure_signed(origin)?;
+			ensure!(similarity_ppm <= SIMILARITY_SCALE, Error::<T>::InvalidSimilarity);
+			ensure!(Self::fraud_window_open(round), Error::<T>::FraudWindowClosed);
+			ensure!(!FraudReported::<T>::get(round, &miner), Error::<T>::NoFraud);
+
+			let mut reveal = Reveals::<T>::get(round, &miner).ok_or(Error::<T>::NoFraud)?;
+			let similar = similarity_ppm >= T::SimilarityThresholdPpm::get();
+			let loss_ok = reveal.loss_after < reveal.loss_before;
+			let looks_valid = similar && loss_ok;
+			ensure!(!looks_valid, Error::<T>::NoFraud);
+
+			// Challenge accepted proofs, unverified proofs, or proofs already marked invalid
+			// whose miner is still active / still holds a bond or immature reward.
+			let miner_info = Miners::<T>::get(&miner);
+			let still_exposed = miner_info
+				.as_ref()
+				.map(|m| m.active || !m.bonded.is_zero())
+				.unwrap_or(false)
+				|| !ImmatureBalance::<T>::get(&miner).is_zero()
+				|| reveal.valid
+				|| !reveal.verified;
+			ensure!(still_exposed, Error::<T>::NoFraud);
+
+			reveal.verified = true;
+			reveal.valid = false;
+			Reveals::<T>::insert(round, &miner, reveal);
+			MinerWork::<T>::remove(round, &miner);
+			FraudReported::<T>::insert(round, &miner, true);
+
+			if let Some(approver) = ProofApprover::<T>::take(round, &miner) {
+				Self::slash_validator(&approver);
+			}
+
+			let (reporter_reward, burned) = Self::slash_miner(&miner, Some(&reporter));
+			Self::deposit_event(Event::FraudReported {
+				round,
+				miner,
+				reporter,
+				reporter_reward,
+				burned,
+			});
+			Ok(())
+		}
+
+		/// Answer the round honeypot/canary. Honest validators must reject the invalid proof.
+		///
+		/// Accepting the canary (`similarity_ppm` above the threshold) slashes the lazy validator.
+		#[pallet::call_index(11)]
+		#[pallet::weight(T::WeightInfo::verify_canary())]
+		pub fn verify_canary(origin: OriginFor<T>, similarity_ppm: u32) -> DispatchResult {
+			let validator = ensure_signed(origin)?;
+			ensure!(!SlashedValidators::<T>::get(&validator), Error::<T>::ValidatorSlashed);
+			ensure!(similarity_ppm <= SIMILARITY_SCALE, Error::<T>::InvalidSimilarity);
+
+			let canary = Canary::<T>::get().ok_or(Error::<T>::NoCanary)?;
+			ensure!(canary.active, Error::<T>::NoCanary);
+
+			let round = CurrentRound::<T>::get();
+			ensure!(!CanaryVotes::<T>::get(round, &validator), Error::<T>::CanaryAlreadyVoted);
+			CanaryVotes::<T>::insert(round, &validator, true);
+
+			let accepted = similarity_ppm >= T::SimilarityThresholdPpm::get();
+			if accepted {
+				let slashed = Self::slash_validator(&validator);
+				Self::deposit_event(Event::CanaryAccepted { round, validator, slashed });
+			} else {
+				ValidatorWork::<T>::mutate(round, &validator, |c| *c = c.saturating_add(1));
+				Self::deposit_event(Event::CanaryRejected { round, validator });
+			}
+			Ok(())
+		}
+	}
+
+	#[pallet::validate_unsigned]
+	impl<T: Config> ValidateUnsigned for Pallet<T> {
+		type Call = Call<T>;
+
+		fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
+			match call {
+				Call::open_miner_account { who } => {
+					if OpenedMinerAccounts::<T>::get(who) {
+						return InvalidTransaction::Stale.into();
+					}
+					if OpenedMinerAccountCount::<T>::get() >= T::MaxOpenedMinerAccounts::get() {
+						return InvalidTransaction::ExhaustsResources.into();
+					}
+					Ok(ValidTransaction {
+						priority: 100,
+						requires: Vec::new(),
+						provides: {
+							let mut tags = Vec::new();
+							tags.push(("bitai-open", who).encode());
+							tags
+						},
+						longevity: 64,
+						propagate: true,
+					})
+				},
+				_ => InvalidTransaction::Call.into(),
+			}
+		}
+
+		fn pre_dispatch(call: &Self::Call) -> Result<(), TransactionValidityError> {
+			match call {
+				Call::open_miner_account { who } => {
+					if OpenedMinerAccounts::<T>::get(who) {
+						return Err(InvalidTransaction::Stale.into());
+					}
+					Ok(())
+				},
+				_ => Err(InvalidTransaction::Call.into()),
+			}
+		}
+	}
+
+	impl<T: Config> Pallet<T> {
+		/// Smooth emission: reward interpolates linearly toward the next halving.
+		pub fn round_reward(round: u64) -> BalanceOf<T> {
+			let initial = T::InitialRoundReward::get();
+			let interval = T::HalvingIntervalRounds::get().max(1);
+			let halvings = round / interval;
+			if halvings >= 64 {
+				return BalanceOf::<T>::zero();
+			}
+
+			let base = initial >> (halvings as u32);
+			let remainder = round % interval;
+			let half = base >> 1;
+			let decay_span = base.saturating_sub(half);
+			let decay = decay_span
+				.saturating_mul(BalanceOf::<T>::unique_saturated_from(remainder))
+				/ BalanceOf::<T>::unique_saturated_from(interval);
+			base.saturating_sub(decay)
+		}
+
+		pub fn proof_commitment(
+			who: &T::AccountId,
+			round: u64,
+			merkle_root: &T::Hash,
+			loss_before: u64,
+			loss_after: u64,
+			gradient: &Gradient<T>,
+			iterations: u64,
+			nonce: u64,
+			model_cid: &Cid<T>,
+		) -> T::Hash {
+			T::Hashing::hash_of(&(
+				who,
+				round,
+				merkle_root,
+				loss_before,
+				loss_after,
+				gradient,
+				iterations,
+				nonce,
+				model_cid,
+				RoundSeed::<T>::get(),
+			))
+		}
+
+		fn score_work(tier: VramTier, iterations: u64, loss_before: u64, loss_after: u64) -> u128 {
+			let delta = loss_before.saturating_sub(loss_after) as u128;
+			(iterations as u128)
+				.saturating_mul(tier.work_multiplier() as u128)
+				.saturating_mul(delta.max(1))
+		}
+
+		fn ensure_miner_ready(who: &T::AccountId) -> Result<MinerInfo<BalanceOf<T>>, DispatchError> {
+			let miner = Miners::<T>::get(who).ok_or(Error::<T>::NotMiner)?;
+			ensure!(miner.active, Error::<T>::NotMiner);
+			if BondRequired::<T>::get() {
+				ensure!(!miner.bonded.is_zero(), Error::<T>::BondRequired);
+			}
+			Ok(miner)
+		}
+
+		fn reserve_bond(who: &T::AccountId) -> Result<BalanceOf<T>, DispatchError> {
+			let bond = T::MinerBond::get();
+			T::Currency::reserve(who, bond).map_err(|_| Error::<T>::InsufficientBond)?;
+			Ok(bond)
+		}
+
+		fn consume_free_proof_slot(who: &T::AccountId) -> DispatchResult {
+			let now = frame_system::Pallet::<T>::block_number();
+			Self::reset_rate_limit_if_needed(now);
+
+			let (seen_block, mut used) = FreeProofsByAccount::<T>::get(who);
+			if seen_block != now {
+				used = 0;
+			}
+			ensure!(
+				used < T::MaxFreeProofsPerAccountPerBlock::get(),
+				Error::<T>::ProofRateLimited
+			);
+			let in_block = FreeProofsInBlock::<T>::get();
+			ensure!(in_block < T::MaxFreeProofsPerBlock::get(), Error::<T>::ProofRateLimited);
+
+			FreeProofsByAccount::<T>::insert(who, (now, used.saturating_add(1)));
+			FreeProofsInBlock::<T>::put(in_block.saturating_add(1));
+			Ok(())
+		}
+
+		fn reset_rate_limit_if_needed(n: BlockNumberFor<T>) {
+			if RateLimitBlock::<T>::get() != n {
+				RateLimitBlock::<T>::put(n);
+				FreeProofsInBlock::<T>::put(0);
+			}
+		}
+
+		fn fraud_window_open(round: u64) -> bool {
+			let current = CurrentRound::<T>::get();
+			if round > current {
+				return false;
+			}
+			if round == current {
+				return true;
+			}
+			let now = frame_system::Pallet::<T>::block_number();
+			if let Some(settled) = RoundSettledAt::<T>::get(round) {
+				now <= settled.saturating_add(T::CoinbaseMaturity::get())
+			} else {
+				false
+			}
+		}
+
+		/// Slash a miner. When `reporter` is set, 50% of the seized amount is paid to the
+		/// reporter and the rest is burned. Otherwise the whole amount is burned.
+		fn slash_miner(
+			who: &T::AccountId,
+			reporter: Option<&T::AccountId>,
+		) -> (BalanceOf<T>, BalanceOf<T>) {
+			let mut seized = BalanceOf::<T>::zero();
+			if let Some(mut miner) = Miners::<T>::get(who) {
+				let amount = miner.bonded;
+				if !amount.is_zero() {
+					let (imbalance, _) = T::Currency::slash_reserved(who, amount);
+					seized = seized.saturating_add(imbalance.peek());
+					Self::distribute_slash(imbalance, reporter);
+					miner.bonded = BalanceOf::<T>::zero();
+					Self::deposit_event(Event::MinerSlashed { miner: who.clone(), amount });
+				}
+				miner.active = false;
+				Miners::<T>::insert(who, miner);
+			}
+
+			let immature = ImmatureBalance::<T>::get(who);
+			if !immature.is_zero() {
+				let (imbalance, _) = T::Currency::slash(who, immature);
+				seized = seized.saturating_add(imbalance.peek());
+				Self::distribute_slash(imbalance, reporter);
+				ImmatureBalance::<T>::insert(who, BalanceOf::<T>::zero());
+				T::Currency::remove_lock(COINBASE_LOCK_ID, who);
+			}
+
+			Self::split_slash_amounts(seized, reporter.is_some())
+		}
+
+		fn slash_validator(who: &T::AccountId) -> BalanceOf<T> {
+			SlashedValidators::<T>::insert(who, true);
+			let round = CurrentRound::<T>::get();
+			ValidatorWork::<T>::remove(round, who);
+
+			let bond = T::ValidatorBond::get();
+			let free = T::Currency::free_balance(who);
+			let amount = bond.min(free);
+			let mut slashed = BalanceOf::<T>::zero();
+			if !amount.is_zero() {
+				let (imbalance, _) = T::Currency::slash(who, amount);
+				slashed = imbalance.peek();
+				drop(imbalance);
+			}
+			Self::deposit_event(Event::ValidatorSlashed { validator: who.clone(), amount: slashed });
+			slashed
+		}
+
+		fn distribute_slash(
+			imbalance: <T::Currency as Currency<T::AccountId>>::NegativeImbalance,
+			reporter: Option<&T::AccountId>,
+		) {
+			if let Some(reporter) = reporter {
+				let total = imbalance.peek();
+				let share = T::ReporterSharePercent::get().min(100);
+				let reporter_cut = total
+					.saturating_mul(BalanceOf::<T>::unique_saturated_from(share as u128))
+					/ BalanceOf::<T>::unique_saturated_from(100u128);
+				let (to_reporter, to_burn) = imbalance.split(reporter_cut);
+				T::Currency::resolve_creating(reporter, to_reporter);
+				drop(to_burn);
+			} else {
+				drop(imbalance);
+			}
+		}
+
+		fn split_slash_amounts(
+			seized: BalanceOf<T>,
+			has_reporter: bool,
+		) -> (BalanceOf<T>, BalanceOf<T>) {
+			if !has_reporter || seized.is_zero() {
+				return (BalanceOf::<T>::zero(), seized);
+			}
+			let share = T::ReporterSharePercent::get().min(100);
+			let reporter_cut = seized
+				.saturating_mul(BalanceOf::<T>::unique_saturated_from(share as u128))
+				/ BalanceOf::<T>::unique_saturated_from(100u128);
+			(reporter_cut, seized.saturating_sub(reporter_cut))
+		}
+
+		fn cid_from_bytes(bytes: &[u8]) -> Cid<T> {
+			Cid::<T>::truncate_from(bytes.to_vec())
+		}
+
+		fn install_fallback_task() {
+			if Tasks::<T>::contains_key(0) {
+				return;
+			}
+			Tasks::<T>::insert(
+				0,
+				TaskInfo {
+					owner: None,
+					model_cid: Self::cid_from_bytes(
+						b"bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+					),
+					data_cid: Self::cid_from_bytes(
+						b"bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
+					),
+					tier: VramTier::Tier1,
+					paid: false,
+					active: true,
+				},
+			);
+		}
+
+		fn assign_round_task() {
+			if ActivePaidTasks::<T>::get() == 0 {
+				Self::install_fallback_task();
+				CurrentTaskId::<T>::put(0);
+				FallbackActive::<T>::put(true);
+			} else {
+				FallbackActive::<T>::put(false);
+				let mut chosen = 0u64;
+				for (id, task) in Tasks::<T>::iter() {
+					if task.paid && task.active {
+						chosen = id;
+						break;
+					}
+				}
+				CurrentTaskId::<T>::put(chosen);
+			}
+		}
+
+		fn install_canary() {
+			let seed = RoundSeed::<T>::get();
+			let hashed = T::Hashing::hash_of(&(b"bitai-canary", seed, CurrentRound::<T>::get()));
+			let bytes = hashed.as_ref();
+			let loss_before = 1_000u64.saturating_add(bytes.first().copied().unwrap_or(1) as u64);
+			// Invalid honeypot: reported loss does not improve.
+			let loss_after = loss_before.saturating_add(1 + bytes.get(1).copied().unwrap_or(1) as u64);
+			let mut gradient = Vec::new();
+			for i in 0..4 {
+				let v = bytes.get(2 + i).copied().unwrap_or(0) as i32;
+				gradient.push(v.saturating_sub(128));
+			}
+			let gradient = Gradient::<T>::truncate_from(gradient);
+			Canary::<T>::put(CanaryChallenge {
+				merkle_root: hashed,
+				loss_before,
+				loss_after,
+				gradient,
+				active: true,
+			});
+			Self::deposit_event(Event::CanaryInstalled { round: CurrentRound::<T>::get() });
+		}
+
+		fn maybe_activate_bond(n: BlockNumberFor<T>) {
+			if !BondRequired::<T>::get() && n >= T::BootstrapBlocks::get() {
+				BondRequired::<T>::put(true);
+				Self::deposit_event(Event::BondRequirementActivated { block: n });
+			}
+		}
+
+		fn start_next_round(n: BlockNumberFor<T>) {
+			let finished = CurrentRound::<T>::get();
+			let next = finished.saturating_add(1);
+			CurrentRound::<T>::put(next);
+			RoundStartBlock::<T>::put(n);
+			RoundSeed::<T>::put(frame_system::Pallet::<T>::parent_hash());
+			Self::assign_round_task();
+			Self::install_canary();
+			if FallbackActive::<T>::get() {
+				Self::deposit_event(Event::FallbackTaskActivated { round: next });
+			}
+
+			let interval = T::DaaIntervalRounds::get().max(1);
+			if next % interval == 0 {
+				Self::adjust_difficulty(next);
+			}
+		}
+
+		fn finalize_round() {
+			let round = CurrentRound::<T>::get();
+			let now = frame_system::Pallet::<T>::block_number();
+			RoundSettledAt::<T>::insert(round, now);
+
+			let mut miners: Vec<(T::AccountId, u128)> = MinerWork::<T>::iter_prefix(round).collect();
+			miners.sort_by(|a, b| b.1.cmp(&a.1));
+
+			let max_slots = T::MaxMinerSlots::get() as usize;
+			if miners.len() > max_slots {
+				miners.truncate(max_slots);
+			}
+
+			let completions = miners.len() as u32;
+			DaaCompletions::<T>::mutate(|c| *c = c.saturating_add(completions));
+
+			let (best_miner, best_work, best_cid) = Self::best_model_of_round(round, &miners);
+			if let (Some(miner), Some(cid)) = (best_miner.clone(), best_cid.clone()) {
+				BestModelCid::<T>::insert(round, cid.clone());
+				Self::deposit_event(Event::BestModelPublished {
+					round,
+					miner,
+					model_cid: cid,
+					work: best_work,
+				});
+			}
+
+			let published_cid = best_cid.unwrap_or_default();
+
+			if miners.is_empty() {
+				Self::deposit_event(Event::RoundSettled {
+					round,
+					miner_reward: BalanceOf::<T>::zero(),
+					validator_reward: BalanceOf::<T>::zero(),
+					founder_reward: BalanceOf::<T>::zero(),
+					rewarded_miners: 0,
+					best_model_cid: published_cid,
+				});
+				return;
+			}
+
+			let total_reward = Self::capped_reward(Self::round_reward(round));
+			if total_reward.is_zero() {
+				Self::deposit_event(Event::RoundSettled {
+					round,
+					miner_reward: BalanceOf::<T>::zero(),
+					validator_reward: BalanceOf::<T>::zero(),
+					founder_reward: BalanceOf::<T>::zero(),
+					rewarded_miners: 0,
+					best_model_cid: published_cid,
+				});
+				return;
+			}
+
+			let miner_pool = Self::percent(total_reward, T::MinerRewardPercent::get());
+			let validator_pool = Self::percent(total_reward, T::ValidatorRewardPercent::get());
+			let founder_pool = Self::percent(total_reward, T::FounderRewardPercent::get());
+
+			let total_work: u128 = miners.iter().map(|(_, w)| *w).sum();
+			if total_work > 0 {
+				for (miner, work) in miners.iter() {
+					let share = Self::proportion(miner_pool, *work, total_work);
+					Self::mint_immature(miner, share);
+				}
+			}
+
+			let validators: Vec<(T::AccountId, u32)> =
+				ValidatorWork::<T>::iter_prefix(round).collect();
+			let honest: Vec<(T::AccountId, u32)> = validators
+				.into_iter()
+				.filter(|(who, _)| !SlashedValidators::<T>::get(who))
+				.collect();
+			let total_validations: u32 = honest.iter().map(|(_, c)| *c).sum();
+			if total_validations > 0 {
+				for (validator, count) in honest.iter() {
+					let share =
+						Self::proportion(validator_pool, *count as u128, total_validations as u128);
+					Self::mint_immature(validator, share);
+				}
+			}
+
+			Self::mint_immature(&T::FounderAccount::get(), founder_pool);
+
+			Self::deposit_event(Event::RoundSettled {
+				round,
+				miner_reward: miner_pool,
+				validator_reward: validator_pool,
+				founder_reward: founder_pool,
+				rewarded_miners: completions,
+				best_model_cid: published_cid,
+			});
+		}
+
+		fn best_model_of_round(
+			round: u64,
+			miners: &[(T::AccountId, u128)],
+		) -> (Option<T::AccountId>, u128, Option<Cid<T>>) {
+			let Some((miner, work)) = miners.first() else {
+				return (None, 0, None);
+			};
+			let cid = Reveals::<T>::get(round, miner).map(|r| r.model_cid);
+			(Some(miner.clone()), *work, cid)
+		}
+
+		fn adjust_difficulty(round: u64) {
+			let old = Difficulty::<T>::get().max(1);
+			let actual = DaaCompletions::<T>::get().max(1) as u64;
+			let target = (T::DaaTargetCompletions::get() as u64)
+				.saturating_mul(T::DaaIntervalRounds::get().max(1))
+				.max(1);
+
+			// Bitcoin-style clamp: difficulty cannot move more than 4x in one window.
+			let mut new = old.saturating_mul(actual) / target;
+			let max = old.saturating_mul(4);
+			let min = (old / 4).max(1);
+			if new > max {
+				new = max;
+			}
+			if new < min {
+				new = min;
+			}
+
+			Difficulty::<T>::put(new);
+			DaaCompletions::<T>::put(0);
+			Self::deposit_event(Event::DifficultyAdjusted { round, old, new });
+		}
+
+		fn capped_reward(requested: BalanceOf<T>) -> BalanceOf<T> {
+			let issuance = T::Currency::total_issuance();
+			let remaining = T::MaxSupply::get().saturating_sub(issuance);
+			requested.min(remaining)
+		}
+
+		fn mint_immature(who: &T::AccountId, amount: BalanceOf<T>) {
+			if amount.is_zero() {
+				return;
+			}
+			let mintable = Self::capped_reward(amount);
+			if mintable.is_zero() {
+				return;
+			}
+
+			let _ = T::Currency::deposit_creating(who, mintable);
+			ImmatureBalance::<T>::mutate(who, |locked| {
+				*locked = locked.saturating_add(mintable);
+				T::Currency::set_lock(
+					COINBASE_LOCK_ID,
+					who,
+					*locked,
+					WithdrawReasons::TRANSFER | WithdrawReasons::RESERVE,
+				);
+			});
+
+			let unlock_at = frame_system::Pallet::<T>::block_number()
+				.saturating_add(T::CoinbaseMaturity::get());
+			PendingUnlocks::<T>::mutate(unlock_at, |outputs| {
+				if outputs.try_push(ImmatureOutput { who: who.clone(), amount: mintable }).is_err() {
+					let later = unlock_at.saturating_add(1u32.unique_saturated_into());
+					PendingUnlocks::<T>::mutate(later, |next| {
+						let _ = next.try_push(ImmatureOutput { who: who.clone(), amount: mintable });
+					});
+				}
+			});
+		}
+
+		fn unlock_matured(n: BlockNumberFor<T>) {
+			let outputs = PendingUnlocks::<T>::take(n);
+			for output in outputs {
+				ImmatureBalance::<T>::mutate(&output.who, |locked| {
+					*locked = locked.saturating_sub(output.amount);
+					if locked.is_zero() {
+						T::Currency::remove_lock(COINBASE_LOCK_ID, &output.who);
+					} else {
+						T::Currency::set_lock(
+							COINBASE_LOCK_ID,
+							&output.who,
+							*locked,
+							WithdrawReasons::TRANSFER | WithdrawReasons::RESERVE,
+						);
+					}
+				});
+				Self::deposit_event(Event::CoinbaseMatured {
+					who: output.who,
+					amount: output.amount,
+				});
+			}
+		}
+
+		fn percent(amount: BalanceOf<T>, pct: u32) -> BalanceOf<T> {
+			amount.saturating_mul(BalanceOf::<T>::unique_saturated_from(pct as u128))
+				/ BalanceOf::<T>::unique_saturated_from(100u128)
+		}
+
+		fn proportion(amount: BalanceOf<T>, part: u128, total: u128) -> BalanceOf<T> {
+			if total == 0 {
+				return BalanceOf::<T>::zero();
+			}
+			let amount_u: u128 = amount.saturated_into();
+			let share = amount_u.saturating_mul(part) / total;
+			BalanceOf::<T>::unique_saturated_from(share)
+		}
+	}
+}
