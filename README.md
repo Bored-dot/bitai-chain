@@ -8,6 +8,8 @@ Decentralized Layer-1 blockchain on the Polkadot SDK (Substrate) with **Proof of
 
 Source code: [https://github.com/Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain)
 
+Official Telegram community: [https://t.me/bitai_network](https://t.me/bitai_network)
+
 Technical specification: [ARCHITECTURE.md](./ARCHITECTURE.md)
 
 ## Clone
@@ -266,7 +268,7 @@ More: [miner-client/README.md](./miner-client/README.md)
 
 ## Website
 
-The static page is in [`website/index.html`](./website/index.html): overview, Fair Launch, 3 steps to start mining, and live network status.
+The static page is in [`website/index.html`](./website/index.html): overview, Fair Launch, 3 steps to start mining, live network status, and the official [Telegram community](https://t.me/bitai_network).
 
 ```sh
 cd website
