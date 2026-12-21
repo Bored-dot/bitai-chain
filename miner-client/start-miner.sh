@@ -14,13 +14,90 @@ mkdir -p "$TMPDIR"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 VENV_DIR="${VENV_DIR:-$ROOT/.venv}"
 URL="${BITAI_URL:-ws://127.0.0.1:9944}"
-ROLE="${BITAI_ROLE:-both}"
+ROLE="${BITAI_ROLE:-miner}"
 LOG_LEVEL="${BITAI_LOG_LEVEL:-INFO}"
 WALLET_FILE="${BITAI_WALLET_FILE:-$ROOT/.wallet.env}"
 NODE_LOG="${BITAI_NODE_LOG:-$ROOT/.node.log}"
 NODE_PID_FILE="${BITAI_NODE_PID_FILE:-$ROOT/.node.pid}"
 NODE_WAIT_SECONDS="${BITAI_NODE_WAIT_SECONDS:-90}"
 DEV_MODE=0
+EXPLICIT_WALLET=""
+PASSTHROUGH=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --rpc|--url)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Missing value for $1. Example: ./start-miner.sh --rpc wss://bitai-node.duckdns.org"
+        exit 1
+      fi
+      URL="$2"
+      shift 2
+      ;;
+    --rpc=*|--url=*)
+      URL="${1#*=}"
+      shift
+      ;;
+    --role)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Missing value for --role. Use miner, validator, or both."
+        exit 1
+      fi
+      ROLE="$2"
+      shift 2
+      ;;
+    --role=*)
+      ROLE="${1#*=}"
+      shift
+      ;;
+    --dev)
+      DEV_MODE=1
+      PASSTHROUGH+=("$1")
+      shift
+      ;;
+    --help|-h)
+      echo "Usage: ./start-miner.sh [--rpc URL] [--role miner|validator|both] [--dev] [wallet]"
+      echo "  --rpc, --url   Connect to a local or public WebSocket RPC"
+      echo "  --role         miner (default), validator, or both"
+      echo "  --dev          Start a local development chain instead of --chain mainnet"
+      echo "  wallet         Optional development account such as //Alice"
+      echo
+      echo "The default role is miner so a new account with 0 BTAI does not pay the validator registration fee."
+      echo
+      echo "Examples:"
+      echo "  ./start-miner.sh"
+      echo "  ./start-miner.sh --role validator"
+      echo "  ./start-miner.sh --role both --dev //Alice"
+      echo "  ./start-miner.sh --rpc wss://bitai-node.duckdns.org"
+      exit 0
+      ;;
+    --)
+      shift
+      PASSTHROUGH+=("$@")
+      break
+      ;;
+    -*)
+      PASSTHROUGH+=("$1")
+      shift
+      ;;
+    *)
+      if [[ -z "$EXPLICIT_WALLET" ]]; then
+        EXPLICIT_WALLET="$1"
+      else
+        PASSTHROUGH+=("$1")
+      fi
+      shift
+      ;;
+  esac
+done
+
+case "$ROLE" in
+  miner|validator|both) ;;
+  *)
+    echo "Unknown role '$ROLE'. Use miner, validator, or both."
+    exit 1
+    ;;
+esac
 
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
   echo "Python 3 was not found. Install python3 and python3-venv."
@@ -199,59 +276,6 @@ ensure_local_node() {
   wait_for_rpc
   echo "Local node is reachable at $URL"
 }
-
-EXPLICIT_WALLET=""
-PASSTHROUGH=()
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --rpc|--url)
-      if [[ $# -lt 2 || -z "${2:-}" ]]; then
-        echo "Missing value for $1. Example: ./start-miner.sh --rpc wss://bitai-node.duckdns.org"
-        exit 1
-      fi
-      URL="$2"
-      shift 2
-      ;;
-    --rpc=*|--url=*)
-      URL="${1#*=}"
-      shift
-      ;;
-    --dev)
-      DEV_MODE=1
-      PASSTHROUGH+=("$1")
-      shift
-      ;;
-    --help|-h)
-      echo "Usage: ./start-miner.sh [--rpc URL] [--dev] [wallet]"
-      echo "  --rpc, --url   Connect to a local or public WebSocket RPC"
-      echo "  --dev          Start a local development chain instead of --chain mainnet"
-      echo "  wallet         Optional development account such as //Alice"
-      echo
-      echo "Examples:"
-      echo "  ./start-miner.sh"
-      echo "  ./start-miner.sh --dev //Alice"
-      echo "  ./start-miner.sh --rpc wss://bitai-node.duckdns.org"
-      exit 0
-      ;;
-    --)
-      shift
-      PASSTHROUGH+=("$@")
-      break
-      ;;
-    -*)
-      PASSTHROUGH+=("$1")
-      shift
-      ;;
-    *)
-      if [[ -z "$EXPLICIT_WALLET" ]]; then
-        EXPLICIT_WALLET="$1"
-      else
-        PASSTHROUGH+=("$1")
-      fi
-      shift
-      ;;
-  esac
-done
 
 MINER_ARGS=(--url "$URL" --role "$ROLE" --log-level "$LOG_LEVEL")
 

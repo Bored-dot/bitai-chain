@@ -81,10 +81,11 @@ To mine against a remote public node instead of starting a local chain:
 ./start-miner.sh --rpc wss://bitai-node.duckdns.org
 ```
 
-The same account can mine and validate (`--role both`, the default). Miner-only or validator-only:
+`./start-miner.sh` defaults to `--role miner`, so a new account with 0 BTAI does not call `register_validator`. Pass `--role validator` or `--role both` when you also want to validate:
 
 ```sh
-BITAI_ROLE=miner ./start-miner.sh --dev //Alice
+./start-miner.sh --role validator --dev //Bob
+./start-miner.sh --role both
 BITAI_ROLE=validator ./start-miner.sh --dev //Bob
 ```
 

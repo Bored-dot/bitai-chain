@@ -227,11 +227,11 @@ Developer accounts still work for local testing:
 ./start-miner.sh --dev //Alice
 ```
 
-Roles:
+`./start-miner.sh` defaults to the miner role, so a new account with 0 BTAI does not pay the validator registration fee. Opt in to validation with `--role`:
 
 ```sh
-BITAI_ROLE=miner ./start-miner.sh --dev //Alice
-BITAI_ROLE=validator ./start-miner.sh --dev //Bob
+./start-miner.sh --role validator --dev //Bob
+./start-miner.sh --role both
 ```
 
 Manually:
