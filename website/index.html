@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>bitAI (BTAI) — Proof of Useful Work</title>
   <meta name="description" content="bitAI is a Fair Launch Layer-1 where GPU miners train AI models and earn BTAI. 0 pre-mine, 100M max supply." />
+  <link rel="icon" href="./assets/bitai-logo.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./assets/bitai-logo-512.png" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -64,6 +66,20 @@
     .code-shell pre {
       padding-right: 5.5rem;
     }
+    .btai-logo {
+      display: block;
+      border-radius: 9999px;
+    }
+    .btai-amount {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+    .btai-amount img {
+      width: 1.05em;
+      height: 1.05em;
+      flex: none;
+    }
   </style>
 </head>
 <body class="font-sans text-slate-100 antialiased">
@@ -72,7 +88,7 @@
   <header class="sticky top-0 z-20 border-b border-line/80 bg-ink/80 backdrop-blur">
     <div class="mx-auto flex max-w-6xl items-center justify-between gap-3 px-5 py-4">
       <a href="#top" class="flex items-center gap-3">
-        <span class="grid h-9 w-9 place-items-center rounded-lg bg-mint text-sm font-extrabold text-ink">AI</span>
+        <img src="./assets/bitai-logo.svg" alt="bitAI logo" class="btai-logo h-9 w-9" width="36" height="36" />
         <span class="font-display text-lg font-bold tracking-tight">bitAI <span class="text-mist">BTAI</span></span>
       </a>
       <nav class="hidden items-center gap-5 text-sm text-mist lg:flex">
@@ -514,7 +530,10 @@ cargo build --release</pre>
         <div class="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <p class="mb-3 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Blockchain Explorer · Mining Pool</p>
-            <h2 class="font-display text-3xl font-bold">bitpool</h2>
+            <h2 class="flex items-center gap-3 font-display text-3xl font-bold">
+              <img src="./assets/bitai-logo.svg" alt="" class="btai-logo h-10 w-10" width="40" height="40" />
+              bitpool
+            </h2>
             <p class="mt-2 max-w-3xl text-sm text-mist">Live bitAI chain metrics, recent blocks, and the current AI round miner leaderboard. The dashboard talks to the RPC directly from the browser, so it works on GitHub Pages with no backend.</p>
           </div>
           <div class="flex items-center gap-3">
@@ -588,7 +607,10 @@ cargo build --release</pre>
             </div>
             <div class="rounded-2xl border border-line bg-ink/70 p-4 sm:col-span-2 xl:col-span-1">
               <dt class="text-xs uppercase tracking-widest text-mist">Total BTAI issuance</dt>
-              <dd id="bitpool-issuance" class="mt-2 font-display text-2xl">—</dd>
+              <dd id="bitpool-issuance" class="btai-amount mt-2 font-display text-2xl">
+                <img src="./assets/bitai-logo.svg" alt="" class="btai-logo" width="28" height="28" />
+                <span id="bitpool-issuance-value">—</span>
+              </dd>
               <p class="mt-1 text-xs text-mist">Hard cap 100,000,000 BTAI</p>
               <div class="mt-3 h-2 rounded-full bg-white/5"><div id="bitpool-issuance-bar" class="h-2 w-0 rounded-full bg-mint"></div></div>
             </div>
@@ -626,7 +648,10 @@ cargo build --release</pre>
           <div>
             <div class="flex items-center justify-between gap-3">
               <h3 class="font-display text-xl">Active miners and round leaderboard</h3>
-              <p id="bitpool-pool-help" class="text-xs text-mist">84 BTAI miner pool</p>
+              <p id="bitpool-pool-help" class="btai-amount shrink-0 whitespace-nowrap text-xs text-mist">
+                <img src="./assets/bitai-logo.svg" alt="" class="btai-logo" width="16" height="16" />
+                <span id="bitpool-pool-help-text">84 BTAI miner pool</span>
+              </p>
             </div>
             <div class="mt-4 overflow-x-auto rounded-2xl border border-line">
               <table class="min-w-full text-left text-sm">
@@ -1307,12 +1332,12 @@ cargo build --release</pre>
       round: document.getElementById("bitpool-round"),
       roundHelp: document.getElementById("bitpool-round-help"),
       difficulty: document.getElementById("bitpool-difficulty"),
-      issuance: document.getElementById("bitpool-issuance"),
+      issuance: document.getElementById("bitpool-issuance-value"),
       issuanceBar: document.getElementById("bitpool-issuance-bar"),
       miners: document.getElementById("bitpool-miners"),
       blocks: document.getElementById("bitpool-blocks"),
       leaderboard: document.getElementById("bitpool-leaderboard"),
-      poolHelp: document.getElementById("bitpool-pool-help"),
+      poolHelp: document.getElementById("bitpool-pool-help-text"),
       error: document.getElementById("bitpool-error"),
       genesisMessage: document.getElementById("bitpool-genesis-message"),
       genesisOnchain: document.getElementById("bitpool-genesis-onchain"),
@@ -1346,6 +1371,10 @@ cargo build --release</pre>
       const frac = (abs % UNIT).toString().padStart(DECIMALS, "0").slice(0, digits).replace(/0+$/, "");
       const rendered = frac ? `${whole.toLocaleString("en-US")}.${frac}` : whole.toLocaleString("en-US");
       return `${negative ? "-" : ""}${rendered} BTAI`;
+    }
+
+    function btaiAmountHtml(text) {
+      return `<span class="btai-amount"><img src="./assets/bitai-logo.svg" alt="" class="btai-logo" width="18" height="18" />${text}</span>`;
     }
 
     function timeAgo(timestampMs) {
@@ -1515,7 +1544,7 @@ cargo build --release</pre>
             </td>
             <td class="px-4 py-3">${escapeHtml(tierLabel(miner.tier))}</td>
             <td class="px-4 py-3 font-mono">${formatInt(miner.work)}</td>
-            <td class="px-4 py-3 font-mono text-mint">${formatBtai(share, 4)}</td>
+            <td class="px-4 py-3 font-mono text-mint">${btaiAmountHtml(formatBtai(share, 4))}</td>
           </tr>
         `;
       }).join("");
@@ -1697,16 +1726,16 @@ cargo build --release</pre>
         <h4 class="mt-2 break-all font-mono text-sm text-white">${escapeHtml(address)}</h4>
         <div class="mt-2">${copyButton(address, "Copy address")}</div>
         <dl class="mt-4 grid gap-3 sm:grid-cols-2">
-          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Free BTAI</dt><dd class="mt-1 font-display text-xl">${formatBtai(free, 6)}</dd></div>
-          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Immature / locked coinbase</dt><dd class="mt-1 font-display text-xl text-gold">${formatBtai(lockedCoinbase, 6)}</dd></div>
-          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Spendable</dt><dd class="mt-1 font-display text-xl text-mint">${formatBtai(spendable, 6)}</dd></div>
-          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Reserved / frozen</dt><dd class="mt-1">${formatBtai(reserved, 4)} reserved · ${formatBtai(frozen, 4)} frozen</dd></div>
+          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Free BTAI</dt><dd class="mt-1 font-display text-xl">${btaiAmountHtml(formatBtai(free, 6))}</dd></div>
+          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Immature / locked coinbase</dt><dd class="mt-1 font-display text-xl text-gold">${btaiAmountHtml(formatBtai(lockedCoinbase, 6))}</dd></div>
+          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Spendable</dt><dd class="mt-1 font-display text-xl text-mint">${btaiAmountHtml(formatBtai(spendable, 6))}</dd></div>
+          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Reserved / frozen</dt><dd class="mt-1">${btaiAmountHtml(`${formatBtai(reserved, 4)} reserved · ${formatBtai(frozen, 4)} frozen`)}</dd></div>
         </dl>
         <div class="mt-4 rounded-xl border border-line bg-panel/60 p-3">
           <p class="text-xs uppercase tracking-widest text-mist">Miner status</p>
           ${minerInfo
             ? `<p class="mt-2">Registered · ${escapeHtml(tierLabel(minerInfo.tier))} · ${minerInfo.active === false ? "Inactive" : "Active"}</p>
-               <p class="mt-1 text-mist">Bonded: ${formatBtai(minerInfo.bonded || 0, 4)}</p>
+               <p class="mt-1 text-mist">Bonded: ${btaiAmountHtml(formatBtai(minerInfo.bonded || 0, 4))}</p>
                <p class="mt-1 text-mist">Current round work: <span class="font-mono text-white">${formatInt(work)}</span></p>`
             : `<p class="mt-2 text-mist">This address is not registered as a miner.</p>`}
         </div>

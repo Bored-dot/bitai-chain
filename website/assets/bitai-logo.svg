@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="bitaiLogoTitle bitaiLogoDesc">
+  <title id="bitaiLogoTitle">bitAI (BTAI)</title>
+  <desc id="bitaiLogoDesc">Glowing cyan and emerald neural-hexagon emblem inside a dark circular badge.</desc>
+  <defs>
+    <radialGradient id="badgeFill" cx="50%" cy="38%" r="68%">
+      <stop offset="0%" stop-color="#163044"/>
+      <stop offset="42%" stop-color="#0c1620"/>
+      <stop offset="100%" stop-color="#07090d"/>
+    </radialGradient>
+    <linearGradient id="rimStroke" x1="12%" y1="8%" x2="88%" y2="92%">
+      <stop offset="0%" stop-color="#67e8f9"/>
+      <stop offset="48%" stop-color="#3dffb0"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="hexStroke" x1="18%" y1="6%" x2="86%" y2="94%">
+      <stop offset="0%" stop-color="#a5f3fc"/>
+      <stop offset="45%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="innerHexStroke" x1="80%" y1="10%" x2="20%" y2="90%">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="100%" stop-color="#67e8f9"/>
+    </linearGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#f0fdff"/>
+      <stop offset="28%" stop-color="#67e8f9"/>
+      <stop offset="68%" stop-color="#14b8a6"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </radialGradient>
+    <radialGradient id="nodeCyan" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#ecfeff"/>
+      <stop offset="45%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#0e7490"/>
+    </radialGradient>
+    <radialGradient id="nodeMint" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#ecfdf5"/>
+      <stop offset="45%" stop-color="#3dffb0"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </radialGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#3dffb0" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#07090d" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="7" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="nodeGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="3.4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <clipPath id="badgeClip">
+      <circle cx="256" cy="256" r="248"/>
+    </clipPath>
+  </defs>
+
+  <circle cx="256" cy="256" r="248" fill="url(#badgeFill)"/>
+  <circle cx="256" cy="256" r="248" fill="none" stroke="url(#rimStroke)" stroke-width="10"/>
+  <circle cx="256" cy="256" r="232" fill="none" stroke="#3dffb0" stroke-opacity="0.18" stroke-width="2"/>
+
+  <g clip-path="url(#badgeClip)">
+    <circle cx="256" cy="256" r="168" fill="url(#halo)"/>
+
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#softGlow)">
+      <polygon points="408,256 332,387.64 180,387.64 104,256 180,124.36 332,124.36" stroke="url(#hexStroke)" stroke-width="8"/>
+      <polygon points="344,256 300,332.21 212,332.21 168,256 212,179.79 300,179.79" stroke="url(#innerHexStroke)" stroke-width="4.5" opacity="0.95"/>
+    </g>
+
+    <g fill="none" stroke-linecap="round" filter="url(#nodeGlow)">
+      <g stroke="#67e8f9" stroke-width="2.4" opacity="0.9">
+        <line x1="256" y1="256" x2="344" y2="256"/>
+        <line x1="256" y1="256" x2="212" y2="179.79"/>
+        <line x1="256" y1="256" x2="212" y2="332.21"/>
+        <line x1="344" y1="256" x2="408" y2="256"/>
+        <line x1="212" y1="179.79" x2="180" y2="124.36"/>
+        <line x1="212" y1="332.21" x2="180" y2="387.64"/>
+      </g>
+      <g stroke="#3dffb0" stroke-width="2.4" opacity="0.9">
+        <line x1="256" y1="256" x2="300" y2="179.79"/>
+        <line x1="256" y1="256" x2="168" y2="256"/>
+        <line x1="256" y1="256" x2="300" y2="332.21"/>
+        <line x1="300" y1="179.79" x2="332" y2="124.36"/>
+        <line x1="168" y1="256" x2="104" y2="256"/>
+        <line x1="300" y1="332.21" x2="332" y2="387.64"/>
+      </g>
+      <g stroke="#22d3ee" stroke-width="1.7" opacity="0.55">
+        <line x1="344" y1="256" x2="370" y2="190.18"/>
+        <line x1="344" y1="256" x2="370" y2="321.82"/>
+        <line x1="300" y1="179.79" x2="256" y2="124.36"/>
+        <line x1="212" y1="179.79" x2="256" y2="124.36"/>
+        <line x1="168" y1="256" x2="142" y2="190.18"/>
+        <line x1="168" y1="256" x2="142" y2="321.82"/>
+        <line x1="212" y1="332.21" x2="256" y2="387.64"/>
+        <line x1="300" y1="332.21" x2="256" y2="387.64"/>
+      </g>
+    </g>
+
+    <g filter="url(#nodeGlow)">
+      <circle cx="408" cy="256" r="11" fill="url(#nodeCyan)"/>
+      <circle cx="332" cy="387.64" r="11" fill="url(#nodeMint)"/>
+      <circle cx="180" cy="387.64" r="11" fill="url(#nodeCyan)"/>
+      <circle cx="104" cy="256" r="11" fill="url(#nodeMint)"/>
+      <circle cx="180" cy="124.36" r="11" fill="url(#nodeCyan)"/>
+      <circle cx="332" cy="124.36" r="11" fill="url(#nodeMint)"/>
+
+      <circle cx="344" cy="256" r="8" fill="url(#nodeMint)"/>
+      <circle cx="300" cy="332.21" r="8" fill="url(#nodeCyan)"/>
+      <circle cx="212" cy="332.21" r="8" fill="url(#nodeMint)"/>
+      <circle cx="168" cy="256" r="8" fill="url(#nodeCyan)"/>
+      <circle cx="212" cy="179.79" r="8" fill="url(#nodeMint)"/>
+      <circle cx="300" cy="179.79" r="8" fill="url(#nodeCyan)"/>
+
+      <circle cx="370" cy="190.18" r="5.2" fill="#67e8f9"/>
+      <circle cx="370" cy="321.82" r="5.2" fill="#3dffb0"/>
+      <circle cx="256" cy="387.64" r="5.2" fill="#67e8f9"/>
+      <circle cx="142" cy="321.82" r="5.2" fill="#3dffb0"/>
+      <circle cx="142" cy="190.18" r="5.2" fill="#67e8f9"/>
+      <circle cx="256" cy="124.36" r="5.2" fill="#3dffb0"/>
+    </g>
+
+    <circle cx="256" cy="256" r="34" fill="#22d3ee" opacity="0.16" filter="url(#softGlow)"/>
+    <circle cx="256" cy="256" r="24" fill="url(#coreGlow)" filter="url(#nodeGlow)"/>
+    <circle cx="256" cy="256" r="9" fill="#f8feff"/>
+  </g>
+</svg>

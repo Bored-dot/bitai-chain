@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./website/assets/bitai-logo.svg" alt="bitAI (BTAI) logo" width="128" height="128" />
+</p>
+
 # bitAI (BTAI)
 
 Decentralized Layer-1 blockchain on the Polkadot SDK (Substrate) with **Proof of Useful Work** consensus. GPU miners train AI models, validators check proofs, and rewards are split according to Fair Launch rules.
