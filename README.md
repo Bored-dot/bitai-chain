@@ -20,11 +20,14 @@ cd bitai-chain
 - Reward split for each AI round (50 blocks): **84% miners / 15% validators / 1% founder**.
 - Initial reward: 100 BTAI per round, then a halving every 210,000 rounds.
 - Mainnet genesis has no `sudo` key.
+- Genesis block #0 inscribes the immutable NYT timestamp proof:
+  `NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis`
 - For the first 10,000 blocks, miners do not need a bond. After that, `MinerBond` is 1,000 BTAI.
 - New tokens mature for 100 blocks before they can be spent.
 
-Public RPC: `wss://rpc.bitai.network`  
-Local RPC: `ws://127.0.0.1:9944`
+Public RPC: `wss://bitai-node.duckdns.org`  
+Local RPC: `ws://127.0.0.1:9944`  
+Chain ID: `bitai_mainnet` · Name: `bitAI Mainnet` · Token: `BTAI` · Decimals: `12`
 
 ## Repository structure
 
@@ -130,7 +133,7 @@ Second node:
 
 ### Public / mainnet validator
 
-The mainnet chain spec is Fair Launch (0 pre-mine, no sudo). The bootnode list is still empty until a public seed is entered in [`node/src/chain_spec.rs`](./node/src/chain_spec.rs).
+The mainnet chain spec is Fair Launch (0 pre-mine, no sudo). `--chain mainnet` loads Chain ID `bitai_mainnet`. The public bootnode is `/dns/bitai-node.duckdns.org/tcp/30333/p2p/12D3KooWNDMTaf4Jw2prHVA4yugYu6m7A82pFHEdFxPkhWCqvnAZ`.
 
 A validator still needs `--validator` and session keys. Running a verifying full node does not.
 
@@ -195,7 +198,7 @@ BITAI_SURI='your twelve word mnemonic here' docker compose --profile cpu up --bu
 BITAI_SURI='your twelve word mnemonic here' docker compose --profile gpu up --build
 ```
 
-The default RPC in Docker is `wss://rpc.bitai.network`. For a local node:
+The default RPC in Docker is `wss://bitai-node.duckdns.org`. For a local node:
 
 ```sh
 BITAI_URL=ws://host.docker.internal:9944 BITAI_SURI=//Alice docker compose --profile cpu up --build
@@ -216,19 +219,19 @@ chmod +x start-miner.sh
 
 On the first run, `./start-miner.sh` creates a BTAI wallet, shows the public `5...` address and the 12-word recovery phrase, and waits until you type `START` after writing the words down on paper. The mnemonic is saved in `miner-client/.wallet.env` (`chmod 600`, gitignored). Later runs reuse that wallet and skip the recovery-phrase display.
 
-If a local node is not already listening on `ws://127.0.0.1:9944`, the script starts `./target/release/bitai-node --dev` in the background. If the binary is not built yet, it asks you to run `cargo build --release` first.
+If a local node is not already listening on `ws://127.0.0.1:9944`, the script starts `./target/release/bitai-node --chain mainnet` in the background. Pass `--dev` to start a local development chain instead. If the binary is not built yet, it asks you to run `cargo build --release` first.
 
 Developer accounts still work for local testing:
 
 ```sh
-./start-miner.sh //Alice
+./start-miner.sh --dev //Alice
 ```
 
 Roles:
 
 ```sh
-BITAI_ROLE=miner ./start-miner.sh //Alice
-BITAI_ROLE=validator ./start-miner.sh //Bob
+BITAI_ROLE=miner ./start-miner.sh --dev //Alice
+BITAI_ROLE=validator ./start-miner.sh --dev //Bob
 ```
 
 Manually:
@@ -242,7 +245,7 @@ python miner.py --url ws://127.0.0.1:9944 --role both
 Public network:
 
 ```sh
-./start-miner.sh --rpc wss://rpc.bitai.network
+./start-miner.sh --rpc wss://bitai-node.duckdns.org
 ```
 
 More: [miner-client/README.md](./miner-client/README.md)
@@ -251,7 +254,7 @@ More: [miner-client/README.md](./miner-client/README.md)
 
 1. Install [Talisman](https://www.talisman.xyz/) or [SubWallet](https://www.subwallet.app/).
 2. Add a custom network:
-   - RPC: `wss://rpc.bitai.network` (locally: `ws://127.0.0.1:9944`)
+   - RPC: `wss://bitai-node.duckdns.org` (locally: `ws://127.0.0.1:9944`)
    - Token: `BTAI`, 12 decimals
    - SS58: `42`
 3. For mining, the miner needs the mnemonic / seed of the same account, not only the public address.
@@ -266,7 +269,7 @@ cd website
 python3 -m http.server 8080
 ```
 
-Open [http://127.0.0.1:8080](http://127.0.0.1:8080). Status first tries `ws://127.0.0.1:9944`, then `wss://rpc.bitai.network`. Start the local node with `--rpc-cors all`. HTTPS hosting cannot call `ws://` (mixed content); in that case use the public `wss://` RPC.
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). The default public RPC is `wss://bitai-node.duckdns.org`. Status first tries `ws://127.0.0.1:9944`, then that public RPC. Switch bitpool to Local for `ws://127.0.0.1:9944`. Start the local node with `--rpc-cors all`. HTTPS hosting cannot call `ws://` (mixed content); in that case use the public `wss://` RPC. The bitpool Genesis / Network Proof card shows the immutable NYT launch headline from chain storage.
 
 ## Testing the project
 
@@ -308,7 +311,7 @@ cd miner-client
 The first run creates a wallet, then starts the local node if needed. For a pre-funded development account:
 
 ```sh
-./start-miner.sh //Alice
+./start-miner.sh --dev //Alice
 ```
 
 The log should show hardware detection, the active round, `commit_proof`, and `reveal_proof`. Files: `miner-client/artifacts/round_<n>/model.safetensors`.

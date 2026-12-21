@@ -37,7 +37,7 @@ cp .env.example .env
 CPU: `docker compose --profile cpu up --build`  
 NVIDIA GPU: `docker compose --profile gpu up --build` (requires NVIDIA Container Toolkit)
 
-The default RPC is `wss://rpc.bitai.network`. For a local node, set `BITAI_URL=ws://host.docker.internal:9944`.
+The default RPC is `wss://bitai-node.duckdns.org`. For a local node, set `BITAI_URL=ws://host.docker.internal:9944`.
 
 ## Starting
 
@@ -53,7 +53,7 @@ The script:
 1. creates a Python `venv` in `.venv`
 2. installs packages from `requirements.txt` (`substrate-interface`, `torch`, `safetensors`, `numpy`, `requests`)
 3. on the first run, creates a new BTAI wallet and walks you through saving the recovery phrase
-4. starts a local node in the background when `ws://127.0.0.1:9944` is not already reachable
+4. starts a local node with `--chain mainnet` in the background when `ws://127.0.0.1:9944` is not already reachable (`--dev` starts a development chain instead)
 5. launches `miner.py` with the saved wallet
 
 ### First-run wallet
@@ -72,20 +72,20 @@ The mnemonic is then stored in `miner-client/.wallet.env` with `chmod 600`. That
 For local `--dev` testing you can still pass a well-known account:
 
 ```sh
-./start-miner.sh //Alice
+./start-miner.sh --dev //Alice
 ```
 
 To mine against a remote public node instead of starting a local chain:
 
 ```sh
-./start-miner.sh --rpc wss://rpc.bitai.network
+./start-miner.sh --rpc wss://bitai-node.duckdns.org
 ```
 
 The same account can mine and validate (`--role both`, the default). Miner-only or validator-only:
 
 ```sh
-BITAI_ROLE=miner ./start-miner.sh //Alice
-BITAI_ROLE=validator ./start-miner.sh //Bob
+BITAI_ROLE=miner ./start-miner.sh --dev //Alice
+BITAI_ROLE=validator ./start-miner.sh --dev //Bob
 ```
 
 Manually, after activating the venv and creating a wallet:
@@ -94,7 +94,7 @@ Manually, after activating the venv and creating a wallet:
 source .venv/bin/activate
 python miner.py --ensure-wallet
 python miner.py --url ws://127.0.0.1:9944 --role both
-python miner.py --rpc wss://rpc.bitai.network --role both
+python miner.py --rpc wss://bitai-node.duckdns.org --role both
 ```
 
 ## What the client does

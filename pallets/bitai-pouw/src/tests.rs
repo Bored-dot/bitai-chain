@@ -1,6 +1,7 @@
 use crate::{
-    mock::*, BondRequired, Canary, Difficulty, Error, Event, FallbackActive, ImmatureBalance,
-    Miners, Reveals, SlashedValidators, Tasks, Validators, VramTier,
+    mock::*, BondRequired, Canary, Difficulty, Error, Event, FallbackActive, GenesisMessage,
+    ImmatureBalance, Miners, Reveals, SlashedValidators, Tasks, Validators, VramTier,
+    DEFAULT_GENESIS_MESSAGE,
 };
 use frame_support::{
     assert_noop, assert_ok,
@@ -84,6 +85,17 @@ fn genesis_installs_fallback_task() {
         assert!(FallbackActive::<Test>::get());
         assert_eq!(Difficulty::<Test>::get(), 100);
         assert!(Canary::<Test>::get().is_some());
+    });
+}
+
+#[test]
+fn genesis_inscribes_immutable_nyt_timestamp_proof() {
+    new_test_ext().execute_with(|| {
+        assert_eq!(GenesisMessage::<Test>::get().as_slice(), DEFAULT_GENESIS_MESSAGE);
+        assert_eq!(
+            core::str::from_utf8(DEFAULT_GENESIS_MESSAGE).unwrap(),
+            "NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis"
+        );
     });
 }
 

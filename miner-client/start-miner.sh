@@ -20,6 +20,7 @@ WALLET_FILE="${BITAI_WALLET_FILE:-$ROOT/.wallet.env}"
 NODE_LOG="${BITAI_NODE_LOG:-$ROOT/.node.log}"
 NODE_PID_FILE="${BITAI_NODE_PID_FILE:-$ROOT/.node.pid}"
 NODE_WAIT_SECONDS="${BITAI_NODE_WAIT_SECONDS:-90}"
+DEV_MODE=0
 
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
   echo "Python 3 was not found. Install python3 and python3-venv."
@@ -187,7 +188,13 @@ ensure_local_node() {
   echo "Starting local bitAI node in the background"
   echo "Node binary  $node_bin"
   echo "Node log     $NODE_LOG"
-  nohup "$node_bin" --dev --rpc-cors all >"$NODE_LOG" 2>&1 &
+  if [[ "$DEV_MODE" == "1" ]]; then
+    echo "Chain        --dev"
+    nohup "$node_bin" --dev --rpc-cors all >"$NODE_LOG" 2>&1 &
+  else
+    echo "Chain        --chain mainnet"
+    nohup "$node_bin" --chain mainnet --rpc-cors all >"$NODE_LOG" 2>&1 &
+  fi
   echo $! >"$NODE_PID_FILE"
   wait_for_rpc
   echo "Local node is reachable at $URL"
@@ -199,7 +206,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --rpc|--url)
       if [[ $# -lt 2 || -z "${2:-}" ]]; then
-        echo "Missing value for $1. Example: ./start-miner.sh --rpc wss://rpc.bitai.network"
+        echo "Missing value for $1. Example: ./start-miner.sh --rpc wss://bitai-node.duckdns.org"
         exit 1
       fi
       URL="$2"
@@ -209,15 +216,21 @@ while [[ $# -gt 0 ]]; do
       URL="${1#*=}"
       shift
       ;;
+    --dev)
+      DEV_MODE=1
+      PASSTHROUGH+=("$1")
+      shift
+      ;;
     --help|-h)
-      echo "Usage: ./start-miner.sh [--rpc URL] [wallet]"
+      echo "Usage: ./start-miner.sh [--rpc URL] [--dev] [wallet]"
       echo "  --rpc, --url   Connect to a local or public WebSocket RPC"
+      echo "  --dev          Start a local development chain instead of --chain mainnet"
       echo "  wallet         Optional development account such as //Alice"
       echo
       echo "Examples:"
       echo "  ./start-miner.sh"
-      echo "  ./start-miner.sh //Alice"
-      echo "  ./start-miner.sh --rpc wss://rpc.bitai.network"
+      echo "  ./start-miner.sh --dev //Alice"
+      echo "  ./start-miner.sh --rpc wss://bitai-node.duckdns.org"
       exit 0
       ;;
     --)

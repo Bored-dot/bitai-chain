@@ -49,6 +49,14 @@ pub const COINBASE_LOCK_ID: LockIdentifier = *b"btaicbse";
 /// Cosine-similarity is stored in parts-per-million. 995_000 == 0.995.
 pub const SIMILARITY_SCALE: u32 = 1_000_000;
 
+/// Maximum bytes stored in the immutable genesis timestamp proof.
+pub const MAX_GENESIS_MESSAGE_LEN: u32 = 256;
+
+/// Satoshi-style NYT genesis timestamp proof inscribed at Fair Launch.
+pub const DEFAULT_GENESIS_MESSAGE: &[u8] =
+    "NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis"
+        .as_bytes();
+
 /// VRAM hardware class advertised by a miner or required by a task.
 #[derive(
     Clone,
@@ -497,16 +505,40 @@ pub mod pallet {
     #[pallet::storage]
     pub type OpenedMinerAccountCount<T> = StorageValue<_, u32, ValueQuery>;
 
+    /// Immutable Satoshi-style genesis timestamp proof.
+    ///
+    /// Written once in genesis and never mutated by any extrinsic.
+    #[pallet::storage]
+    pub type GenesisMessage<T: Config> =
+        StorageValue<_, BoundedVec<u8, ConstU32<MAX_GENESIS_MESSAGE_LEN>>, ValueQuery>;
+
     #[pallet::genesis_config]
-    #[derive(frame_support::DefaultNoBound)]
     pub struct GenesisConfig<T: Config> {
+        /// Launch headline inscribed as the genesis timestamp proof.
+        #[serde(default)]
+        pub genesis_message: BoundedVec<u8, ConstU32<MAX_GENESIS_MESSAGE_LEN>>,
         #[serde(skip)]
         pub _config: core::marker::PhantomData<T>,
+    }
+
+    impl<T: Config> Default for GenesisConfig<T> {
+        fn default() -> Self {
+            Self {
+                genesis_message: Pallet::<T>::default_genesis_message(),
+                _config: core::marker::PhantomData,
+            }
+        }
     }
 
     #[pallet::genesis_build]
     impl<T: Config> BuildGenesisConfig for GenesisConfig<T> {
         fn build(&self) {
+            let message = if self.genesis_message.is_empty() {
+                Pallet::<T>::default_genesis_message()
+            } else {
+                self.genesis_message.clone()
+            };
+            GenesisMessage::<T>::put(message);
             Difficulty::<T>::put(T::InitialDifficulty::get());
             NextTaskId::<T>::put(1);
             CurrentRound::<T>::put(0);
@@ -1476,6 +1508,11 @@ pub mod pallet {
             let parent = frame_system::Pallet::<T>::parent_hash();
             let state = frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero());
             T::Hashing::hash_of(&(b"bitai-genesis-round-seed".as_slice(), parent, state))
+        }
+
+        /// Default NYT genesis timestamp proof used when genesis omits a custom message.
+        pub fn default_genesis_message() -> BoundedVec<u8, ConstU32<MAX_GENESIS_MESSAGE_LEN>> {
+            BoundedVec::truncate_from(DEFAULT_GENESIS_MESSAGE.to_vec())
         }
 
         fn consume_free_proof_slot(who: &T::AccountId) -> DispatchResult {

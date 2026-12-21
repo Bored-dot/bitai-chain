@@ -16,29 +16,18 @@ fn bitai_properties() -> Properties {
 	properties
 }
 
-/// BOOTNODES — placeholder for the public bitAI seed / bootnode server.
-///
-/// Before the public network launch, enter the public server multiaddr here, e.g.:
-///   `/ip4/<PUBLIC_SERVER_IP>/tcp/30333/p2p/<PEER_ID>`
-///
-/// The list is currently empty: local and development nodes connect manually (`--bootnodes`).
-/// When the public server is ready, uncomment and fill in `mainnet_boot_nodes()`.
+/// Development and local chains connect manually (`--bootnodes`).
 fn bootnodes_placeholder() -> Vec<sc_network::config::MultiaddrWithPeerId> {
-	vec![
-		// BOOTNODES: add the public bitAI server multiaddr here before mainnet launch.
-		// Example:
-		// "/ip4/<PUBLIC_SERVER_IP>/tcp/30333/p2p/<PEER_ID>"
-		//     .parse()
-		//     .expect("valid bootnode multiaddr"),
-	]
+	vec![]
 }
 
-/// Mainnet bootnodes. Keep in sync with `bootnodes_placeholder`.
+/// Public bitAI Mainnet bootnode.
 fn mainnet_boot_nodes() -> Vec<sc_network::config::MultiaddrWithPeerId> {
-	// =====================================================================
-	// BOOTNODES (public server) — insert production multiaddr records here.
-	// =====================================================================
-	bootnodes_placeholder()
+	vec![
+		"/dns/bitai-node.duckdns.org/tcp/30333/p2p/12D3KooWNDMTaf4Jw2prHVA4yugYu6m7A82pFHEdFxPkhWCqvnAZ"
+			.parse()
+			.expect("valid mainnet bootnode multiaddr"),
+	]
 }
 
 pub fn development_chain_spec() -> Result<ChainSpec, String> {
@@ -71,14 +60,14 @@ pub fn local_chain_spec() -> Result<ChainSpec, String> {
 	.build())
 }
 
-/// bitAI mainnet chain spec: Fair Launch genesis with 0 pre-mine and no sudo key.
+/// bitAI Mainnet chain spec: Fair Launch genesis with 0 pre-mine and no sudo key.
 pub fn mainnet_chain_spec() -> Result<ChainSpec, String> {
 	Ok(ChainSpec::builder(
 		WASM_BINARY.ok_or_else(|| "Development wasm not available".to_string())?,
 		None,
 	)
-	.with_name("bitAI")
-	.with_id("bitai")
+	.with_name("bitAI Mainnet")
+	.with_id("bitai_mainnet")
 	.with_chain_type(ChainType::Live)
 	.with_genesis_config_preset_name(MAINNET_RUNTIME_PRESET)
 	.with_protocol_id("bitai")

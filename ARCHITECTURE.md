@@ -12,7 +12,7 @@ bitAI is a decentralized Layer-1 blockchain based on the Polkadot SDK (Substrate
 ## 2. Tokenomics and monetary rules (100M Hard Cap)
 - **Name and Ticker:** bitAI (`BTAI`), 12 decimals.
 - **Maximum supply (Hard Cap):** 100,000,000 BTAI (strictly locked at the runtime level).
-- **Genesis block (Block #0):** Fair Launch (0 BTAI pre-mine, block #0 reward unspendable, `sudo` removed on Mainnet, launch timestamp message inscribed).
+- **Genesis block (Block #0):** Fair Launch (0 BTAI pre-mine, block #0 reward unspendable, `sudo` removed on Mainnet, NYT launch timestamp message inscribed in `GenesisMessage`).
 - **Initial reward per AI round (~10 min):** 100 BTAI.
 - **Reward split for each round (84 / 15 / 1):**
   - **84% (84 BTAI):** GPU miners (proportional to the amount of confirmed AI work in the round).

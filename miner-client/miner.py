@@ -1876,7 +1876,7 @@ def onboard_wallet(path: Optional[Path] = None) -> str:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise RuntimeError(
             "no local wallet found. Run ./start-miner.sh in a terminal to create one, "
-            "or pass a development account such as ./start-miner.sh //Alice"
+            "or pass a development account such as ./start-miner.sh --dev //Alice"
         )
 
     mnemonic, keypair = generate_wallet()
@@ -2289,7 +2289,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         "--rpc",
         dest="url",
         default=os.environ.get("BITAI_URL", DEFAULT_URL),
-        help="WebSocket RPC endpoint of a local node or a public RPC such as wss://rpc.bitai.network",
+        help="WebSocket RPC endpoint of a local node or a public RPC such as wss://bitai-node.duckdns.org",
     )
     parser.add_argument(
         "--suri",

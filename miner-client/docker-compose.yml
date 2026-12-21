@@ -23,7 +23,7 @@ x-miner: &miner
     - path: .env
       required: false
   environment:
-    BITAI_URL: ${BITAI_URL:-wss://rpc.bitai.network}
+    BITAI_URL: ${BITAI_URL:-wss://bitai-node.duckdns.org}
     BITAI_SURI: ${BITAI_SURI:-}
     BITAI_ROLE: ${BITAI_ROLE:-miner}
     BITAI_LOG_LEVEL: ${BITAI_LOG_LEVEL:-INFO}
@@ -44,7 +44,7 @@ services:
     container_name: bitai-miner-gpu
     ipc: host
     environment:
-      BITAI_URL: ${BITAI_URL:-wss://rpc.bitai.network}
+      BITAI_URL: ${BITAI_URL:-wss://bitai-node.duckdns.org}
       BITAI_SURI: ${BITAI_SURI:-}
       BITAI_ROLE: ${BITAI_ROLE:-miner}
       BITAI_LOG_LEVEL: ${BITAI_LOG_LEVEL:-INFO}

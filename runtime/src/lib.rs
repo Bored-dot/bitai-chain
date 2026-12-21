@@ -68,7 +68,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 103,
+	spec_version: 104,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
 	transaction_version: 3,
@@ -130,7 +130,8 @@ pub const MICRO_UNIT: Balance = 1_000_000;
 pub const EXISTENTIAL_DEPOSIT: Balance = MILLI_UNIT;
 
 /// Genesis launch message inscribed for block #0.
-pub const GENESIS_MESSAGE: &str = "20/Dec/2026 bitAI Genesis Launch";
+pub const GENESIS_MESSAGE: &str =
+	"NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis";
 
 /// Hard cap on total BTAI issuance: 100,000,000 BTAI.
 pub const MAX_SUPPLY: Balance = 100_000_000 * UNIT;
@@ -162,11 +163,11 @@ pub type Signature = MultiSignature;
 /// to the public key of our transaction signing scheme.
 pub type AccountId = <<Signature as Verify>::Signer as IdentifyAccount>::AccountId;
 
-/// Test founder account that receives the 1% round reward.
-/// SS58: `5GNUHEXYTg8i4XaKaBDtcSdSsXEB3vkqYeZL5ZfpsXaQQ5Mh`
+/// Mainnet founder account that receives the 1% round reward.
+/// SS58: `5HW4bZgvQk5ZVBbyF5iXJgyiQoNqdLcQfL1HmeHu9LorE12p`
 pub const FOUNDER_ACCOUNT: AccountId = AccountId::new([
-	0xbe, 0x7d, 0xa6, 0x0d, 0xeb, 0xa3, 0x39, 0xbc, 0xa0, 0xae, 0x09, 0x11, 0x55, 0x79, 0xbf, 0xa3,
-	0xbf, 0x7e, 0xac, 0x93, 0x5d, 0x92, 0x06, 0x16, 0xbc, 0x4c, 0x3c, 0x53, 0x92, 0xa2, 0xbf, 0x5b,
+	0xf0, 0x84, 0x1e, 0x36, 0xdc, 0x16, 0x7b, 0xdf, 0x5d, 0x11, 0x64, 0xa9, 0x70, 0x7a, 0x37, 0x6b,
+	0x19, 0xf6, 0x3c, 0x87, 0x6e, 0x5a, 0xb6, 0x4f, 0xcc, 0xe3, 0x1c, 0xa7, 0x84, 0x95, 0x80, 0x17,
 ]);
 
 /// Balance of an account.
@@ -292,6 +293,12 @@ mod tests {
 		assert_eq!(INITIAL_VALIDATOR_ROUND_REWARD, 15 * UNIT);
 		assert_eq!(INITIAL_FOUNDER_ROUND_REWARD, 1 * UNIT);
 		assert_eq!(BLOCKS_PER_ROUND, 50);
+		assert_eq!(TOKEN_SYMBOL, "BTAI");
+		assert_eq!(TOKEN_DECIMALS, 12);
+		assert_eq!(
+			GENESIS_MESSAGE,
+			"NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis"
+		);
 	}
 
 	#[test]
@@ -300,5 +307,15 @@ mod tests {
 		assert!(preset.get("sudo").is_some());
 		assert_eq!(preset["sudo"]["key"], serde_json::Value::Null);
 		assert_eq!(preset["balances"]["balances"], serde_json::json!([]));
+		assert_eq!(preset["aura"]["authorities"].as_array().map(|v| v.len()), Some(1));
+		assert_eq!(preset["grandpa"]["authorities"].as_array().map(|v| v.len()), Some(1));
+	}
+
+	#[test]
+	fn founder_account_matches_mainnet_ss58() {
+		use sp_core::crypto::Ss58Codec;
+		let decoded = AccountId::from_ss58check("5HW4bZgvQk5ZVBbyF5iXJgyiQoNqdLcQfL1HmeHu9LorE12p")
+			.expect("mainnet founder SS58");
+		assert_eq!(FOUNDER_ACCOUNT, decoded);
 	}
 }
