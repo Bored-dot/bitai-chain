@@ -1,10 +1,13 @@
 //! Service and ServiceFactory implementation. Specialized wrapper over substrate service.
 
 use futures::FutureExt;
-use sc_client_api::{Backend, BlockBackend};
+use sc_client_api::{Backend, BlockBackend, HeaderBackend};
 use sc_consensus_aura::{ImportQueueParams, SlotProportion, StartAuraParams};
-use sc_consensus_grandpa::{GrandpaPruningFilter, SharedVoterState};
-use sc_service::{error::Error as ServiceError, Configuration, TaskManager, WarpSyncConfig};
+use sc_consensus_grandpa::{GrandpaApi, GrandpaPruningFilter, SharedVoterState};
+use sp_api::ProvideRuntimeApi;
+use sc_service::{
+	error::Error as ServiceError, ChainType, Configuration, PruningMode, TaskManager, WarpSyncConfig,
+};
 use sc_telemetry::{Telemetry, TelemetryWorker};
 use sc_transaction_pool_api::OffchainTransactionPoolFactory;
 use solochain_template_runtime::{self, apis::RuntimeApi, opaque::Block};
@@ -22,6 +25,56 @@ type FullSelectChain = sc_consensus::LongestChain<FullBackend, Block>;
 /// The minimum period of blocks on which justifications will be
 /// imported and generated.
 const GRANDPA_JUSTIFICATION_PERIOD: u32 = 512;
+
+/// Default state-pruning window for lightweight verifying full nodes.
+const DEFAULT_STATE_PRUNING: u32 = crate::command::DEFAULT_STATE_PRUNING;
+
+fn pruning_is_archive(config: &Configuration) -> bool {
+	config.state_pruning.as_ref().map(|mode| mode.is_archive()).unwrap_or(false)
+}
+
+fn live_chain(config: &Configuration) -> bool {
+	matches!(config.chain_spec.chain_type(), ChainType::Live | ChainType::Custom(_))
+}
+
+/// Fill in lightweight defaults that keep a full verifying node affordable.
+///
+/// Full nodes verify every block locally. No stake or permission is required.
+fn apply_lightweight_service_defaults(config: &mut Configuration) {
+	if config.state_pruning.is_none() {
+		config.state_pruning = Some(PruningMode::blocks_pruning(DEFAULT_STATE_PRUNING));
+	}
+
+	let user_set_sync = crate::command::user_passed_cli_flag("--sync");
+	if live_chain(config)
+		&& !pruning_is_archive(config)
+		&& !user_set_sync
+		&& matches!(config.network.sync_mode, sc_network::config::SyncMode::Full)
+	{
+		config.network.sync_mode = sc_network::config::SyncMode::Warp;
+	}
+}
+
+fn sync_mode_label(config: &Configuration) -> &'static str {
+	match config.network.sync_mode {
+		sc_network::config::SyncMode::Full => "full",
+		sc_network::config::SyncMode::Warp => "warp",
+		sc_network::config::SyncMode::LightState { skip_proofs: false } => "fast",
+		sc_network::config::SyncMode::LightState { skip_proofs: true } => "fast-unsafe",
+	}
+}
+
+fn pruning_label(config: &Configuration) -> String {
+	match &config.state_pruning {
+		Some(PruningMode::ArchiveAll) => "archive".into(),
+		Some(PruningMode::ArchiveCanonical) => "archive-canonical".into(),
+		Some(PruningMode::Constrained(constraints)) => constraints
+			.max_blocks
+			.map(|n| n.to_string())
+			.unwrap_or_else(|| DEFAULT_STATE_PRUNING.to_string()),
+		None => DEFAULT_STATE_PRUNING.to_string(),
+	}
+}
 
 pub type Service = sc_service::PartialComponents<
 	FullClient,
@@ -65,6 +118,19 @@ pub fn new_partial(config: &Configuration) -> Result<Service, ServiceError> {
 	});
 
 	let select_chain = sc_consensus::LongestChain::new(backend.clone());
+
+	let best_hash = client.info().best_hash;
+	let grandpa_authorities = client
+		.runtime_api()
+		.grandpa_authorities(best_hash)
+		.map_err(|err| ServiceError::Other(format!("Unable to read GRANDPA authorities: {err}")))?;
+	if grandpa_authorities.is_empty() {
+		return Err(ServiceError::Other(
+			"Genesis GRANDPA authority set is empty. Insert production validator session keys \
+			 into the chain spec before starting this network."
+				.into(),
+		));
+	}
 
 	let transaction_pool = sc_transaction_pool::Builder::new(
 		task_manager.spawn_essential_handle(),
@@ -176,6 +242,11 @@ fn print_startup_banner(config: &Configuration) {
 	println!("  Chain         {chain}");
 	println!("  Network mode  {mode}");
 	println!("  Role          {role}");
+	println!("  Sync          {}", sync_mode_label(config));
+	println!("  State pruning {}", pruning_label(config));
+	if !config.role.is_authority() {
+		println!("  Verify        Full verification, no stake required");
+	}
 	println!("  RPC           {}", rpc_listen_summary(config));
 	println!("  P2P           {}", p2p_listen_summary(config));
 	println!();
@@ -185,8 +256,9 @@ fn print_startup_banner(config: &Configuration) {
 pub fn new_full<
 	N: sc_network::NetworkBackend<Block, <Block as sp_runtime::traits::Block>::Hash>,
 >(
-	config: Configuration,
+	mut config: Configuration,
 ) -> Result<TaskManager, ServiceError> {
+	apply_lightweight_service_defaults(&mut config);
 	print_startup_banner(&config);
 	let sc_service::PartialComponents {
 		client,

@@ -1,7 +1,7 @@
 use crate as pallet_bitai_pouw;
 use frame_support::{
-	derive_impl, parameter_types,
-	traits::{ConstU128, ConstU32, ConstU64},
+    derive_impl, parameter_types,
+    traits::{ConstU128, ConstU32, ConstU64},
 };
 use sp_runtime::BuildStorage;
 
@@ -12,98 +12,101 @@ pub const FOUNDER: u64 = 99;
 
 #[frame_support::runtime]
 mod runtime {
-	#[runtime::runtime]
-	#[runtime::derive(
-		RuntimeCall,
-		RuntimeEvent,
-		RuntimeError,
-		RuntimeOrigin,
-		RuntimeFreezeReason,
-		RuntimeHoldReason,
-		RuntimeSlashReason,
-		RuntimeLockId,
-		RuntimeTask,
-		RuntimeViewFunction
-	)]
-	pub struct Test;
+    #[runtime::runtime]
+    #[runtime::derive(
+        RuntimeCall,
+        RuntimeEvent,
+        RuntimeError,
+        RuntimeOrigin,
+        RuntimeFreezeReason,
+        RuntimeHoldReason,
+        RuntimeSlashReason,
+        RuntimeLockId,
+        RuntimeTask,
+        RuntimeViewFunction
+    )]
+    pub struct Test;
 
-	#[runtime::pallet_index(0)]
-	pub type System = frame_system::Pallet<Test>;
+    #[runtime::pallet_index(0)]
+    pub type System = frame_system::Pallet<Test>;
 
-	#[runtime::pallet_index(1)]
-	pub type Balances = pallet_balances::Pallet<Test>;
+    #[runtime::pallet_index(1)]
+    pub type Balances = pallet_balances::Pallet<Test>;
 
-	#[runtime::pallet_index(2)]
-	pub type Pouw = pallet_bitai_pouw::Pallet<Test>;
+    #[runtime::pallet_index(2)]
+    pub type Pouw = pallet_bitai_pouw::Pallet<Test>;
 }
 
 #[derive_impl(frame_system::config_preludes::TestDefaultConfig)]
 impl frame_system::Config for Test {
-	type Block = Block;
-	type AccountData = pallet_balances::AccountData<u128>;
+    type Block = Block;
+    type AccountData = pallet_balances::AccountData<u128>;
 }
 
 #[derive_impl(pallet_balances::config_preludes::TestDefaultConfig)]
 impl pallet_balances::Config for Test {
-	type Balance = u128;
-	type ExistentialDeposit = ConstU128<1>;
-	type AccountStore = System;
-	type RuntimeHoldReason = RuntimeHoldReason;
-	type RuntimeFreezeReason = RuntimeFreezeReason;
+    type Balance = u128;
+    type ExistentialDeposit = ConstU128<1>;
+    type AccountStore = System;
+    type RuntimeHoldReason = RuntimeHoldReason;
+    type RuntimeFreezeReason = RuntimeFreezeReason;
 }
 
 parameter_types! {
-	pub const FounderAccount: u64 = FOUNDER;
-	pub const MaxSupply: u128 = 100_000_000 * UNIT;
-	pub const InitialRoundReward: u128 = 100 * UNIT;
-	pub const MinerBond: u128 = 1_000 * UNIT;
-	pub const ValidatorBond: u128 = 500 * UNIT;
-	pub const InitialDifficulty: u64 = 100;
+    pub const FounderAccount: u64 = FOUNDER;
+    pub const MaxSupply: u128 = 100_000_000 * UNIT;
+    pub const InitialRoundReward: u128 = 100 * UNIT;
+    pub const MinerBond: u128 = 1_000 * UNIT;
+    pub const ValidatorBond: u128 = 500 * UNIT;
+    pub const InitialDifficulty: u64 = 100;
 }
 
 impl pallet_bitai_pouw::Config for Test {
-	type RuntimeEvent = RuntimeEvent;
-	type Currency = Balances;
-	type FounderAccount = FounderAccount;
-	type MaxSupply = MaxSupply;
-	type InitialRoundReward = InitialRoundReward;
-	type BlocksPerRound = ConstU64<50>;
-	type CoinbaseMaturity = ConstU64<100>;
-	type BootstrapBlocks = ConstU64<10_000>;
-	type MinerBond = MinerBond;
-	type ValidatorBond = ValidatorBond;
-	type HalvingIntervalRounds = ConstU64<210_000>;
-	type MaxMinerSlots = ConstU32<1024>;
-	type DaaIntervalRounds = ConstU64<20>;
-	type SimilarityThresholdPpm = ConstU32<995_000>;
-	type MinerRewardPercent = ConstU32<84>;
-	type ValidatorRewardPercent = ConstU32<15>;
-	type FounderRewardPercent = ConstU32<1>;
-	type ReporterSharePercent = ConstU32<50>;
-	type MaxCidLen = ConstU32<128>;
-	type MaxGradientLen = ConstU32<64>;
-	type MaxUnlocksPerBlock = ConstU32<2048>;
-	type InitialDifficulty = InitialDifficulty;
-	type DaaTargetCompletions = ConstU32<8>;
-	type MaxFreeProofsPerAccountPerBlock = ConstU32<2>;
-	type MaxFreeProofsPerBlock = ConstU32<2048>;
-	type MaxOpenedMinerAccounts = ConstU32<4096>;
-	type WeightInfo = ();
+    type RuntimeEvent = RuntimeEvent;
+    type Currency = Balances;
+    type FounderAccount = FounderAccount;
+    type MaxSupply = MaxSupply;
+    type InitialRoundReward = InitialRoundReward;
+    type BlocksPerRound = ConstU64<50>;
+    type CoinbaseMaturity = ConstU64<100>;
+    type BootstrapBlocks = ConstU64<10_000>;
+    type MinerBond = MinerBond;
+    type ValidatorBond = ValidatorBond;
+    type HalvingIntervalRounds = ConstU64<210_000>;
+    type MaxMinerSlots = ConstU32<1024>;
+    type DaaIntervalRounds = ConstU64<20>;
+    type SimilarityThresholdPpm = ConstU32<995_000>;
+    type MinerRewardPercent = ConstU32<84>;
+    type ValidatorRewardPercent = ConstU32<15>;
+    type FounderRewardPercent = ConstU32<1>;
+    type ReporterSharePercent = ConstU32<50>;
+    type MaxCidLen = ConstU32<128>;
+    type MaxGradientLen = ConstU32<64>;
+    type MaxUnlocksPerBlock = ConstU32<2048>;
+    type InitialDifficulty = InitialDifficulty;
+    type DaaTargetCompletions = ConstU32<8>;
+    type MaxFreeProofsPerAccountPerBlock = ConstU32<2>;
+    type MaxFreeProofsPerBlock = ConstU32<2048>;
+    type MaxOpenedMinerAccounts = ConstU32<4096>;
+    type MaxTaskEpochs = ConstU32<50>;
+    type WeightInfo = ();
 }
 
 pub fn new_test_ext() -> sp_io::TestExternalities {
-	let mut storage = frame_system::GenesisConfig::<Test>::default().build_storage().unwrap();
-	pallet_balances::GenesisConfig::<Test> {
-		balances: vec![(1, 10_000 * UNIT), (2, 10_000 * UNIT), (3, 10_000 * UNIT)],
-		..Default::default()
-	}
-	.assimilate_storage(&mut storage)
-	.unwrap();
-	pallet_bitai_pouw::GenesisConfig::<Test>::default()
-		.assimilate_storage(&mut storage)
-		.unwrap();
+    let mut storage = frame_system::GenesisConfig::<Test>::default()
+        .build_storage()
+        .unwrap();
+    pallet_balances::GenesisConfig::<Test> {
+        balances: vec![(1, 10_000 * UNIT), (2, 10_000 * UNIT), (3, 10_000 * UNIT)],
+        ..Default::default()
+    }
+    .assimilate_storage(&mut storage)
+    .unwrap();
+    pallet_bitai_pouw::GenesisConfig::<Test>::default()
+        .assimilate_storage(&mut storage)
+        .unwrap();
 
-	let mut ext = sp_io::TestExternalities::new(storage);
-	ext.execute_with(|| System::set_block_number(1));
-	ext
+    let mut ext = sp_io::TestExternalities::new(storage);
+    ext.execute_with(|| System::set_block_number(1));
+    ext
 }

@@ -10,6 +10,7 @@ pub mod configs;
 
 extern crate alloc;
 use alloc::vec::Vec;
+use frame_support::weights::{constants::WEIGHT_REF_TIME_PER_SECOND, Weight};
 use sp_runtime::{
 	generic, impl_opaque_keys,
 	traits::{BlakeTwo256, IdentifyAccount, Verify},
@@ -67,10 +68,10 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 101,
+	spec_version: 103,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
-	transaction_version: 2,
+	transaction_version: 3,
 	system_version: 1,
 };
 
@@ -81,7 +82,9 @@ mod block_times {
 	/// slot_duration()`.
 	///
 	/// Change this to adjust the block time.
-	pub const MILLI_SECS_PER_BLOCK: u64 = 6000;
+	pub const MILLI_SECS_PER_BLOCK: u64 = 12000;
+	/// Architecture alias: 12 second target block time.
+	pub const MILLISECS_PER_BLOCK: u64 = MILLI_SECS_PER_BLOCK;
 
 	// NOTE: Currently it is not possible to change the slot duration after the chain has started.
 	// Attempting to do so will brick block production.
@@ -95,6 +98,21 @@ pub const HOURS: BlockNumber = MINUTES * 60;
 pub const DAYS: BlockNumber = HOURS * 24;
 
 pub const BLOCK_HASH_COUNT: BlockNumber = 2400;
+
+/// Maximum encoded block length: 512 KiB per 12-second block.
+///
+/// This is roughly 15× Bitcoin's throughput while keeping long-term chain
+/// growth bounded so a Raspberry Pi 5 or entry-level laptop can store and
+/// verify the chain on a small SSD.
+pub const MAX_BLOCK_LENGTH: u32 = 512 * 1024;
+
+/// Conservative maximum block weight (`MaximumBlockWeight`).
+///
+/// Two seconds of compute on a 12-second slot leaves ample headroom for
+/// low-power CPUs to verify every block effortlessly. Proof size is capped
+/// at [`MAX_BLOCK_LENGTH`] so state witnesses stay proportional to the block.
+pub const MAXIMUM_BLOCK_WEIGHT: Weight =
+	Weight::from_parts(2 * WEIGHT_REF_TIME_PER_SECOND, MAX_BLOCK_LENGTH as u64);
 
 /// Network display name.
 pub const NETWORK_NAME: &str = "bitAI";
@@ -251,4 +269,36 @@ mod runtime {
 	/// Proof of Useful Work: AI rounds, DAA, Commit-Reveal and reward settlement.
 	#[runtime::pallet_index(7)]
 	pub type BitaiPouw = pallet_bitai_pouw;
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn architecture_constants_match_spec() {
+		assert_eq!(MAX_BLOCK_LENGTH, 512 * 1024);
+		assert_eq!(MILLI_SECS_PER_BLOCK, 12_000);
+		assert_eq!(MILLISECS_PER_BLOCK, 12_000);
+		assert_eq!(MAX_SUPPLY, 100_000_000 * UNIT);
+		assert_eq!(MINER_REWARD_PERCENT, 84);
+		assert_eq!(VALIDATOR_REWARD_PERCENT, 15);
+		assert_eq!(FOUNDER_REWARD_PERCENT, 1);
+		assert_eq!(
+			MINER_REWARD_PERCENT + VALIDATOR_REWARD_PERCENT + FOUNDER_REWARD_PERCENT,
+			100
+		);
+		assert_eq!(INITIAL_MINER_ROUND_REWARD, 84 * UNIT);
+		assert_eq!(INITIAL_VALIDATOR_ROUND_REWARD, 15 * UNIT);
+		assert_eq!(INITIAL_FOUNDER_ROUND_REWARD, 1 * UNIT);
+		assert_eq!(BLOCKS_PER_ROUND, 50);
+	}
+
+	#[test]
+	fn mainnet_genesis_is_fair_launch_without_sudo() {
+		let preset = genesis_config_presets::mainnet_config_genesis();
+		assert!(preset.get("sudo").is_some());
+		assert_eq!(preset["sudo"]["key"], serde_json::Value::Null);
+		assert_eq!(preset["balances"]["balances"], serde_json::json!([]));
+	}
 }

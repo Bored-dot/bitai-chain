@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Create a local venv, install miner dependencies and start the bitAI client.
+# Create a local venv, install miner dependencies, onboard a wallet, start a
+# local node when needed, and launch the bitAI client.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$ROOT/.." && pwd)"
 cd "$ROOT"
 
 # WSL often mounts /tmp as a small tmpfs; CUDA wheels need more scratch space.
@@ -14,6 +16,10 @@ VENV_DIR="${VENV_DIR:-$ROOT/.venv}"
 URL="${BITAI_URL:-ws://127.0.0.1:9944}"
 ROLE="${BITAI_ROLE:-both}"
 LOG_LEVEL="${BITAI_LOG_LEVEL:-INFO}"
+WALLET_FILE="${BITAI_WALLET_FILE:-$ROOT/.wallet.env}"
+NODE_LOG="${BITAI_NODE_LOG:-$ROOT/.node.log}"
+NODE_PID_FILE="${BITAI_NODE_PID_FILE:-$ROOT/.node.pid}"
+NODE_WAIT_SECONDS="${BITAI_NODE_WAIT_SECONDS:-90}"
 
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
   echo "Python 3 was not found. Install python3 and python3-venv."
@@ -50,13 +56,203 @@ install_torch
 python -m pip install -q -r "$ROOT/requirements.txt"
 python -c "import rich, pynvml" >/dev/null
 
-WALLET="${1:-${BITAI_SURI:-}}"
-if [[ -z "$WALLET" ]]; then
+rpc_host_port() {
+  python - "$URL" <<'PY'
+import sys
+from urllib.parse import urlparse
+
+parsed = urlparse(sys.argv[1])
+host = parsed.hostname or "127.0.0.1"
+port = parsed.port or (443 if parsed.scheme == "wss" else 9944)
+print(f"{host} {port}")
+PY
+}
+
+is_local_rpc() {
+  local host port
+  read -r host port < <(rpc_host_port)
+  [[ "$port" == "9944" && ( "$host" == "127.0.0.1" || "$host" == "localhost" ) ]]
+}
+
+rpc_reachable() {
+  python - "$URL" <<'PY'
+import socket
+import sys
+from urllib.parse import urlparse
+
+parsed = urlparse(sys.argv[1])
+host = parsed.hostname or "127.0.0.1"
+port = parsed.port or (443 if parsed.scheme == "wss" else 9944)
+sock = socket.socket()
+sock.settimeout(1.5)
+try:
+    sock.connect((host, port))
+except OSError:
+    sys.exit(1)
+finally:
+    sock.close()
+PY
+}
+
+find_node_binary() {
+  local candidate
+  for candidate in \
+    "${BITAI_NODE_BIN:-}" \
+    "$REPO_ROOT/target/release/bitai-node" \
+    "$REPO_ROOT/target/debug/bitai-node" \
+    "$REPO_ROOT/target/release/solochain-template-node" \
+    "$REPO_ROOT/target/debug/solochain-template-node"
+  do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+node_pid_running() {
+  local pid
+  [[ -f "$NODE_PID_FILE" ]] || return 1
+  pid="$(tr -d '[:space:]' < "$NODE_PID_FILE" || true)"
+  [[ -n "$pid" ]] && kill -0 "$pid" >/dev/null 2>&1
+}
+
+wait_for_rpc() {
+  local waited=0
+  while (( waited < NODE_WAIT_SECONDS )); do
+    if rpc_reachable; then
+      return 0
+    fi
+    if [[ -f "$NODE_PID_FILE" ]] && ! node_pid_running; then
+      echo "The local bitAI node exited before RPC became ready."
+      if [[ -f "$NODE_LOG" ]]; then
+        echo "Last node log lines:"
+        tail -n 40 "$NODE_LOG" || true
+      fi
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  echo "Timed out waiting for the local node at $URL"
+  if [[ -f "$NODE_LOG" ]]; then
+    echo "Last node log lines:"
+    tail -n 40 "$NODE_LOG" || true
+  fi
+  return 1
+}
+
+prompt_to_build_node() {
   echo
-  echo "Enter a wallet URI for signing (e.g. //Alice for local testing)."
-  echo "You can also enter a mnemonic. An SS58 address alone is not enough because the client must sign transactions."
-  read -r -p "Wallet [//Alice]: " WALLET
-  WALLET="${WALLET:-//Alice}"
+  echo "Local bitAI node is not reachable at $URL"
+  echo "The node binary is not built yet."
+  echo
+  echo "From the repository root, build it with:"
+  echo "  cargo build --release"
+  echo
+  if [[ -t 0 ]]; then
+    read -r -p "Press Enter after the build finishes, or Ctrl+C to cancel: "
+  fi
+}
+
+ensure_local_node() {
+  if ! is_local_rpc; then
+    echo "RPC   $URL"
+    return 0
+  fi
+
+  if rpc_reachable; then
+    echo "Local node is reachable at $URL"
+    return 0
+  fi
+
+  local node_bin=""
+  if ! node_bin="$(find_node_binary)"; then
+    prompt_to_build_node
+    if ! node_bin="$(find_node_binary)"; then
+      echo "Still cannot find target/release/bitai-node."
+      echo "Build the node, then run ./start-miner.sh again."
+      exit 1
+    fi
+  fi
+
+  if node_pid_running; then
+    echo "Waiting for the local bitAI node to open $URL"
+    wait_for_rpc
+    echo "Local node is reachable at $URL"
+    return 0
+  fi
+
+  echo "Starting local bitAI node in the background"
+  echo "Node binary  $node_bin"
+  echo "Node log     $NODE_LOG"
+  nohup "$node_bin" --dev --rpc-cors all >"$NODE_LOG" 2>&1 &
+  echo $! >"$NODE_PID_FILE"
+  wait_for_rpc
+  echo "Local node is reachable at $URL"
+}
+
+EXPLICIT_WALLET=""
+PASSTHROUGH=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --rpc|--url)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Missing value for $1. Example: ./start-miner.sh --rpc wss://rpc.bitai.network"
+        exit 1
+      fi
+      URL="$2"
+      shift 2
+      ;;
+    --rpc=*|--url=*)
+      URL="${1#*=}"
+      shift
+      ;;
+    --help|-h)
+      echo "Usage: ./start-miner.sh [--rpc URL] [wallet]"
+      echo "  --rpc, --url   Connect to a local or public WebSocket RPC"
+      echo "  wallet         Optional development account such as //Alice"
+      echo
+      echo "Examples:"
+      echo "  ./start-miner.sh"
+      echo "  ./start-miner.sh //Alice"
+      echo "  ./start-miner.sh --rpc wss://rpc.bitai.network"
+      exit 0
+      ;;
+    --)
+      shift
+      PASSTHROUGH+=("$@")
+      break
+      ;;
+    -*)
+      PASSTHROUGH+=("$1")
+      shift
+      ;;
+    *)
+      if [[ -z "$EXPLICIT_WALLET" ]]; then
+        EXPLICIT_WALLET="$1"
+      else
+        PASSTHROUGH+=("$1")
+      fi
+      shift
+      ;;
+  esac
+done
+
+MINER_ARGS=(--url "$URL" --role "$ROLE" --log-level "$LOG_LEVEL")
+
+if [[ -n "$EXPLICIT_WALLET" ]]; then
+  MINER_ARGS+=(--suri "$EXPLICIT_WALLET")
+  echo "Using development wallet from the command line."
+elif [[ -n "${BITAI_SURI:-}" ]]; then
+  echo "Using wallet from BITAI_SURI."
+else
+  export BITAI_WALLET_FILE="$WALLET_FILE"
+  python "$ROOT/miner.py" --ensure-wallet
+  if [[ -f "$WALLET_FILE" ]]; then
+    chmod 600 "$WALLET_FILE"
+  fi
 fi
 
 DEBUG_ARGS=()
@@ -64,7 +260,9 @@ if [[ "${BITAI_DEBUG:-}" == "1" ]]; then
   DEBUG_ARGS+=(--debug)
 fi
 
+ensure_local_node
+
 echo "RPC   $URL"
 echo "Role  $ROLE"
 
-exec python "$ROOT/miner.py" --url "$URL" --suri "$WALLET" --role "$ROLE" --log-level "$LOG_LEVEL" "${DEBUG_ARGS[@]}"
+exec python "$ROOT/miner.py" "${MINER_ARGS[@]}" "${DEBUG_ARGS[@]}" "${PASSTHROUGH[@]}"

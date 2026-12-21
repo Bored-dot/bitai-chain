@@ -4,6 +4,8 @@
 bitAI is a decentralized Layer-1 blockchain based on the Polkadot SDK (Substrate) framework that uses Proof of Useful Work (PoUW) consensus for democratic training of artificial intelligence models.
 - **Block Time:** 12 seconds (produced by validators for fast transactions and chain security).
 - **AI Round (Training Epoch):** 50 blocks (~10 minutes). Represents one cycle of AI training, verification, and reward distribution.
+- **`MAX_BLOCK_LENGTH`:** 512 KiB per block (`512 * 1024`). About 15× Bitcoin throughput, while preventing multi-terabyte state bloat.
+- **`MaximumBlockWeight`:** conservative 2 seconds of compute per 12-second block so Raspberry Pi 5 and entry-level laptop CPUs verify blocks effortlessly.
 
 ---
 
@@ -53,8 +55,17 @@ bitAI is a decentralized Layer-1 blockchain based on the Polkadot SDK (Substrate
 
 ---
 
-## 6. Directory structure in the project
-- `/node` — Node configuration, P2P network, and `chain_spec.rs` (Genesis block #0).
-- `/runtime` — Tokenomics (100M cap, 84/15/1 split, `FOUNDER_ACCOUNT`), round rules, and module wiring.
+## 6. Lightweight verifying full nodes
+Anyone can run a verifying Full Node with no stake and no permission:
+- Command: `./bitai-node --chain mainnet` (or the Docker image `bitai-node --chain mainnet`).
+- Default `--state-pruning 256` keeps only the last 256 block states, which fits small SSDs.
+- Default `--sync warp` verifies GRANDPA finality proofs and downloads the latest state so a new node syncs in seconds.
+- `--pruning archive --sync full` remains available for operators who want a full archive node.
+- Full nodes independently verify every new block after sync. Stake (`MinerBond` / `ValidatorBond`) applies only to mining and PoUW proof validation, not to running a verifying node.
+- Target hardware: Raspberry Pi 5 or an entry-level laptop.
+
+## 7. Directory structure in the project
+- `/node` — Node configuration, P2P network, and `chain_spec.rs` (Genesis block #0). Default live-network flags: `--state-pruning 256` and `--sync warp`.
+- `/runtime` — Tokenomics (100M cap, 84/15/1 split, `FOUNDER_ACCOUNT`), round rules, `MAX_BLOCK_LENGTH`, `MaximumBlockWeight`, and module wiring.
 - `/pallets/bitai-pouw` — Main Rust module for AI rounds, DAA, Commit-Reveal, PoL verification, Honeypot/Reporters, VRAM tiers, and Fallback tasks.
 - `/miner-client` — Python 3.10+ client (PyTorch + CUDA/ROCm + `safetensors` + `py-substrate-interface`) with automatic GPU memory adaptation.

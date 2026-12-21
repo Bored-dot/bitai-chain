@@ -45,27 +45,61 @@
       background-size: 48px 48px;
       mask-image: linear-gradient(to bottom, black, transparent 85%);
     }
+    .bitpool-live {
+      box-shadow: 0 0 0 0 rgba(61, 255, 176, 0.55);
+      animation: bitpool-pulse 1.8s ease-out infinite;
+    }
+    @keyframes bitpool-pulse {
+      70% { box-shadow: 0 0 0 8px rgba(61, 255, 176, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(61, 255, 176, 0); }
+    }
+    .guide-tab[aria-selected="true"] {
+      background: #3dffb0;
+      color: #07090d;
+      border-color: #3dffb0;
+    }
+    .code-shell {
+      position: relative;
+    }
+    .code-shell pre {
+      padding-right: 5.5rem;
+    }
   </style>
 </head>
 <body class="font-sans text-slate-100 antialiased">
   <div class="pointer-events-none fixed inset-0 grid-fade"></div>
 
-  <header class="relative z-10 border-b border-line/80 bg-ink/70 backdrop-blur">
-    <div class="mx-auto flex max-w-6xl items-center justify-between px-5 py-4">
+  <header class="sticky top-0 z-20 border-b border-line/80 bg-ink/80 backdrop-blur">
+    <div class="mx-auto flex max-w-6xl items-center justify-between gap-3 px-5 py-4">
       <a href="#top" class="flex items-center gap-3">
         <span class="grid h-9 w-9 place-items-center rounded-lg bg-mint text-sm font-extrabold text-ink">AI</span>
         <span class="font-display text-lg font-bold tracking-tight">bitAI <span class="text-mist">BTAI</span></span>
       </a>
-      <nav class="hidden items-center gap-6 text-sm text-mist md:flex">
-        <a class="hover:text-white" href="#overview">Overview</a>
-        <a class="hover:text-white" href="#launch">Fair Launch</a>
+      <nav class="hidden items-center gap-5 text-sm text-mist lg:flex">
+        <a class="hover:text-white" href="#about">About</a>
+        <a class="hover:text-white" href="#start">How to start</a>
         <a class="hover:text-white" href="#submit">Submit task</a>
-        <a class="hover:text-white" href="#start">Start mining</a>
+        <a class="font-semibold text-mint hover:text-white" href="#bitpool">bitpool</a>
         <a class="hover:text-white" href="#status">Network</a>
         <a class="hover:text-white" href="https://github.com/Bored-dot/bitai-chain" target="_blank" rel="noreferrer">GitHub</a>
       </nav>
-      <a href="#submit" class="rounded-full bg-mint px-4 py-2 text-sm font-semibold text-ink hover:bg-emerald-300">Submit a task</a>
+      <div class="flex items-center gap-2">
+        <a href="#bitpool" class="rounded-full border border-mint/40 px-3 py-2 text-sm font-semibold text-mint hover:bg-mint/10 lg:hidden">bitpool</a>
+        <button id="header-connect-wallet-btn" type="button" class="whitespace-nowrap rounded-full border border-line px-3 py-2 text-xs font-semibold text-white hover:border-mint/50 sm:text-sm">Connect Wallet</button>
+        <a href="#submit" class="hidden rounded-full bg-mint px-4 py-2 text-sm font-semibold text-ink hover:bg-emerald-300 sm:inline-flex">Submit a task</a>
+        <button id="mobile-nav-btn" type="button" class="whitespace-nowrap rounded-full border border-line px-3 py-2 text-sm font-semibold text-white lg:hidden" aria-expanded="false" aria-controls="mobile-nav">Menu</button>
+      </div>
     </div>
+    <nav id="mobile-nav" class="hidden border-t border-line/80 px-5 py-4 text-sm text-mist lg:hidden">
+      <div class="mx-auto flex max-w-6xl flex-col gap-3">
+        <a class="hover:text-white" href="#about">About bitAI</a>
+        <a class="hover:text-white" href="#start">How to start mining</a>
+        <a class="hover:text-white" href="#submit">Submit AI Training Task</a>
+        <a class="font-semibold text-mint hover:text-white" href="#bitpool">bitpool live explorer</a>
+        <a class="hover:text-white" href="#status">Network status</a>
+        <a class="hover:text-white" href="https://github.com/Bored-dot/bitai-chain" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
+    </nav>
   </header>
 
   <main id="top" class="relative z-10">
@@ -73,11 +107,12 @@
       <div>
         <p class="mb-4 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Fair Launch · Proof of Useful Work</p>
         <h1 class="font-display text-4xl font-extrabold leading-tight tracking-tight md:text-6xl">Train useful models.<br />Earn <span class="text-mint">BTAI</span>.</h1>
-        <p class="mt-5 max-w-xl text-lg leading-relaxed text-mist">bitAI is a Layer-1 blockchain where GPU miners are paid for verified AI training, not wasted hashes. Anyone can join. The genesis block starts with zero pre-mine.</p>
+        <p class="mt-5 max-w-xl text-lg leading-relaxed text-mist">bitAI is a decentralized Layer-1 blockchain. Miners earn BTAI by training real open-source AI models on their GPUs, instead of burning electricity on empty hashes. Anyone can start with a gaming PC, a Docker container, or a small verifying node.</p>
         <div class="mt-8 flex flex-wrap gap-3">
-          <a href="#submit" class="rounded-full bg-mint px-5 py-3 text-sm font-semibold text-ink hover:bg-emerald-300">Submit AI Training Task</a>
-          <a href="#start" class="rounded-full border border-line px-5 py-3 text-sm font-semibold text-white hover:border-mint/50">Start mining</a>
-          <a href="https://github.com/Bored-dot/bitai-chain" target="_blank" rel="noreferrer" class="rounded-full border border-line px-5 py-3 text-sm font-semibold text-white hover:border-mint/50">View on GitHub</a>
+          <a href="#start" class="rounded-full bg-mint px-5 py-3 text-sm font-semibold text-ink hover:bg-emerald-300">Start mining</a>
+          <a href="#about" class="rounded-full border border-line px-5 py-3 text-sm font-semibold text-white hover:border-mint/50">What is bitAI?</a>
+          <a href="#submit" class="rounded-full border border-mint/40 px-5 py-3 text-sm font-semibold text-mint hover:bg-mint/10">Submit AI Training Task</a>
+          <a href="#bitpool" class="rounded-full border border-line px-5 py-3 text-sm font-semibold text-white hover:border-mint/50">Open bitpool</a>
         </div>
       </div>
       <aside class="rounded-3xl border border-line bg-panel/90 p-6 shadow-2xl shadow-black/30">
@@ -92,7 +127,7 @@
             <div class="h-2 rounded-full bg-white/5"><div class="h-2 w-[15%] rounded-full bg-gold"></div></div>
           </div>
           <div>
-            <div class="mb-1 flex justify-between text-sm"><span>Founder</span><span class="font-mono text-slate-300">1%</span></div>
+            <div class="mb-1 flex justify-between text-sm"><span>Development</span><span class="font-mono text-slate-300">1%</span></div>
             <div class="h-2 rounded-full bg-white/5"><div class="h-2 w-[8%] rounded-full bg-slate-400"></div></div>
           </div>
         </div>
@@ -105,8 +140,55 @@
       </aside>
     </section>
 
+    <section id="about" class="mx-auto max-w-6xl px-5 py-12">
+      <p class="mb-3 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Documentation</p>
+      <h2 class="font-display text-3xl font-bold md:text-4xl">What is bitAI &amp; why it exists</h2>
+      <div class="mt-6 grid gap-6 lg:grid-cols-[1.15fr_0.85fr]">
+        <div class="space-y-4 text-base leading-relaxed text-mist">
+          <p>bitAI (BTAI) is a decentralized Layer-1 blockchain powered by <span class="text-white">Proof of Useful Work (PoUW)</span>. Traditional mining spends huge amounts of electricity on cryptographic puzzles that have no use outside the chain. bitAI points that same hardware at a real job: training open-source AI models.</p>
+          <p>If you have a GPU, you can join as a miner. The network gives you a training task, your machine does the work, and validators check that the training actually happened. When the proof is accepted, you earn BTAI. If you do not want to mine, you can still run a lightweight verifying node and help keep the network honest.</p>
+          <p>Developers can publish paid training jobs from this website. When no paid jobs are waiting, the chain still assigns open baseline tasks, so mining continues to produce public models instead of idle hashes.</p>
+        </div>
+        <aside class="rounded-3xl border border-line bg-panel p-6">
+          <h3 class="font-display text-2xl text-white">Core mission and vision</h3>
+          <p class="mt-3 text-sm leading-relaxed text-mist">The goal is to democratize AI compute. A gamer with an entry-level 4–6 GB GPU (Tier 1) should be able to earn rewards, and a data center (Tier 3) should be able to contribute larger models on the same open network.</p>
+          <p class="mt-3 text-sm leading-relaxed text-mist">At the same time, AI developers should be able to train models at a fraction of centralized cloud costs, because the work is done by a global pool of independent GPUs rather than a single rented cluster.</p>
+          <ul class="mt-5 space-y-2 text-sm text-slate-300">
+            <li class="rounded-xl border border-line/80 px-4 py-3">Open intelligence: models and proofs stay inspectable.</li>
+            <li class="rounded-xl border border-line/80 px-4 py-3">Open hardware: NVIDIA CUDA, AMD ROCm, and CPU fallback.</li>
+            <li class="rounded-xl border border-line/80 px-4 py-3">Open participation: mine, verify, or submit a task.</li>
+          </ul>
+        </aside>
+      </div>
+
+      <h3 class="mt-12 font-display text-2xl font-bold">Key pillars</h3>
+      <p class="mt-2 max-w-3xl text-mist">These four rules explain how bitAI stays fair, usable on ordinary hardware, and cheap to verify.</p>
+      <div class="mt-6 grid gap-4 md:grid-cols-2">
+        <article class="rounded-3xl border border-line bg-panel p-6">
+          <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">01 · Fair Launch</p>
+          <h4 class="mt-2 font-display text-2xl">0 pre-mine, 100M hard cap</h4>
+          <p class="mt-3 text-sm leading-relaxed text-mist">Genesis starts with zero BTAI in circulation. There is no hidden founder allocation and no pre-funded miner treasury. New tokens appear only as round rewards, and the maximum supply is locked at 100,000,000 BTAI.</p>
+        </article>
+        <article class="rounded-3xl border border-line bg-panel p-6">
+          <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">02 · Inclusive hardware</p>
+          <h4 class="mt-2 font-display text-2xl">Auto-VRAM tiering, CUDA and ROCm</h4>
+          <p class="mt-3 text-sm leading-relaxed text-mist">The miner client reads free GPU memory and picks a tier automatically: Tier 1 for 4–6 GB cards, Tier 2 for 8–12 GB, and Tier 3 for 16 GB and above. NVIDIA CUDA and AMD ROCm are both supported, and a CPU fallback is available if no GPU is present.</p>
+        </article>
+        <article class="rounded-3xl border border-line bg-panel p-6">
+          <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">03 · Lightweight verification</p>
+          <h4 class="mt-2 font-display text-2xl">512 KB blocks and Warp Sync</h4>
+          <p class="mt-3 text-sm leading-relaxed text-mist">Each block is capped at 512 KB, and Warp Sync lets a new node catch up from finality proofs instead of replaying the entire history. That is small enough for anyone to run a verifying node on low-cost hardware such as a Raspberry Pi 5.</p>
+        </article>
+        <article class="rounded-3xl border border-line bg-panel p-6">
+          <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">04 · Transparent tokenomics</p>
+          <h4 class="mt-2 font-display text-2xl">84% miners / 15% validators / 1% development</h4>
+          <p class="mt-3 text-sm leading-relaxed text-mist">Every AI round splits the reward the same way: 84% to GPU miners in proportion to verified work, 15% to validators who check proofs, and 1% to development. The split is enforced on-chain, not decided off-chain after the fact.</p>
+        </article>
+      </div>
+    </section>
+
     <section id="overview" class="mx-auto max-w-6xl px-5 py-12">
-      <h2 class="font-display text-3xl font-bold">Project overview</h2>
+      <h2 class="font-display text-3xl font-bold">How a training round works</h2>
       <p class="mt-3 max-w-3xl text-mist">Validators produce blocks. Every 50 blocks the chain opens an AI round: miners train a seeded model, commit a Merkle root, then reveal a proof. Validators recompute a random step and accept the work when gradient cosine similarity stays above 0.995 and loss actually falls.</p>
       <div class="mt-8 grid gap-4 md:grid-cols-3">
         <article class="rounded-3xl border border-line bg-panel p-5">
@@ -145,9 +227,9 @@
             <p class="mt-2 text-sm text-mist">Paid in proportion to verified AI work in the round.</p>
           </div>
           <div class="rounded-2xl border border-line bg-ink/70 p-4">
-            <p class="text-xs uppercase tracking-widest text-mist">Validators / founder</p>
+            <p class="text-xs uppercase tracking-widest text-mist">Validators / development</p>
             <p class="mt-2 font-display text-3xl text-gold">15% / 1%</p>
-            <p class="mt-2 text-sm text-mist">Validators check proofs. The founder account receives a fixed 1%.</p>
+            <p class="mt-2 text-sm text-mist">Validators check proofs. Development receives a fixed 1%.</p>
           </div>
         </div>
         <ul class="mt-8 grid gap-3 text-sm text-mist md:grid-cols-2">
@@ -160,35 +242,193 @@
     </section>
 
     <section id="start" class="mx-auto max-w-6xl px-5 py-12">
-      <h2 class="font-display text-3xl font-bold">Start mining in 3 steps</h2>
-      <p class="mt-3 max-w-3xl text-mist">Connect a Substrate wallet, launch the miner with one command, and point both at the public RPC.</p>
-      <div class="mt-8 grid gap-5 lg:grid-cols-3">
-        <article class="rounded-3xl border border-line bg-panel p-6">
-          <p class="font-mono text-mint">01</p>
-          <h3 class="mt-2 font-display text-2xl">Create a wallet</h3>
-          <p class="mt-3 text-sm leading-relaxed text-mist">Install <a class="text-mint underline" href="https://www.talisman.xyz/" target="_blank" rel="noreferrer">Talisman</a> or <a class="text-mint underline" href="https://www.subwallet.app/" target="_blank" rel="noreferrer">SubWallet</a>. Add a custom network:</p>
-          <ul class="mt-4 space-y-2 font-mono text-xs text-slate-300">
-            <li>RPC: wss://rpc.bitai.network</li>
-            <li>Token: BTAI · 12 decimals</li>
-            <li>SS58 format: 42</li>
-          </ul>
-        </article>
-        <article class="rounded-3xl border border-line bg-panel p-6">
-          <p class="font-mono text-mint">02</p>
-          <h3 class="mt-2 font-display text-2xl">Run the miner</h3>
-          <p class="mt-3 text-sm leading-relaxed text-mist">Clone <a class="text-mint underline" href="https://github.com/Bored-dot/bitai-chain" target="_blank" rel="noreferrer">github.com/Bored-dot/bitai-chain</a>, then from <span class="font-mono text-slate-200">miner-client</span> set your mnemonic and start Docker. NVIDIA is used when the Container Toolkit is present; otherwise the client falls back to CPU.</p>
-          <pre class="mt-4 overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-[11px] leading-relaxed text-mint">git clone https://github.com/Bored-dot/bitai-chain.git
-cd bitai-chain/miner-client
-cp .env.example .env
-# set BITAI_SURI in .env
+      <p class="mb-3 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Onboarding</p>
+      <h2 class="font-display text-3xl font-bold md:text-4xl">How to start mining</h2>
+      <p class="mt-3 max-w-3xl text-mist">Follow the tabs from left to right. Every command has a copy button. If you only want to check the chain, skip ahead to Option C and run a verifying node.</p>
+
+      <div class="mt-8 rounded-[2rem] border border-line bg-panel p-5 md:p-8" data-guide>
+        <div class="flex flex-wrap gap-2" role="tablist" aria-label="Mining and node setup">
+          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="true" data-tab="prereq">1. Prerequisites</button>
+          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="github">2. GitHub quick start</button>
+          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="docker">3. Docker</button>
+          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="node">4. Verifying node</button>
+        </div>
+
+        <div class="mt-8" data-panel="prereq">
+          <h3 class="font-display text-2xl">Prerequisites</h3>
+          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">You do not need a data-center GPU to try bitAI. Check the three lists below, then pick a start option.</p>
+          <div class="mt-6 grid gap-4 md:grid-cols-3">
+            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+              <h4 class="font-display text-xl">Supported hardware</h4>
+              <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
+                <li>NVIDIA GPU with 4 GB VRAM or more, plus a current driver.</li>
+                <li>AMD GPU with ROCm on Linux.</li>
+                <li>CPU fallback if no supported GPU is available. It is slower, but useful for testing.</li>
+              </ul>
+            </article>
+            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+              <h4 class="font-display text-xl">Operating system</h4>
+              <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
+                <li>Ubuntu 22.04 or 24.04 is the simplest path.</li>
+                <li>Windows 10 or 11 works through WSL2 with Ubuntu.</li>
+                <li>Python 3.10+ for the GitHub miner, or Docker if you prefer containers.</li>
+              </ul>
+            </article>
+            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+              <h4 class="font-display text-xl">Disk and memory</h4>
+              <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
+                <li>Mining: 8 GB system RAM is comfortable; 16 GB is better with a GPU.</li>
+                <li>Leave about 20 GB free disk for the repo, Python packages, and model artifacts.</li>
+                <li>A verifying node can run with much less, including a Raspberry Pi 5 and a small SSD.</li>
+              </ul>
+            </article>
+          </div>
+          <div class="mt-6 rounded-2xl border border-line bg-ink/70 p-5">
+            <h4 class="font-display text-xl">Optional browser wallet</h4>
+            <p class="mt-2 text-sm leading-relaxed text-mist">The miner can create your BTAI wallet on first launch. If you also want to submit tasks or inspect balances in the browser, install <a class="text-mint underline" href="https://www.talisman.xyz/" target="_blank" rel="noreferrer">Talisman</a> or <a class="text-mint underline" href="https://www.subwallet.app/" target="_blank" rel="noreferrer">SubWallet</a> and add this custom network:</p>
+            <div class="code-shell mt-4">
+              <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+              <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">RPC: wss://rpc.bitai.network
+Token: BTAI
+Decimals: 12
+SS58 format: 42</pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="mt-8 hidden" data-panel="github">
+          <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">Option A · Recommended</p>
+          <h3 class="mt-2 font-display text-2xl">Quick start via GitHub</h3>
+          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">This path clones the official repository and starts the miner with one script. On first launch the script creates your wallet, then starts mining after you confirm that you saved the recovery phrase.</p>
+
+          <ol class="mt-6 space-y-6">
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 1</p>
+              <h4 class="mt-1 font-display text-xl">Clone the repository</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">Open a terminal and paste this command. It downloads bitAI and moves you into the miner folder.</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">git clone https://github.com/Bored-dot/bitai-chain.git &amp;&amp; cd bitai-chain/miner-client</pre>
+              </div>
+            </li>
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 2</p>
+              <h4 class="mt-1 font-display text-xl">Build the local node once</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">The start script talks to a local node at <span class="font-mono text-slate-200">ws://127.0.0.1:9944</span>. If that node is not already running, the script will try to launch <span class="font-mono text-slate-200">bitai-node</span>. Build it once from the repository root:</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">cd ..
+cargo build --release
+cd miner-client</pre>
+              </div>
+              <p class="mt-3 text-xs leading-relaxed text-mist">To mine on the public network instead of a local development chain, set <span class="font-mono text-slate-200">BITAI_URL=wss://rpc.bitai.network</span> before starting the miner.</p>
+            </li>
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 3</p>
+              <h4 class="mt-1 font-display text-xl">Run the miner</h4>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">chmod +x start-miner.sh
+./start-miner.sh</pre>
+              </div>
+              <div class="mt-4 space-y-3 text-sm leading-relaxed text-mist">
+                <p>On first launch, <span class="font-mono text-slate-200">./start-miner.sh</span> automatically generates a secure 12-word recovery phrase and a BTAI address. The terminal pauses and shows both.</p>
+                <p>Write the 12 words down offline on paper. Never share them, and never paste them into a website or chat. When you have saved the phrase, type <span class="font-mono text-white">START</span> in capital letters. The miner then launches automatically.</p>
+                <p>Later runs reuse the saved wallet in <span class="font-mono text-slate-200">miner-client/.wallet.env</span> and do not show the recovery phrase again. Keep that file private.</p>
+              </div>
+            </li>
+          </ol>
+        </div>
+
+        <div class="mt-8 hidden" data-panel="docker">
+          <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">Option B</p>
+          <h3 class="mt-2 font-display text-2xl">One-command Docker setup</h3>
+          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">Use this path if you already have Docker and want the miner to run in the background. Docker mining needs a signing secret in <span class="font-mono text-slate-200">.env</span>. You can create that wallet first with Option A, then paste the 12-word phrase into <span class="font-mono text-slate-200">BITAI_SURI</span>.</p>
+
+          <ol class="mt-6 space-y-6">
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 1</p>
+              <h4 class="mt-1 font-display text-xl">Clone and enter the miner folder</h4>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">git clone https://github.com/Bored-dot/bitai-chain.git &amp;&amp; cd bitai-chain/miner-client</pre>
+              </div>
+            </li>
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 2</p>
+              <h4 class="mt-1 font-display text-xl">Create your environment file</h4>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">cp .env.example .env</pre>
+              </div>
+              <p class="mt-3 text-sm leading-relaxed text-mist">Open <span class="font-mono text-slate-200">.env</span> and set <span class="font-mono text-slate-200">BITAI_SURI</span> to your mnemonic in quotes, for example <span class="font-mono text-slate-200">BITAI_SURI="word1 word2 ... word12"</span>. An SS58 address alone cannot sign transactions. Do not commit this file.</p>
+            </li>
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 3</p>
+              <h4 class="mt-1 font-display text-xl">Start the container in the background</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">The Compose file uses CPU and GPU profiles, so start the profile that matches your machine. The detached one-command start is <span class="font-mono text-slate-200">docker compose up -d</span> with the matching profile:</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">docker compose --profile cpu up -d</pre>
+              </div>
+              <p class="mt-3 text-xs leading-relaxed text-mist">Add <span class="font-mono">--build</span> the first time, or whenever the miner image needs to be rebuilt.</p>
+              <p class="mt-4 text-sm leading-relaxed text-mist">If you have an NVIDIA GPU and the NVIDIA Container Toolkit installed, use the GPU profile instead:</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">docker compose --profile gpu up -d</pre>
+              </div>
+              <p class="mt-4 text-sm leading-relaxed text-mist">Prefer automatic GPU detection? This helper chooses the right profile for you:</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">chmod +x docker-start.sh
 ./docker-start.sh</pre>
-        </article>
-        <article class="rounded-3xl border border-line bg-panel p-6">
-          <p class="font-mono text-mint">03</p>
-          <h3 class="mt-2 font-display text-2xl">Join the network</h3>
-          <p class="mt-3 text-sm leading-relaxed text-mist">Keep the wallet on <span class="font-mono text-slate-200">wss://rpc.bitai.network</span>. The miner registers your account, follows AI rounds, and submits Commit-Reveal proofs. Watch live chain status below.</p>
-          <a class="mt-4 inline-flex text-sm text-mint underline" href="https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.bitai.network#/explorer" target="_blank" rel="noreferrer">Open Polkadot.js Apps</a>
-        </article>
+              </div>
+              <p class="mt-3 text-xs leading-relaxed text-mist">Docker mines against the public RPC <span class="font-mono">wss://rpc.bitai.network</span> by default. Watch progress on <a class="text-mint underline" href="#bitpool">bitpool</a>.</p>
+            </li>
+          </ol>
+        </div>
+
+        <div class="mt-8 hidden" data-panel="node">
+          <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">Option C</p>
+          <h3 class="mt-2 font-display text-2xl">Run a lightweight full verifying node</h3>
+          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">A verifying node downloads the chain, checks every new block, and does not need a GPU, a BTAI stake, or permission. Blocks are capped at 512 KB, and Warp Sync lets a new node catch up quickly. This is the right choice for a spare PC or a Raspberry Pi 5.</p>
+
+          <ol class="mt-6 space-y-6">
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 1</p>
+              <h4 class="mt-1 font-display text-xl">Clone and build the node</h4>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">git clone https://github.com/Bored-dot/bitai-chain.git &amp;&amp; cd bitai-chain
+cargo build --release</pre>
+              </div>
+            </li>
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 2</p>
+              <h4 class="mt-1 font-display text-xl">Start mainnet verification</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">From the repository root, run the node on mainnet. Live networks default to Warp Sync and keep only recent state, which is what makes a Raspberry Pi 5 practical.</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">./target/release/bitai-node --chain mainnet</pre>
+              </div>
+              <p class="mt-3 text-sm leading-relaxed text-mist">If you copy or rename the binary to <span class="font-mono text-slate-200">bitai-node</span>, the same command is:</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">./bitai-node --chain mainnet</pre>
+              </div>
+            </li>
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 3</p>
+              <h4 class="mt-1 font-display text-xl">Optional: expose local RPC for this website</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">If you want bitpool and the network panel to read your own node, start it with CORS enabled:</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">./target/release/bitai-node --chain mainnet --rpc-cors all</pre>
+              </div>
+              <p class="mt-3 text-xs leading-relaxed text-mist">Local RPC listens on <span class="font-mono">ws://127.0.0.1:9944</span>. For a local development chain used by the miner script, run <span class="font-mono">./target/release/bitai-node --dev --rpc-cors all</span> instead.</p>
+            </li>
+          </ol>
+        </div>
       </div>
     </section>
 
@@ -245,7 +485,7 @@ cp .env.example .env
 
           <div class="md:col-span-2 flex flex-wrap items-center gap-3">
             <button id="submit-task-btn" type="submit" class="rounded-full bg-mint px-5 py-3 text-sm font-semibold text-ink hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50">Submit &amp; Pay</button>
-            <p class="text-xs text-mist">Signs and sends <span class="font-mono text-slate-200">bitaiPouw.submitTask(modelCid, dataCid, tier)</span>.</p>
+            <p class="text-xs text-mist">Signs and sends <span class="font-mono text-slate-200">bitaiPouw.submitTask(modelCid, dataCid, tier, bounty, epochs)</span>. The bounty is reserved on-chain until the task pays miners or is refunded.</p>
           </div>
         </form>
 
@@ -266,6 +506,133 @@ cp .env.example .env
           </div>
           <div id="recent-tasks" class="mt-4 space-y-3 text-sm text-mist">Connect to the chain to load published tasks.</div>
         </div>
+      </div>
+    </section>
+
+    <section id="bitpool" class="mx-auto max-w-6xl px-5 py-12">
+      <div class="rounded-[2rem] border border-line bg-panel p-6 md:p-8">
+        <div class="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+          <div>
+            <p class="mb-3 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Blockchain Explorer · Mining Pool</p>
+            <h2 class="font-display text-3xl font-bold">bitpool</h2>
+            <p class="mt-2 max-w-3xl text-sm text-mist">Live bitAI chain metrics, recent blocks, and the current AI round miner leaderboard. The dashboard talks to the RPC directly from the browser, so it works on GitHub Pages with no backend.</p>
+          </div>
+          <div class="flex items-center gap-3">
+            <span id="bitpool-dot" class="h-2.5 w-2.5 rounded-full bg-slate-500"></span>
+            <p id="bitpool-status" class="text-sm text-mist">Connecting to RPC…</p>
+          </div>
+        </div>
+
+        <div class="mt-6 grid gap-3 lg:grid-cols-[1fr_auto]">
+          <label class="block">
+            <span class="mb-2 block text-xs uppercase tracking-widest text-mist">RPC endpoint</span>
+            <input id="bitpool-rpc" type="text" spellcheck="false" placeholder="ws://127.0.0.1:9944 or wss://rpc.bitai.network" class="w-full rounded-2xl border border-line bg-ink px-4 py-3 font-mono text-sm text-white placeholder:text-slate-500" />
+          </label>
+          <div class="flex flex-wrap items-end gap-2">
+            <button id="bitpool-connect" type="button" class="rounded-full bg-mint px-4 py-2 text-sm font-semibold text-ink hover:bg-emerald-300">Connect</button>
+            <button data-bitpool-rpc="auto" class="bitpool-rpc-btn rounded-full bg-mint px-3 py-2 text-xs font-semibold text-ink">Auto</button>
+            <button data-bitpool-rpc="local" class="bitpool-rpc-btn rounded-full border border-line px-3 py-2 text-xs font-semibold">Local</button>
+            <button data-bitpool-rpc="public" class="bitpool-rpc-btn rounded-full border border-line px-3 py-2 text-xs font-semibold">Public RPC</button>
+          </div>
+        </div>
+        <p id="bitpool-rpc-help" class="mt-2 text-xs text-mist">Auto tries a local node at <span class="font-mono">ws://127.0.0.1:9944</span>, then the saved public RPC. Custom <span class="font-mono">ws://</span> or <span class="font-mono">wss://</span> URLs are stored in this browser.</p>
+
+        <form id="bitpool-search-form" class="mt-8 grid gap-3 md:grid-cols-[1fr_auto]">
+          <label class="block">
+            <span class="mb-2 block text-xs uppercase tracking-widest text-mist">Explorer search</span>
+            <input id="bitpool-search" type="text" spellcheck="false" placeholder="Block number or SS58 wallet address" class="w-full rounded-2xl border border-line bg-ink px-4 py-3 font-mono text-sm text-white placeholder:text-slate-500" />
+          </label>
+          <div class="flex items-end">
+            <button type="submit" class="w-full rounded-full bg-mint px-5 py-3 text-sm font-semibold text-ink hover:bg-emerald-300 md:w-auto">Search</button>
+          </div>
+        </form>
+        <p class="mt-2 text-xs text-mist">Search a block number to inspect header, extrinsics, and events. Search an SS58 address to inspect free BTAI, immature coinbase, and miner status.</p>
+        <div id="bitpool-search-result" class="mt-4 hidden rounded-2xl border border-line bg-ink/70 p-4 text-sm"></div>
+
+        <div class="mt-8">
+          <div class="flex items-center justify-between gap-3">
+            <h3 class="font-display text-xl">Live chain and pool metrics</h3>
+            <p id="bitpool-updated" class="text-xs text-mist">Waiting for the first block…</p>
+          </div>
+          <dl class="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <div class="rounded-2xl border border-line bg-ink/70 p-4">
+              <dt class="text-xs uppercase tracking-widest text-mist">Best block</dt>
+              <dd id="bitpool-best" class="mt-2 font-display text-2xl">—</dd>
+            </div>
+            <div class="rounded-2xl border border-line bg-ink/70 p-4">
+              <dt class="text-xs uppercase tracking-widest text-mist">Finalized block</dt>
+              <dd id="bitpool-finalized" class="mt-2 font-display text-2xl">—</dd>
+            </div>
+            <div class="rounded-2xl border border-line bg-ink/70 p-4">
+              <dt class="text-xs uppercase tracking-widest text-mist">Current AI round</dt>
+              <dd id="bitpool-round" class="mt-2 font-display text-2xl">—</dd>
+              <p id="bitpool-round-help" class="mt-1 text-xs text-mist">block / 50</p>
+            </div>
+            <div class="rounded-2xl border border-line bg-ink/70 p-4">
+              <dt class="text-xs uppercase tracking-widest text-mist">Current difficulty</dt>
+              <dd id="bitpool-difficulty" class="mt-2 font-display text-2xl">—</dd>
+              <p class="mt-1 text-xs text-mist">Required training iterations</p>
+            </div>
+            <div class="rounded-2xl border border-line bg-ink/70 p-4 sm:col-span-2 xl:col-span-1">
+              <dt class="text-xs uppercase tracking-widest text-mist">Total BTAI issuance</dt>
+              <dd id="bitpool-issuance" class="mt-2 font-display text-2xl">—</dd>
+              <p class="mt-1 text-xs text-mist">Hard cap 100,000,000 BTAI</p>
+              <div class="mt-3 h-2 rounded-full bg-white/5"><div id="bitpool-issuance-bar" class="h-2 w-0 rounded-full bg-mint"></div></div>
+            </div>
+            <div class="rounded-2xl border border-line bg-ink/70 p-4">
+              <dt class="text-xs uppercase tracking-widest text-mist">Active miners</dt>
+              <dd id="bitpool-miners" class="mt-2 font-display text-2xl">—</dd>
+              <p class="mt-1 text-xs text-mist">Registered slots out of 1,024</p>
+            </div>
+          </dl>
+        </div>
+
+        <div class="mt-8 grid gap-6 xl:grid-cols-2">
+          <div>
+            <div class="flex items-center justify-between gap-3">
+              <h3 class="font-display text-xl">Latest blocks</h3>
+              <p class="text-xs uppercase tracking-widest text-mist">Last 10</p>
+            </div>
+            <div class="mt-4 overflow-x-auto rounded-2xl border border-line">
+              <table class="min-w-full text-left text-sm">
+                <thead class="bg-ink/80 text-xs uppercase tracking-widest text-mist">
+                  <tr>
+                    <th class="px-4 py-3 font-medium">Block</th>
+                    <th class="px-4 py-3 font-medium">Hash</th>
+                    <th class="px-4 py-3 font-medium">Extrinsics</th>
+                    <th class="px-4 py-3 font-medium">Time ago</th>
+                  </tr>
+                </thead>
+                <tbody id="bitpool-blocks" class="divide-y divide-line/80 bg-ink/40">
+                  <tr><td colspan="4" class="px-4 py-6 text-mist">Connect to the chain to load recent blocks.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between gap-3">
+              <h3 class="font-display text-xl">Active miners and round leaderboard</h3>
+              <p id="bitpool-pool-help" class="text-xs text-mist">84 BTAI miner pool</p>
+            </div>
+            <div class="mt-4 overflow-x-auto rounded-2xl border border-line">
+              <table class="min-w-full text-left text-sm">
+                <thead class="bg-ink/80 text-xs uppercase tracking-widest text-mist">
+                  <tr>
+                    <th class="px-4 py-3 font-medium">Miner</th>
+                    <th class="px-4 py-3 font-medium">VRAM tier</th>
+                    <th class="px-4 py-3 font-medium">Work score</th>
+                    <th class="px-4 py-3 font-medium">Est. share</th>
+                  </tr>
+                </thead>
+                <tbody id="bitpool-leaderboard" class="divide-y divide-line/80 bg-ink/40">
+                  <tr><td colspan="4" class="px-4 py-6 text-mist">Connect to the chain to load registered miners.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <p id="bitpool-error" class="mt-4 hidden text-sm text-gold"></p>
       </div>
     </section>
 
@@ -307,6 +674,54 @@ cp .env.example .env
     bitAI (BTAI) · Fair Launch · 0 pre-mine · 100,000,000 max supply ·
     <a class="text-mint underline" href="https://github.com/Bored-dot/bitai-chain" target="_blank" rel="noreferrer">GitHub</a>
   </footer>
+
+  <script>
+    const mobileNavBtn = document.getElementById("mobile-nav-btn");
+    const mobileNav = document.getElementById("mobile-nav");
+    if (mobileNavBtn && mobileNav) {
+      mobileNavBtn.addEventListener("click", () => {
+        const open = mobileNav.classList.toggle("hidden") === false;
+        mobileNavBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+      mobileNav.querySelectorAll("a").forEach((link) => {
+        link.addEventListener("click", () => {
+          mobileNav.classList.add("hidden");
+          mobileNavBtn.setAttribute("aria-expanded", "false");
+        });
+      });
+    }
+
+    const guide = document.querySelector("[data-guide]");
+    if (guide) {
+      const tabs = [...guide.querySelectorAll("[data-tab]")];
+      const panels = [...guide.querySelectorAll("[data-panel]")];
+      const showTab = (name) => {
+        tabs.forEach((tab) => {
+          const active = tab.dataset.tab === name;
+          tab.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        panels.forEach((panel) => {
+          panel.classList.toggle("hidden", panel.dataset.panel !== name);
+        });
+      };
+      tabs.forEach((tab) => tab.addEventListener("click", () => showTab(tab.dataset.tab)));
+    }
+
+    document.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-copy-code]");
+      if (!button) return;
+      const block = button.parentElement && button.parentElement.querySelector("pre");
+      if (!block) return;
+      try {
+        await navigator.clipboard.writeText(block.innerText.trim());
+        button.textContent = "Copied";
+        setTimeout(() => { button.textContent = "Copy"; }, 1200);
+      } catch {
+        button.textContent = "Failed";
+        setTimeout(() => { button.textContent = "Copy"; }, 1200);
+      }
+    });
+  </script>
 
   <script>
     const LOCAL_RPC = "ws://127.0.0.1:9944";
@@ -457,17 +872,26 @@ cp .env.example .env
     import { ApiPromise, WsProvider } from "https://esm.sh/@polkadot/api@17.0.2";
     import { web3Accounts, web3Enable, web3FromAddress } from "https://esm.sh/@polkadot/extension-dapp@0.64.1";
     import { Keyring } from "https://esm.sh/@polkadot/keyring@14.0.3";
-    import { cryptoWaitReady } from "https://esm.sh/@polkadot/util-crypto@14.0.3";
+    import { cryptoWaitReady, decodeAddress, encodeAddress } from "https://esm.sh/@polkadot/util-crypto@14.0.3";
 
     const LOCAL_RPC = "ws://127.0.0.1:9944";
     const PUBLIC_RPC = "wss://rpc.bitai.network";
+    const RPC_STORAGE_KEY = "bitai.rpc";
+    const RPC_MODE_KEY = "bitai.rpcMode";
     const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
     const DECIMALS = 12;
     const UNIT = 10n ** 12n;
+    const MAX_SUPPLY = 100_000_000n * UNIT;
+    const BLOCKS_PER_ROUND = 50;
+    const MAX_MINER_SLOTS = 1024;
+    const MINER_REWARD_PERCENT = 84n;
+    const INITIAL_ROUND_REWARD = 100n * UNIT;
+    const HALVING_INTERVAL = 210_000n;
     const ALLOWED_SOURCES = ["talisman", "subwallet-js", "polkadot-js"];
 
     const ui = {
       connect: document.getElementById("connect-wallet-btn"),
+      headerConnect: document.getElementById("header-connect-wallet-btn"),
       alice: document.getElementById("use-alice-btn"),
       walletStatus: document.getElementById("wallet-status"),
       walletHelp: document.getElementById("wallet-help"),
@@ -488,10 +912,18 @@ cp .env.example .env
 
     let api = null;
     let rpcUrl = LOCAL_RPC;
+    let rpcMode = localStorage.getItem(RPC_MODE_KEY) || "auto";
+    let customRpc = localStorage.getItem(RPC_STORAGE_KEY) || PUBLIC_RPC;
     let signerAccount = null;
     let injector = null;
     let alicePair = null;
     let submitting = false;
+    let bitpoolUnsubs = [];
+    let bitpoolRefreshing = false;
+    let bitpoolQueued = false;
+    let latestBest = 0;
+    let latestFinalized = 0;
+    const blockTimeCache = new Map();
 
     function shortAddr(address) {
       return address ? `${address.slice(0, 6)}…${address.slice(-6)}` : "";
@@ -558,11 +990,45 @@ cp .env.example .env
 
     function setWalletStatus(message) {
       ui.walletStatus.textContent = message;
+      if (ui.headerConnect && /^(Connected|Development account)/.test(message)) {
+        ui.headerConnect.textContent = "Wallet connected";
+      }
     }
 
-    async function connectApi() {
-      if (api && api.isConnected) return api;
-      const candidates = [LOCAL_RPC, PUBLIC_RPC];
+    function normalizeRpcUrl(value) {
+      const text = String(value || "").trim();
+      if (!text) return "";
+      if (/^wss?:\/\//i.test(text)) return text;
+      if (/^https:\/\//i.test(text)) return "wss://" + text.slice(8);
+      if (/^http:\/\//i.test(text)) return "ws://" + text.slice(7);
+      return text;
+    }
+
+    function rpcCandidates() {
+      const custom = normalizeRpcUrl(customRpc);
+      if (rpcMode === "local") return [LOCAL_RPC];
+      if (rpcMode === "public") return [custom || PUBLIC_RPC];
+      const urls = [LOCAL_RPC];
+      if (custom && !urls.includes(custom)) urls.push(custom);
+      if (!urls.includes(PUBLIC_RPC)) urls.push(PUBLIC_RPC);
+      return urls;
+    }
+
+    async function disconnectApi() {
+      bitpoolUnsubs.forEach((unsub) => {
+        try { unsub(); } catch { /* ignore */ }
+      });
+      bitpoolUnsubs = [];
+      if (api) {
+        try { await api.disconnect(); } catch { /* ignore */ }
+      }
+      api = null;
+    }
+
+    async function connectApi(force = false) {
+      if (!force && api && api.isConnected) return api;
+      if (force) await disconnectApi();
+      const candidates = rpcCandidates();
       let lastError = null;
       for (const url of candidates) {
         try {
@@ -668,6 +1134,10 @@ cp .env.example .env
           const owner = info.owner.isSome ? info.owner.unwrap().toString() : "network fallback";
           const tier = info.tier.toString();
           const active = info.active.isTrue ? "Active" : "Closed";
+          const bounty = info.bounty ? formatBtai(info.bounty) : "—";
+          const remaining = info.remainingBounty ? formatBtai(info.remainingBounty) : bounty;
+          const epochs = info.epochs ? info.epochs.toString() : "0";
+          const remainingEpochs = info.remainingEpochs ? info.remainingEpochs.toString() : epochs;
           cards.push(`
             <article class="rounded-2xl border border-line bg-ink/70 p-4">
               <div class="flex flex-wrap items-center justify-between gap-2">
@@ -675,6 +1145,7 @@ cp .env.example .env
                 <p class="text-xs uppercase tracking-widest text-mist">${active} · ${tier}</p>
               </div>
               <p class="mt-2 text-xs text-mist">Owner: <span class="font-mono text-slate-300">${owner}</span></p>
+              <p class="mt-2 text-xs text-mist">Bounty: <span class="text-slate-200">${bounty}</span> · remaining ${remaining} · epochs ${remainingEpochs}/${epochs}</p>
               <p class="mt-2">Model: ${ipfsLink(modelCid)}</p>
               <p class="mt-1">Dataset: ${ipfsLink(dataCid)}</p>
             </article>
@@ -724,7 +1195,13 @@ cp .env.example .env
 
       try {
         await connectApi();
-        const tx = api.tx.bitaiPouw.submitTask(form.modelCid, form.dataCid, form.tier);
+        const tx = api.tx.bitaiPouw.submitTask(
+          form.modelCid,
+          form.dataCid,
+          form.tier,
+          form.bountyPlanck,
+          form.epochs,
+        );
         await new Promise((resolve, reject) => {
           const send = signer.pair
             ? tx.signAndSend(signer.pair, handle)
@@ -774,14 +1251,501 @@ cp .env.example .env
       }
     }
 
-    ui.connect.addEventListener("click", async () => {
+    const poolUi = {
+      dot: document.getElementById("bitpool-dot"),
+      status: document.getElementById("bitpool-status"),
+      rpc: document.getElementById("bitpool-rpc"),
+      connect: document.getElementById("bitpool-connect"),
+      searchForm: document.getElementById("bitpool-search-form"),
+      search: document.getElementById("bitpool-search"),
+      searchResult: document.getElementById("bitpool-search-result"),
+      updated: document.getElementById("bitpool-updated"),
+      best: document.getElementById("bitpool-best"),
+      finalized: document.getElementById("bitpool-finalized"),
+      round: document.getElementById("bitpool-round"),
+      roundHelp: document.getElementById("bitpool-round-help"),
+      difficulty: document.getElementById("bitpool-difficulty"),
+      issuance: document.getElementById("bitpool-issuance"),
+      issuanceBar: document.getElementById("bitpool-issuance-bar"),
+      miners: document.getElementById("bitpool-miners"),
+      blocks: document.getElementById("bitpool-blocks"),
+      leaderboard: document.getElementById("bitpool-leaderboard"),
+      poolHelp: document.getElementById("bitpool-pool-help"),
+      error: document.getElementById("bitpool-error"),
+    };
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    }
+
+    function shortHash(value) {
+      const text = String(value || "");
+      return text.length > 18 ? `${text.slice(0, 10)}…${text.slice(-8)}` : text;
+    }
+
+    function formatInt(value) {
+      try { return BigInt(value.toString()).toLocaleString("en-US"); }
+      catch { return String(value ?? "—"); }
+    }
+
+    function formatBtai(planck, digits = 4) {
+      const value = BigInt(planck?.toString?.() ?? planck ?? 0);
+      const negative = value < 0n;
+      const abs = negative ? -value : value;
+      const whole = abs / UNIT;
+      const frac = (abs % UNIT).toString().padStart(DECIMALS, "0").slice(0, digits).replace(/0+$/, "");
+      const rendered = frac ? `${whole.toLocaleString("en-US")}.${frac}` : whole.toLocaleString("en-US");
+      return `${negative ? "-" : ""}${rendered} BTAI`;
+    }
+
+    function timeAgo(timestampMs) {
+      if (timestampMs === 0) return "genesis";
+      if (!timestampMs) return "—";
+      const delta = Math.max(0, Date.now() - timestampMs);
+      const seconds = Math.floor(delta / 1000);
+      if (seconds < 5) return "just now";
+      if (seconds < 60) return `${seconds}s ago`;
+      const minutes = Math.floor(seconds / 60);
+      if (minutes < 60) return `${minutes}m ago`;
+      const hours = Math.floor(minutes / 60);
+      if (hours < 48) return `${hours}h ago`;
+      return `${Math.floor(hours / 24)}d ago`;
+    }
+
+    function tierLabel(tier) {
+      const raw = String(tier || "");
+      if (raw === "Tier1" || raw === "1") return "Tier 1";
+      if (raw === "Tier2" || raw === "2") return "Tier 2";
+      if (raw === "Tier3" || raw === "3") return "Tier 3";
+      return raw || "—";
+    }
+
+    function roundReward(round) {
+      const halvings = BigInt(round) / HALVING_INTERVAL;
+      if (halvings >= 64n) return 0n;
+      const base = INITIAL_ROUND_REWARD >> halvings;
+      const remainder = BigInt(round) % HALVING_INTERVAL;
+      const half = base >> 1n;
+      const decay = ((base - half) * remainder) / HALVING_INTERVAL;
+      return base - decay;
+    }
+
+    function minerPoolForRound(round) {
+      return (roundReward(round) * MINER_REWARD_PERCENT) / 100n;
+    }
+
+    function asBigInt(value) {
+      if (value == null) return 0n;
+      if (typeof value === "bigint") return value;
+      if (typeof value.toBigInt === "function") return value.toBigInt();
+      return BigInt(value.toString());
+    }
+
+    function asNumber(value) {
+      if (value == null) return 0;
+      if (typeof value.toNumber === "function") {
+        try { return value.toNumber(); } catch { /* fall through */ }
+      }
+      return Number(value.toString());
+    }
+
+    function copyButton(value, label = "Copy") {
+      return `<button type="button" data-copy="${escapeHtml(value)}" data-copy-label="${escapeHtml(label)}" class="rounded-full border border-line px-2 py-0.5 text-[11px] font-semibold text-mist hover:border-mint/50 hover:text-white">${label}</button>`;
+    }
+
+    function setBitpoolStatus(ok, message, pending = false) {
+      poolUi.dot.className = "h-2.5 w-2.5 rounded-full " + (pending ? "bg-slate-500" : ok ? "bg-mint bitpool-live" : "bg-gold");
+      poolUi.status.textContent = message;
+      poolUi.error.classList.toggle("hidden", ok || pending);
+      if (!ok && !pending) poolUi.error.textContent = message;
+    }
+
+    function paintRpcButtons() {
+      document.querySelectorAll(".bitpool-rpc-btn").forEach((btn) => {
+        const active = btn.dataset.bitpoolRpc === rpcMode;
+        btn.className = active
+          ? "bitpool-rpc-btn rounded-full bg-mint px-3 py-2 text-xs font-semibold text-ink"
+          : "bitpool-rpc-btn rounded-full border border-line px-3 py-2 text-xs font-semibold";
+      });
+    }
+
+    async function readBlockTimestamp(hash) {
+      const key = hash.toString();
+      if (blockTimeCache.has(key)) return blockTimeCache.get(key);
+      try {
+        const at = await api.at(hash);
+        const now = await at.query.timestamp.now();
+        const ms = asNumber(now);
+        blockTimeCache.set(key, ms);
+        return ms;
+      } catch {
+        return 0;
+      }
+    }
+
+    async function loadLatestBlocks(bestNumber) {
+      const start = Math.max(0, bestNumber - 9);
+      const numbers = [];
+      for (let n = bestNumber; n >= start; n--) numbers.push(n);
+      const rows = [];
+      for (const number of numbers) {
+        const hash = await api.rpc.chain.getBlockHash(number);
+        const signed = await api.rpc.chain.getBlock(hash);
+        const timestamp = await readBlockTimestamp(hash);
+        rows.push({
+          number,
+          hash: hash.toHex(),
+          extrinsics: signed.block.extrinsics.length,
+          timestamp,
+        });
+      }
+      poolUi.blocks.innerHTML = rows.map((row) => `
+        <tr class="hover:bg-white/5">
+          <td class="px-4 py-3 font-mono">
+            <button type="button" data-block="${row.number}" class="text-mint hover:underline">#${row.number}</button>
+          </td>
+          <td class="px-4 py-3">
+            <div class="flex items-center gap-2">
+              <span class="font-mono text-xs text-slate-300" title="${escapeHtml(row.hash)}">${escapeHtml(shortHash(row.hash))}</span>
+              ${copyButton(row.hash)}
+            </div>
+          </td>
+          <td class="px-4 py-3 font-mono">${row.extrinsics}</td>
+          <td class="px-4 py-3 text-mist" data-ts="${row.timestamp}">${timeAgo(row.timestamp)}</td>
+        </tr>
+      `).join("") || `<tr><td colspan="4" class="px-4 py-6 text-mist">No blocks available yet.</td></tr>`;
+    }
+
+    async function loadLeaderboard(round) {
+      const minerEntries = await api.query.bitaiPouw.miners.entries();
+      const workEntries = await api.query.bitaiPouw.minerWork.entries(round);
+      const workByMiner = new Map();
+      for (const [key, value] of workEntries) {
+        // MinerWork is a double map keyed by (round, miner). args[0] is the round.
+        const minerKey = key.args[1] ?? key.args[0];
+        workByMiner.set(minerKey.toString(), asBigInt(value));
+      }
+
+      const miners = minerEntries.map(([key, value]) => {
+        const address = key.args[0].toString();
+        const info = value.toJSON() || {};
+        return {
+          address,
+          tier: info.tier,
+          active: info.active !== false,
+          work: workByMiner.get(address) || 0n,
+        };
+      });
+
+      for (const [address, work] of workByMiner.entries()) {
+        if (!miners.some((miner) => miner.address === address)) {
+          miners.push({ address, tier: "—", active: true, work });
+        }
+      }
+
+      miners.sort((a, b) => (a.work === b.work ? a.address.localeCompare(b.address) : (a.work < b.work ? 1 : -1)));
+      const totalWork = miners.reduce((sum, miner) => sum + miner.work, 0n);
+      const pool = minerPoolForRound(round);
+      poolUi.poolHelp.textContent = `${formatBtai(pool, 2)} miner pool this round`;
+
+      if (!miners.length) {
+        poolUi.leaderboard.innerHTML = `<tr><td colspan="4" class="px-4 py-6 text-mist">No miners are registered yet.</td></tr>`;
+        return;
+      }
+
+      poolUi.leaderboard.innerHTML = miners.map((miner) => {
+        const share = totalWork > 0n ? (pool * miner.work) / totalWork : 0n;
+        return `
+          <tr class="hover:bg-white/5">
+            <td class="px-4 py-3">
+              <div class="flex items-center gap-2">
+                <button type="button" data-address="${escapeHtml(miner.address)}" class="font-mono text-xs text-mint hover:underline" title="${escapeHtml(miner.address)}">${escapeHtml(shortAddr(miner.address))}</button>
+                ${copyButton(miner.address)}
+              </div>
+            </td>
+            <td class="px-4 py-3">${escapeHtml(tierLabel(miner.tier))}</td>
+            <td class="px-4 py-3 font-mono">${formatInt(miner.work)}</td>
+            <td class="px-4 py-3 font-mono text-mint">${formatBtai(share, 4)}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    async function refreshBitpool() {
+      if (!api || !api.isConnected) return;
+      if (bitpoolRefreshing) {
+        bitpoolQueued = true;
+        return;
+      }
+      bitpoolRefreshing = true;
+      try {
+        const [header, finalizedHash, round, difficulty, issuance, minerCount] = await Promise.all([
+          api.rpc.chain.getHeader(),
+          api.rpc.chain.getFinalizedHead(),
+          api.query.bitaiPouw.currentRound(),
+          api.query.bitaiPouw.difficulty(),
+          api.query.balances.totalIssuance(),
+          api.query.bitaiPouw.minerCount(),
+        ]);
+        const finalizedHeader = await api.rpc.chain.getHeader(finalizedHash);
+        latestBest = asNumber(header.number);
+        latestFinalized = asNumber(finalizedHeader.number);
+        const currentRound = asNumber(round);
+        const roundFromBlocks = Math.floor(latestBest / BLOCKS_PER_ROUND);
+        const issued = asBigInt(issuance);
+        const issuedPct = Number((issued * 10000n) / MAX_SUPPLY) / 100;
+
+        poolUi.best.textContent = `#${latestBest.toLocaleString("en-US")}`;
+        poolUi.finalized.textContent = `#${latestFinalized.toLocaleString("en-US")}`;
+        poolUi.round.textContent = `#${currentRound.toLocaleString("en-US")}`;
+        poolUi.roundHelp.textContent = `block ${latestBest.toLocaleString("en-US")} / ${BLOCKS_PER_ROUND} · computed round ${roundFromBlocks}`;
+        poolUi.difficulty.textContent = formatInt(difficulty);
+        poolUi.issuance.textContent = `${formatBtai(issued, 4)} / 100,000,000`;
+        poolUi.issuanceBar.style.width = `${Math.min(100, Math.max(0, issuedPct))}%`;
+        poolUi.miners.textContent = `${asNumber(minerCount).toLocaleString("en-US")} / ${MAX_MINER_SLOTS} slots`;
+        poolUi.updated.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+
+        await Promise.all([
+          loadLatestBlocks(latestBest),
+          loadLeaderboard(currentRound),
+        ]);
+        setBitpoolStatus(true, `Live · ${rpcUrl}`);
+      } catch (err) {
+        setBitpoolStatus(false, `bitpool refresh failed · ${err.message}`);
+      } finally {
+        bitpoolRefreshing = false;
+        if (bitpoolQueued) {
+          bitpoolQueued = false;
+          refreshBitpool();
+        }
+      }
+    }
+
+    function refreshTimeAgoLabels() {
+      document.querySelectorAll("#bitpool-blocks [data-ts]").forEach((el) => {
+        el.textContent = timeAgo(Number(el.dataset.ts));
+      });
+    }
+
+    async function subscribeBitpool() {
+      bitpoolUnsubs.forEach((unsub) => {
+        try { unsub(); } catch { /* ignore */ }
+      });
+      bitpoolUnsubs = [];
+      const unsubHeads = await api.rpc.chain.subscribeNewHeads(() => { refreshBitpool(); });
+      const unsubFinalized = await api.rpc.chain.subscribeFinalizedHeads((header) => {
+        latestFinalized = asNumber(header.number);
+        poolUi.finalized.textContent = `#${latestFinalized.toLocaleString("en-US")}`;
+      });
+      bitpoolUnsubs.push(unsubHeads, unsubFinalized);
+    }
+
+    async function startBitpool(force = false) {
+      paintRpcButtons();
+      poolUi.rpc.value = customRpc;
+      setBitpoolStatus(false, "Connecting to RPC…", true);
+      try {
+        await connectApi(force);
+        setBitpoolStatus(true, `Connected · ${rpcUrl}`);
+        await subscribeBitpool();
+        await refreshBitpool();
+      } catch (err) {
+        setBitpoolStatus(false, `RPC unavailable · ${err.message}. Start a local node with --rpc-cors all, or set a public RPC.`);
+        poolUi.blocks.innerHTML = `<tr><td colspan="4" class="px-4 py-6 text-mist">Waiting for a live RPC connection.</td></tr>`;
+        poolUi.leaderboard.innerHTML = `<tr><td colspan="4" class="px-4 py-6 text-mist">Waiting for a live RPC connection.</td></tr>`;
+      }
+    }
+
+    function showSearchResult(html, kind = "info") {
+      poolUi.searchResult.classList.remove("hidden");
+      poolUi.searchResult.className = "mt-4 rounded-2xl border p-4 text-sm " + (
+        kind === "error" ? "border-gold/40 bg-gold/10 text-gold" : "border-line bg-ink/70 text-slate-200"
+      );
+      poolUi.searchResult.innerHTML = html;
+    }
+
+    function isSs58Address(value) {
+      try {
+        decodeAddress(value);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    async function inspectBlock(number) {
+      const hash = await api.rpc.chain.getBlockHash(number);
+      if (!hash || hash.isEmpty) throw new Error(`Block #${number} was not found.`);
+      const [header, signed, timestamp] = await Promise.all([
+        api.rpc.chain.getHeader(hash),
+        api.rpc.chain.getBlock(hash),
+        readBlockTimestamp(hash),
+      ]);
+      const at = await api.at(hash);
+      const events = await at.query.system.events();
+      const extrinsics = signed.block.extrinsics.map((ext, index) => {
+        const method = `${ext.method.section}.${ext.method.method}`;
+        const signer = ext.signer && !ext.signer.isEmpty ? ext.signer.toString() : "inherent / unsigned";
+        return `<li class="rounded-xl border border-line/80 px-3 py-2"><span class="font-mono text-mint">#${index}</span> ${escapeHtml(method)}<span class="mt-1 block break-all font-mono text-xs text-mist">${escapeHtml(signer)}</span></li>`;
+      });
+      const eventItems = events.map((record, index) => {
+        const { event, phase } = record;
+        const data = event.data.map((item) => item.toString()).join(", ");
+        return `<li class="rounded-xl border border-line/80 px-3 py-2"><span class="font-mono text-mint">#${index}</span> ${escapeHtml(event.section)}.${escapeHtml(event.method)} <span class="text-xs text-mist">${escapeHtml(phase.toString())}</span><span class="mt-1 block break-all font-mono text-xs text-mist">${escapeHtml(data || "—")}</span></li>`;
+      });
+      showSearchResult(`
+        <p class="text-xs uppercase tracking-widest text-mist">Block details</p>
+        <h4 class="mt-2 font-display text-2xl text-white">Block #${asNumber(header.number)}</h4>
+        <dl class="mt-4 grid gap-3 md:grid-cols-2">
+          <div><dt class="text-xs uppercase tracking-widest text-mist">Hash</dt><dd class="mt-1 flex flex-wrap items-center gap-2 break-all font-mono text-xs">${escapeHtml(hash.toHex())} ${copyButton(hash.toHex())}</dd></div>
+          <div><dt class="text-xs uppercase tracking-widest text-mist">Parent hash</dt><dd class="mt-1 break-all font-mono text-xs">${escapeHtml(header.parentHash.toHex())}</dd></div>
+          <div><dt class="text-xs uppercase tracking-widest text-mist">State root</dt><dd class="mt-1 break-all font-mono text-xs">${escapeHtml(header.stateRoot.toHex())}</dd></div>
+          <div><dt class="text-xs uppercase tracking-widest text-mist">Extrinsics root</dt><dd class="mt-1 break-all font-mono text-xs">${escapeHtml(header.extrinsicsRoot.toHex())}</dd></div>
+          <div><dt class="text-xs uppercase tracking-widest text-mist">Timestamp</dt><dd class="mt-1">${timestamp ? `${new Date(timestamp).toLocaleString()} · ${timeAgo(timestamp)}` : "Genesis · no timestamp inherent"}</dd></div>
+          <div><dt class="text-xs uppercase tracking-widest text-mist">Extrinsics</dt><dd class="mt-1">${signed.block.extrinsics.length}</dd></div>
+        </dl>
+        <div class="mt-5 grid gap-4 lg:grid-cols-2">
+          <div>
+            <p class="text-xs uppercase tracking-widest text-mist">Extrinsics</p>
+            <ol class="mt-2 space-y-2">${extrinsics.join("") || "<li class='text-mist'>None</li>"}</ol>
+          </div>
+          <div>
+            <p class="text-xs uppercase tracking-widest text-mist">Events</p>
+            <ol class="mt-2 max-h-80 space-y-2 overflow-y-auto">${eventItems.join("") || "<li class='text-mist'>None</li>"}</ol>
+          </div>
+        </div>
+      `);
+    }
+
+    async function inspectAddress(address) {
+      const [account, immature, miner, round] = await Promise.all([
+        api.query.system.account(address),
+        api.query.bitaiPouw.immatureBalance(address),
+        api.query.bitaiPouw.miners(address),
+        api.query.bitaiPouw.currentRound(),
+      ]);
+      const free = asBigInt(account.data.free);
+      const reserved = asBigInt(account.data.reserved);
+      const frozen = asBigInt(account.data.frozen ?? account.data.miscFrozen ?? 0);
+      const lockedCoinbase = asBigInt(immature);
+      const spendable = free > lockedCoinbase ? free - lockedCoinbase : 0n;
+      const currentRound = asNumber(round);
+      const work = miner.isSome ? asBigInt(await api.query.bitaiPouw.minerWork(currentRound, address)) : 0n;
+      const minerInfo = miner.isSome ? miner.unwrap().toJSON() : null;
+      showSearchResult(`
+        <p class="text-xs uppercase tracking-widest text-mist">Wallet details</p>
+        <h4 class="mt-2 break-all font-mono text-sm text-white">${escapeHtml(address)}</h4>
+        <div class="mt-2">${copyButton(address, "Copy address")}</div>
+        <dl class="mt-4 grid gap-3 sm:grid-cols-2">
+          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Free BTAI</dt><dd class="mt-1 font-display text-xl">${formatBtai(free, 6)}</dd></div>
+          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Immature / locked coinbase</dt><dd class="mt-1 font-display text-xl text-gold">${formatBtai(lockedCoinbase, 6)}</dd></div>
+          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Spendable</dt><dd class="mt-1 font-display text-xl text-mint">${formatBtai(spendable, 6)}</dd></div>
+          <div class="rounded-xl border border-line bg-panel/60 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Reserved / frozen</dt><dd class="mt-1">${formatBtai(reserved, 4)} reserved · ${formatBtai(frozen, 4)} frozen</dd></div>
+        </dl>
+        <div class="mt-4 rounded-xl border border-line bg-panel/60 p-3">
+          <p class="text-xs uppercase tracking-widest text-mist">Miner status</p>
+          ${minerInfo
+            ? `<p class="mt-2">Registered · ${escapeHtml(tierLabel(minerInfo.tier))} · ${minerInfo.active === false ? "Inactive" : "Active"}</p>
+               <p class="mt-1 text-mist">Bonded: ${formatBtai(minerInfo.bonded || 0, 4)}</p>
+               <p class="mt-1 text-mist">Current round work: <span class="font-mono text-white">${formatInt(work)}</span></p>`
+            : `<p class="mt-2 text-mist">This address is not registered as a miner.</p>`}
+        </div>
+      `);
+    }
+
+    async function runExplorerSearch(raw) {
+      const query = String(raw || "").trim();
+      if (!query) {
+        showSearchResult("Enter a block number or an SS58 wallet address.", "error");
+        return;
+      }
+      try {
+        await connectApi();
+        if (/^\d+$/.test(query)) {
+          await inspectBlock(Number(query));
+          return;
+        }
+        if (isSs58Address(query)) {
+          await inspectAddress(encodeAddress(decodeAddress(query), 42));
+          return;
+        }
+        throw new Error("Enter a block number or a valid SS58 wallet address.");
+      } catch (err) {
+        showSearchResult(err.message || "Search failed.", "error");
+      }
+    }
+
+    poolUi.connect.addEventListener("click", async () => {
+      const next = normalizeRpcUrl(poolUi.rpc.value) || PUBLIC_RPC;
+      customRpc = next;
+      rpcMode = "public";
+      localStorage.setItem(RPC_STORAGE_KEY, customRpc);
+      localStorage.setItem(RPC_MODE_KEY, rpcMode);
+      await startBitpool(true);
+    });
+
+    document.querySelectorAll(".bitpool-rpc-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        rpcMode = btn.dataset.bitpoolRpc;
+        localStorage.setItem(RPC_MODE_KEY, rpcMode);
+        if (rpcMode === "local") poolUi.rpc.value = LOCAL_RPC;
+        if (rpcMode === "public") poolUi.rpc.value = customRpc || PUBLIC_RPC;
+        await startBitpool(true);
+      });
+    });
+
+    poolUi.searchForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      runExplorerSearch(poolUi.search.value);
+    });
+
+    document.getElementById("bitpool").addEventListener("click", async (event) => {
+      const copy = event.target.closest("[data-copy]");
+      if (copy) {
+        try {
+          await navigator.clipboard.writeText(copy.dataset.copy);
+          copy.textContent = "Copied";
+          setTimeout(() => { copy.textContent = copy.dataset.copyLabel || "Copy"; }, 1200);
+        } catch {
+          copy.textContent = "Failed";
+        }
+        return;
+      }
+      const blockBtn = event.target.closest("[data-block]");
+      if (blockBtn) {
+        poolUi.search.value = blockBtn.dataset.block;
+        runExplorerSearch(blockBtn.dataset.block);
+        return;
+      }
+      const addressBtn = event.target.closest("[data-address]");
+      if (addressBtn) {
+        poolUi.search.value = addressBtn.dataset.address;
+        runExplorerSearch(addressBtn.dataset.address);
+      }
+    });
+
+    setInterval(refreshTimeAgoLabels, 5000);
+
+    async function handleWalletConnect() {
       try {
         setWalletStatus("Connecting wallet…");
         await connectWallet();
       } catch (err) {
         setWalletStatus(err.message);
       }
-    });
+    }
+
+    ui.connect.addEventListener("click", handleWalletConnect);
+    if (ui.headerConnect) {
+      ui.headerConnect.addEventListener("click", async () => {
+        await handleWalletConnect();
+        document.getElementById("submit")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
 
     ui.alice.addEventListener("click", async () => {
       try {
@@ -806,9 +1770,15 @@ cp .env.example .env
     ui.refreshTasks.addEventListener("click", refreshTasks);
 
     updateBountyPreview();
-    connectApi().then(() => {
-      setWalletStatus(`RPC ready · ${rpcUrl}`);
-      refreshTasks();
+    paintRpcButtons();
+    poolUi.rpc.value = customRpc;
+    startBitpool().then(() => {
+      if (api && api.isConnected) {
+        setWalletStatus(`RPC ready · ${rpcUrl}`);
+        refreshTasks();
+      } else {
+        setWalletStatus("RPC unavailable · bitpool could not connect.");
+      }
     }).catch((err) => {
       setWalletStatus(`RPC unavailable · ${err.message}`);
     });

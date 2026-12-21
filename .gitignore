@@ -4,8 +4,12 @@
 
 # Miner client local environment and outputs
 /miner-client/.env
+/miner-client/.wallet.env
+/miner-client/.wallet.env.tmp
 /miner-client/.venv/
 /miner-client/.tmp/
+/miner-client/.node.log
+/miner-client/.node.pid
 /miner-client/artifacts/
 /miner-client/__pycache__/
 

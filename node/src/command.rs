@@ -5,10 +5,75 @@ use crate::{
 	service,
 };
 use frame_benchmarking_cli::{BenchmarkCmd, ExtrinsicFactory, SUBSTRATE_REFERENCE_HARDWARE};
-use sc_cli::SubstrateCli;
+use sc_cli::{DatabasePruningMode, SubstrateCli, SyncMode};
 use sc_service::PartialComponents;
 use solochain_template_runtime::{Block, EXISTENTIAL_DEPOSIT};
 use sp_keyring::Sr25519Keyring;
+
+/// Default state-pruning window for lightweight full nodes (`--state-pruning 256`).
+pub(crate) const DEFAULT_STATE_PRUNING: u32 = 256;
+
+/// Return true when the operator passed `flag` or `flag=value` on the command line.
+pub(crate) fn user_passed_cli_flag(flag: &str) -> bool {
+	std::env::args().any(|arg| arg == flag || arg.starts_with(&format!("{flag}=")))
+}
+
+fn pruning_flag_passed() -> bool {
+	user_passed_cli_flag("--state-pruning") || user_passed_cli_flag("--pruning")
+}
+
+fn pruning_is_archive(mode: Option<DatabasePruningMode>) -> bool {
+	matches!(
+		mode,
+		Some(DatabasePruningMode::Archive | DatabasePruningMode::ArchiveCanonical)
+	)
+}
+
+fn is_live_sync_target(cli: &Cli) -> bool {
+	if cli.run.shared_params.is_dev() {
+		return false;
+	}
+	!matches!(cli.run.shared_params.chain.as_deref(), Some("dev" | "local"))
+}
+
+/// Apply lightweight defaults so a verifying full node stays cheap to run.
+///
+/// - `--state-pruning 256` unless the operator set pruning explicitly
+/// - `--sync warp` on live networks unless the operator set `--sync` or archive pruning
+///
+/// `--pruning archive` remains available for a full archive node; warp sync is
+/// skipped in that case because archive databases require full sync.
+fn apply_lightweight_node_defaults(cli: &mut Cli) {
+	if cli.subcommand.is_some() {
+		return;
+	}
+
+	if !pruning_flag_passed() {
+		cli.run.import_params.pruning_params.state_pruning =
+			Some(DatabasePruningMode::Custom(DEFAULT_STATE_PRUNING));
+	}
+
+	let archive = pruning_is_archive(cli.run.import_params.pruning_params.state_pruning);
+	if is_live_sync_target(cli) && !archive && !user_passed_cli_flag("--sync") {
+		cli.run.network_params.sync = SyncMode::Warp;
+	}
+
+	// `--dev` already allows first-run node-key generation. Local testnets use
+	// `--alice` / `--bob` without `--dev`, and Substrate otherwise refuses to
+	// create `secret_ed25519` for an authority. Keep mainnet validators on the
+	// explicit `--unsafe-force-node-key-generation` / `--node-key-file` path.
+	if is_local_or_dev_chain(cli)
+		&& cli.run.network_params.node_key_params.node_key.is_none()
+		&& cli.run.network_params.node_key_params.node_key_file.is_none()
+	{
+		cli.run.network_params.node_key_params.unsafe_force_node_key_generation = true;
+	}
+}
+
+fn is_local_or_dev_chain(cli: &Cli) -> bool {
+	cli.run.shared_params.is_dev()
+		|| matches!(cli.run.shared_params.chain.as_deref(), Some("dev" | "local"))
+}
 
 impl SubstrateCli for Cli {
 	fn impl_name() -> String {
@@ -49,7 +114,8 @@ impl SubstrateCli for Cli {
 
 /// Parse and run command line arguments
 pub fn run() -> sc_cli::Result<()> {
-	let cli = Cli::from_args();
+	let mut cli = Cli::from_args();
+	apply_lightweight_node_defaults(&mut cli);
 
 	match &cli.subcommand {
 		Some(Subcommand::Key(cmd)) => cmd.run(&cli),

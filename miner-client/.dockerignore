@@ -5,6 +5,10 @@ __pycache__
 *.pyc
 *.pyo
 .env
+.wallet.env
+.wallet.env.tmp
+.node.log
+.node.pid
 .git
 .gitignore
 README.md

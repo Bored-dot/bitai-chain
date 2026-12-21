@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import struct
 import sys
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 import numpy as np
+import requests
 import torch
 import torch.nn as nn
 from safetensors.torch import load_file, save_file
@@ -71,6 +73,30 @@ FORBIDDEN_MODEL_SUFFIXES = {".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"
 ALLOWED_MODEL_SUFFIX = ".safetensors"
 PICKLE_MAGIC_PREFIXES = (b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05", b"\x80\x06")
 ARTIFACT_ROOT = Path(__file__).resolve().parent / "artifacts"
+CLIENT_ROOT = Path(__file__).resolve().parent
+WALLET_ENV_PATH = CLIENT_ROOT / ".wallet.env"
+WALLET_CONFIRMATION = "START"
+MNEMONIC_WORD_COUNTS = {12, 15, 18, 21, 24}
+DEFAULT_IPFS_GATEWAYS = (
+    "http://127.0.0.1:8080/ipfs",
+    "https://ipfs.io/ipfs",
+    "https://dweb.link/ipfs",
+)
+DEFAULT_IPFS_API = "http://127.0.0.1:5001"
+DEFAULT_IPFS_MAX_BYTES = 500 * 1024 * 1024
+DEFAULT_IPFS_TIMEOUT_S = 30.0
+LOCAL_IPFS_TIMEOUT_S = 3.0
+IPFS_CHUNK_BYTES = 64 * 1024
+CID_SAFE_RE = re.compile(r"^[A-Za-z0-9]{10,128}$")
+# Built-in fallback task CIDs from pallet-bitai-pouw. They are public IPFS
+# placeholders (the well-known "hello world" object and a sibling hash), not
+# trained .safetensors checkpoints.
+FALLBACK_PLACEHOLDER_CIDS = {
+    "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+    "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
+}
+DATASET_FEATURE_KEYS = ("x", "features", "inputs", "data", "X")
+DATASET_LABEL_KEYS = ("y", "labels", "targets", "Y")
 
 TIER_ORDER = {"Tier1": 1, "Tier2": 2, "Tier3": 3}
 
@@ -164,6 +190,40 @@ def proof_commitment(
         ]
     )
     return blake2_256(payload)
+
+
+def saved_proof_matches_chain(
+    saved: dict[str, Any],
+    state: dict[str, Any],
+    keypair: Keypair,
+) -> bool:
+    """Return True only when a local proof.json still matches this account and round seed."""
+    try:
+        if int(saved.get("round", -1)) != int(state["round"]):
+            return False
+        merkle = as_bytes32(saved["merkle_root"])
+        loss_before = int(saved["loss_before"])
+        loss_after = int(saved["loss_after"])
+        gradient = [int(x) for x in saved["gradient"]]
+        iterations_done = int(saved["iterations"])
+        nonce = int(saved["nonce"])
+        model_cid = str(saved.get("model_cid") or "")
+        commitment = as_bytes32(saved["commitment"])
+        expected = proof_commitment(
+            bytes(keypair.public_key),
+            int(state["round"]),
+            merkle,
+            loss_before,
+            loss_after,
+            gradient,
+            iterations_done,
+            nonce,
+            model_cid.encode("utf-8"),
+            state["seed"],
+        )
+        return expected == commitment
+    except Exception:
+        return False
 
 
 def merkle_root(leaves: list[bytes]) -> bytes:
@@ -862,6 +922,20 @@ def _looks_like_safetensors(header: bytes) -> bool:
     return header[8:9] == b"{"
 
 
+def assert_safe_safetensors_bytes(data: bytes, *, name: str = "payload") -> None:
+    """Reject pickle, truncated headers, and any non-safetensors payload."""
+    if not data:
+        raise RuntimeError(f"empty payload rejected: {name}")
+    header = data[:16]
+    if _looks_like_pickle(header):
+        raise RuntimeError(f"rejected pickle/pkl content in {name}")
+    if not _looks_like_safetensors(header):
+        raise RuntimeError(f"file is not valid safetensors: {name}")
+    header_len = int.from_bytes(data[:8], "little")
+    if 8 + header_len > len(data):
+        raise RuntimeError(f"truncated safetensors payload: {name}")
+
+
 def assert_safe_model_path(path: Path, *, must_exist: bool = False) -> None:
     """Allow only `.safetensors`. Reject `.pkl` and other pickle-backed formats."""
     lowered = path.name.lower()
@@ -875,11 +949,7 @@ def assert_safe_model_path(path: Path, *, must_exist: bool = False) -> None:
     if must_exist or path.exists():
         if not path.is_file():
             raise RuntimeError(f"model is not a file: {path}")
-        header = path.read_bytes()[:16]
-        if _looks_like_pickle(header):
-            raise RuntimeError(f"rejected pickle/pkl content in {path.name}")
-        if not _looks_like_safetensors(header):
-            raise RuntimeError(f"file is not valid safetensors: {path.name}")
+        assert_safe_safetensors_bytes(path.read_bytes(), name=path.name)
 
 
 def save_model_safetensors(model: nn.Module, path: Path) -> None:
@@ -903,6 +973,250 @@ def model_cid_from_file(path: Path) -> str:
     return f"bafy{digest[:56]}"
 
 
+def ipfs_max_bytes() -> int:
+    raw = os.environ.get("BITAI_IPFS_MAX_BYTES", "").strip()
+    if not raw:
+        return DEFAULT_IPFS_MAX_BYTES
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_IPFS_MAX_BYTES
+    return max(1, value)
+
+
+def ipfs_timeout_s() -> float:
+    raw = os.environ.get("BITAI_IPFS_TIMEOUT", "").strip()
+    if not raw:
+        return DEFAULT_IPFS_TIMEOUT_S
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_IPFS_TIMEOUT_S
+    return max(0.5, value)
+
+
+def ipfs_offline_mode() -> bool:
+    flag = os.environ.get("BITAI_IPFS_OFFLINE", "").strip().lower()
+    dev = os.environ.get("BITAI_DEV", "").strip().lower()
+    return flag in {"1", "true", "yes"} or dev in {"1", "true", "yes"}
+
+
+def ipfs_gateways() -> list[str]:
+    raw = os.environ.get("BITAI_IPFS_GATEWAYS") or os.environ.get("BITAI_IPFS_GATEWAY") or ""
+    if raw.strip():
+        return [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+    gateways = [DEFAULT_IPFS_GATEWAYS[0]]
+    if not ipfs_offline_mode():
+        gateways.extend(DEFAULT_IPFS_GATEWAYS[1:])
+    return gateways
+
+
+def ipfs_api_url() -> str:
+    return (os.environ.get("BITAI_IPFS_API") or DEFAULT_IPFS_API).strip().rstrip("/")
+
+
+def is_safe_cid(cid: str) -> bool:
+    value = (cid or "").strip()
+    if not CID_SAFE_RE.fullmatch(value):
+        return False
+    lowered = value.lower()
+    return ".pkl" not in lowered and ".pickle" not in lowered
+
+
+def is_placeholder_cid(cid: str) -> bool:
+    """True for local/dev placeholder CIDs that must not be fetched."""
+    value = (cid or "").strip()
+    if not value:
+        return True
+    lowered = value.lower()
+    if lowered.startswith(("qmtest", "bafytest")):
+        return True
+    if value in FALLBACK_PLACEHOLDER_CIDS:
+        return True
+    return not is_safe_cid(value)
+
+
+def _gateway_timeout(gateway: str) -> tuple[float, float]:
+    if "127.0.0.1" in gateway or "localhost" in gateway:
+        return (1.5, LOCAL_IPFS_TIMEOUT_S)
+    timeout = ipfs_timeout_s()
+    return (min(5.0, timeout), timeout)
+
+
+def fetch_ipfs_bytes(cid: str, *, max_bytes: Optional[int] = None) -> bytes:
+    """Download a CID from configured IPFS gateways with a hard size cap."""
+    value = (cid or "").strip()
+    if not is_safe_cid(value):
+        raise RuntimeError(f"refusing unsafe IPFS CID: {cid!r}")
+    limit = ipfs_max_bytes() if max_bytes is None else max(1, int(max_bytes))
+    last_error: Optional[Exception] = None
+    for gateway in ipfs_gateways():
+        url = f"{gateway.rstrip('/')}/{value}"
+        try:
+            with requests.get(url, stream=True, timeout=_gateway_timeout(gateway)) as response:
+                if response.status_code != 200:
+                    last_error = RuntimeError(f"{url} returned HTTP {response.status_code}")
+                    continue
+                length_header = response.headers.get("Content-Length")
+                if length_header:
+                    try:
+                        declared = int(length_header)
+                    except ValueError:
+                        declared = -1
+                    if declared > limit:
+                        raise RuntimeError(
+                            f"IPFS payload for {value} exceeds {limit} bytes"
+                        )
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in response.iter_content(chunk_size=IPFS_CHUNK_BYTES):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > limit:
+                        raise RuntimeError(
+                            f"IPFS payload for {value} exceeds {limit} bytes"
+                        )
+                    chunks.append(chunk)
+                return b"".join(chunks)
+        except RuntimeError:
+            raise
+        except requests.RequestException as exc:
+            last_error = exc
+            continue
+    raise RuntimeError(f"cannot fetch IPFS CID {value}: {last_error}")
+
+
+def download_ipfs_safetensors(cid: str, dest: Path) -> Path:
+    """Fetch a CID, reject unsafe bytes, and write a local `.safetensors` file."""
+    payload = fetch_ipfs_bytes(cid)
+    assert_safe_safetensors_bytes(payload, name=f"ipfs:{cid}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(payload)
+    assert_safe_model_path(dest, must_exist=True)
+    return dest
+
+
+def load_dataset_safetensors(path: Path) -> tuple[torch.Tensor, torch.Tensor]:
+    assert_safe_model_path(path, must_exist=True)
+    tensors = load_file(str(path), device="cpu")
+    features = next((tensors[key] for key in DATASET_FEATURE_KEYS if key in tensors), None)
+    labels = next((tensors[key] for key in DATASET_LABEL_KEYS if key in tensors), None)
+    if features is None or labels is None:
+        raise RuntimeError(
+            "dataset .safetensors must contain feature tensors "
+            f"{DATASET_FEATURE_KEYS} and label tensors {DATASET_LABEL_KEYS}"
+        )
+    if features.ndim != 2:
+        raise RuntimeError("dataset features must be a 2-D tensor")
+    labels = labels.reshape(-1).to(dtype=torch.int64)
+    if features.size(0) != labels.size(0) or features.size(0) < 1:
+        raise RuntimeError("dataset feature/label length mismatch")
+    return features.to(dtype=torch.float32).contiguous(), labels.contiguous()
+
+
+def maybe_load_task_model(model: nn.Module, model_cid: str, artifact_dir: Path) -> bool:
+    """Load task weights from IPFS. Return False to keep synthetic initialization."""
+    cid = (model_cid or "").strip()
+    if is_placeholder_cid(cid):
+        LOG.info("using synthetic model weights for placeholder CID %s", cid or "<empty>")
+        return False
+    dest = artifact_dir / "task_model.safetensors"
+    try:
+        download_ipfs_safetensors(cid, dest)
+        load_model_safetensors(model, dest)
+    except requests.RequestException as exc:
+        LOG.warning("IPFS model fetch failed (%s); falling back to synthetic weights", exc)
+        return False
+    except RuntimeError as exc:
+        message = str(exc).lower()
+        if "cannot fetch ipfs cid" in message:
+            LOG.warning("IPFS model %s unavailable (%s); falling back to synthetic weights", cid, exc)
+            return False
+        raise
+    LOG.info("loaded task model from IPFS CID %s", cid)
+    return True
+
+
+def maybe_load_task_dataset(
+    data_cid: str,
+    seed: bytes,
+    input_dim: int,
+    artifact_dir: Path,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Load a task dataset from IPFS, or build the seeded synthetic set."""
+    cid = (data_cid or "").strip()
+    if is_placeholder_cid(cid):
+        return make_dataset(seed, n=4096, input_dim=input_dim)
+    dest = artifact_dir / "task_data.safetensors"
+    try:
+        download_ipfs_safetensors(cid, dest)
+        features, labels = load_dataset_safetensors(dest)
+    except requests.RequestException as exc:
+        LOG.warning("IPFS dataset fetch failed (%s); falling back to synthetic data", exc)
+        return make_dataset(seed, n=4096, input_dim=input_dim)
+    except RuntimeError as exc:
+        message = str(exc).lower()
+        if "cannot fetch ipfs cid" in message:
+            LOG.warning("IPFS dataset %s unavailable (%s); falling back to synthetic data", cid, exc)
+            return make_dataset(seed, n=4096, input_dim=input_dim)
+        raise
+    if features.size(1) != input_dim:
+        raise RuntimeError(
+            f"dataset input_dim {features.size(1)} does not match task architecture {input_dim}"
+        )
+    LOG.info("loaded task dataset from IPFS CID %s  n=%s", cid, features.size(0))
+    return features, labels
+
+
+def local_ipfs_reachable() -> bool:
+    api = ipfs_api_url()
+    try:
+        response = requests.post(f"{api}/api/v0/id", timeout=1.5)
+        return response.status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def upload_to_local_ipfs(path: Path) -> Optional[str]:
+    """Pin a local `.safetensors` checkpoint and return the daemon CID."""
+    assert_safe_model_path(path, must_exist=True)
+    api = ipfs_api_url()
+    try:
+        with path.open("rb") as handle:
+            response = requests.post(
+                f"{api}/api/v0/add",
+                params={"pin": "true", "cid-version": "1"},
+                files={"file": (path.name, handle, "application/octet-stream")},
+                timeout=ipfs_timeout_s(),
+            )
+        response.raise_for_status()
+    except (OSError, requests.RequestException) as exc:
+        LOG.warning("local IPFS upload failed: %s", exc)
+        return None
+    lines = [line for line in response.text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    try:
+        payload = json.loads(lines[-1])
+    except json.JSONDecodeError:
+        return None
+    cid = str(payload.get("Hash") or payload.get("Cid") or "").strip()
+    if cid and is_safe_cid(cid):
+        return cid
+    return None
+
+
+def publish_model_cid(path: Path) -> str:
+    """Return a real IPFS CID when a local daemon is reachable, else a content hash."""
+    if local_ipfs_reachable():
+        uploaded = upload_to_local_ipfs(path)
+        if uploaded:
+            LOG.info("pinned updated checkpoint to local IPFS as %s", uploaded)
+            return uploaded
+    return model_cid_from_file(path)
+
+
 def gradient_sketch(model: nn.Module) -> list[int]:
     chunks: list[torch.Tensor] = []
     for param in model.parameters():
@@ -912,13 +1226,18 @@ def gradient_sketch(model: nn.Module) -> list[int]:
     if not chunks:
         return [1]
     flat = torch.cat(chunks)
+    flat = torch.nan_to_num(flat, nan=0.0, posinf=0.0, neginf=0.0)
+    flat = torch.clamp(flat, min=-1.0e6, max=1.0e6)
     if flat.numel() > MAX_GRADIENT_LEN:
         # Deterministic stride so miner and validator keep the same coordinates.
         idx = torch.linspace(0, flat.numel() - 1, MAX_GRADIENT_LEN).long()
         flat = flat[idx]
     values = []
     for item in flat.tolist():
-        scaled = int(round(float(item) * GRAD_SCALE))
+        value = float(item)
+        if not (value == value) or value in (float("inf"), float("-inf")):
+            value = 0.0
+        scaled = int(round(value * GRAD_SCALE))
         scaled = max(-2_147_483_648, min(2_147_483_647, scaled))
         values.append(scaled)
     return values or [1]
@@ -950,17 +1269,28 @@ def train_round(
     task_tier: str,
     artifact_dir: Path,
     progress: Optional[Callable[[int, int, float, float, float], None]] = None,
+    model_cid: str = "",
+    data_cid: str = "",
 ) -> TrainResult:
-    hidden, layers, input_dim, _ = _arch_for_tier(task_tier if task_tier in TIER_ORDER else profile.tier)
+    hardware_rank = TIER_ORDER.get(profile.tier, 1)
+    task_rank = TIER_ORDER.get(task_tier, 1)
+    if task_rank > hardware_rank:
+        raise RuntimeError(
+            f"refusing task tier {task_tier} on {profile.tier} hardware"
+        )
+    arch_tier = task_tier if task_tier in TIER_ORDER else profile.tier
+    hidden, layers, input_dim, _ = _arch_for_tier(arch_tier)
     torch.manual_seed(seed_from_bytes(seed))
     np.random.seed(seed_from_bytes(seed) % (2 ** 32))
     if profile.device.type == "cuda":
         torch.cuda.manual_seed_all(seed_from_bytes(seed))
 
-    model = TinyMLP(input_dim, hidden, layers).to(profile.device)
+    model = TinyMLP(input_dim, hidden, layers)
+    maybe_load_task_model(model, model_cid, artifact_dir)
+    model = model.to(profile.device)
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
     criterion = nn.CrossEntropyLoss()
-    features, labels = make_dataset(seed, n=4096, input_dim=input_dim)
+    features, labels = maybe_load_task_dataset(data_cid, seed, input_dim, artifact_dir)
     dataset_n = features.size(0)
 
     micro = max(1, profile.micro_batch)
@@ -1015,6 +1345,14 @@ def train_round(
                     logits = model(xb)
                     loss = criterion(logits, yb) / accum
                 scaler.scale(loss).backward()
+            if use_amp:
+                scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            for param in model.parameters():
+                if param.grad is not None:
+                    param.grad.data = torch.nan_to_num(
+                        param.grad.data, nan=0.0, posinf=0.0, neginf=0.0
+                    )
             scaler.step(optimizer)
             scaler.update()
             last_sketch = gradient_sketch(model)
@@ -1064,9 +1402,15 @@ def train_round(
             LOG.warning("OOM: reducing micro-batch to %s, accumulation=%s", micro, accum)
 
     loss_after_f = run_eval()
-    # Keep a strictly decreasing on-chain loss even if eval noise is tiny.
+    if not (loss_after_f == loss_after_f) or loss_after_f in (float("inf"), float("-inf")):
+        LOG.warning("eval loss is non-finite after training; treating the round as not improved")
+        loss_after_f = loss_before_f
     if loss_after_f >= loss_before_f:
-        loss_after_f = max(loss_before_f * 0.5, loss_before_f - 1e-6)
+        LOG.warning(
+            "eval loss did not improve (%.6f -> %.6f); proof will not be submitted",
+            loss_before_f,
+            loss_after_f,
+        )
 
     model_path = artifact_dir / "model.safetensors"
     save_model_safetensors(model, model_path)
@@ -1350,10 +1694,17 @@ class ChainClient:
         return BLOCKS_PER_ROUND - (block % BLOCKS_PER_ROUND)
 
 
+def looks_like_mnemonic(wallet: str) -> bool:
+    words = wallet.split()
+    return len(words) in MNEMONIC_WORD_COUNTS and all(word.isalpha() for word in words)
+
+
 def load_keypair(wallet: str) -> Keypair:
     wallet = wallet.strip()
     if not wallet:
         raise ValueError("wallet is not set")
+    if looks_like_mnemonic(wallet):
+        return Keypair.create_from_mnemonic(wallet, ss58_format=SS58_FORMAT)
     if wallet.startswith("//") or " " in wallet:
         return Keypair.create_from_uri(wallet, ss58_format=SS58_FORMAT)
     if wallet.startswith("0x") and len(wallet) == 66:
@@ -1368,11 +1719,221 @@ def load_keypair(wallet: str) -> Keypair:
         ) from exc
 
 
+def wallet_env_path() -> Path:
+    override = os.environ.get("BITAI_WALLET_FILE", "").strip()
+    return Path(override) if override else WALLET_ENV_PATH
+
+
+def parse_wallet_env(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def restrict_wallet_permissions(path: Path) -> None:
+    try:
+        os.chmod(path, 0o600)
+    except OSError as exc:
+        raise RuntimeError(f"cannot set private permissions on {path}: {exc}") from exc
+    mode = path.stat().st_mode & 0o777
+    if mode != 0o600:
+        raise RuntimeError(f"{path} must be chmod 600, found {oct(mode)}")
+
+
+def load_saved_wallet(path: Optional[Path] = None) -> Optional[str]:
+    wallet_path = path or wallet_env_path()
+    if not wallet_path.is_file():
+        return None
+    restrict_wallet_permissions(wallet_path)
+    values = parse_wallet_env(wallet_path)
+    suri = (values.get("BITAI_SURI") or values.get("SURI") or "").strip()
+    if not suri:
+        raise RuntimeError(
+            f"{wallet_path} exists but does not contain BITAI_SURI. "
+            "Restore the file from backup or delete it to create a new wallet."
+        )
+    load_keypair(suri)
+    return suri
+
+
+def write_wallet_env(path: Path, suri: str, address: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(path.name + ".tmp")
+    content = (
+        "# bitAI miner wallet. Keep this file private. Never commit it to Git.\n"
+        f'BITAI_SURI="{suri}"\n'
+        f'BITAI_ADDRESS="{address}"\n'
+    )
+    old_umask = os.umask(0o077)
+    try:
+        tmp_path.write_text(content, encoding="utf-8")
+        os.chmod(tmp_path, 0o600)
+        tmp_path.replace(path)
+        restrict_wallet_permissions(path)
+    finally:
+        os.umask(old_umask)
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def generate_wallet() -> tuple[str, Keypair]:
+    mnemonic = Keypair.generate_mnemonic()
+    keypair = Keypair.create_from_mnemonic(mnemonic, ss58_format=SS58_FORMAT)
+    return mnemonic, keypair
+
+
+def _wallet_console() -> Any:
+    if Console is None:
+        return None
+    return Console(highlight=False, soft_wrap=True)
+
+
+def display_new_wallet(address: str, mnemonic: str) -> None:
+    words = mnemonic.split()
+    numbered = [f"{index:2d}. {word}" for index, word in enumerate(words, start=1)]
+    rows = []
+    for start in range(0, len(numbered), 3):
+        rows.append("   ".join(f"{item:<18}" for item in numbered[start : start + 3]).rstrip())
+    phrase_block = "\n".join(rows)
+    warning = (
+        "Write these 12 words down offline on paper and store them somewhere safe.\n"
+        "Never share them. Anyone with this phrase can control this wallet.\n"
+        "bitAI will not show this recovery phrase again."
+    )
+    console = _wallet_console()
+    if console is not None and Panel is not None and Text is not None and box is not None:
+        body = Text()
+        body.append("Public BTAI Address\n", style="bold cyan")
+        body.append(f"{address}\n\n", style="bold white")
+        body.append("12-Word Secret Recovery Phrase\n", style="bold yellow")
+        body.append(f"{phrase_block}\n\n", style="bold white")
+        body.append(warning, style="bold red")
+        console.print()
+        console.print(
+            Panel(
+                body,
+                title="[bold yellow] FIRST-RUN WALLET — SAVE THIS NOW [/bold yellow]",
+                border_style="bold red",
+                box=box.DOUBLE,
+                padding=(1, 2),
+            )
+        )
+        console.print()
+        return
+
+    width = 74
+    line = "═" * width
+    print()
+    print(f"╔{line}╗")
+    print(f"║{' FIRST-RUN WALLET — SAVE THIS NOW ':^{width}}║")
+    print(f"╠{line}╣")
+    print(f"║{' Public BTAI Address':<{width}}║")
+    print(f"║ {address:<{width - 1}}║")
+    print(f"║{'':<{width}}║")
+    print(f"║{' 12-Word Secret Recovery Phrase':<{width}}║")
+    for row in rows:
+        print(f"║ {row:<{width - 1}}║")
+    print(f"║{'':<{width}}║")
+    for warning_line in warning.splitlines():
+        print(f"║ {warning_line:<{width - 1}}║")
+    print(f"╚{line}╝")
+    print()
+
+
+def confirm_recovery_phrase_saved() -> None:
+    prompt = "Type START once you have safely written down your 12-word recovery phrase: "
+    if not sys.stdin.isatty():
+        raise RuntimeError(
+            "first-run wallet setup needs an interactive terminal so you can confirm START"
+        )
+    while True:
+        try:
+            answer = input(prompt)
+        except EOFError as exc:
+            raise RuntimeError("wallet confirmation was cancelled") from exc
+        if answer == WALLET_CONFIRMATION:
+            return
+        print("Please type START exactly, in capital letters, after you have written the 12 words down.")
+
+
+def onboard_wallet(path: Optional[Path] = None) -> str:
+    wallet_path = path or wallet_env_path()
+    saved = load_saved_wallet(wallet_path)
+    if saved:
+        address = load_keypair(saved).ss58_address
+        print(f"Using saved wallet {address}")
+        print("The recovery phrase stays in .wallet.env and is not shown again.")
+        return saved
+
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise RuntimeError(
+            "no local wallet found. Run ./start-miner.sh in a terminal to create one, "
+            "or pass a development account such as ./start-miner.sh //Alice"
+        )
+
+    mnemonic, keypair = generate_wallet()
+    display_new_wallet(keypair.ss58_address, mnemonic)
+    confirm_recovery_phrase_saved()
+    write_wallet_env(wallet_path, mnemonic, keypair.ss58_address)
+    print(f"Wallet saved to {wallet_path} with private permissions (chmod 600).")
+    print(f"Public BTAI Address: {keypair.ss58_address}")
+    return mnemonic
+
+
+def resolve_suri(explicit: Optional[str] = None) -> str:
+    if explicit and explicit.strip():
+        return explicit.strip()
+    env_suri = os.environ.get("BITAI_SURI", "").strip()
+    if env_suri:
+        return env_suri
+    saved = load_saved_wallet()
+    if saved:
+        return saved
+    return onboard_wallet()
+
+
+def ensure_wallet_cli() -> int:
+    try:
+        suri = onboard_wallet()
+        address = load_keypair(suri).ss58_address
+    except Exception as exc:  # noqa: BLE001
+        print(f"Wallet setup failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Wallet ready: {address}")
+    return 0
+
+
 def ensure_account_open(chain: ChainClient, keypair: Keypair) -> None:
     if chain.account_is_open(keypair.ss58_address):
         return
     LOG.info("opening Fair Launch account with 0 BTAI for %s", keypair.ss58_address)
     chain.submit_unsigned("open_miner_account", {"who": keypair.ss58_address})
+
+
+def validator_info(chain: ChainClient, address: str) -> Optional[dict[str, Any]]:
+    info = chain.query("Validators", [address])
+    return info if isinstance(info, dict) else None
+
+
+def ensure_validator_registered(chain: ChainClient, keypair: Keypair, bond_required: bool) -> None:
+    ensure_account_open(chain, keypair)
+    info = validator_info(chain, keypair.ss58_address)
+    if info is None:
+        LOG.info("registering validator")
+        chain.submit(keypair, "register_validator", {})
+        info = validator_info(chain, keypair.ss58_address)
+    if bond_required and info is not None:
+        bonded = info.get("bonded", 0)
+        if int(bonded or 0) == 0:
+            LOG.info("validator bond is required after bootstrap")
 
 
 def ensure_registered(chain: ChainClient, keypair: Keypair, tier: str, bond_required: bool) -> None:
@@ -1465,10 +2026,11 @@ def mine_one_round(
         except json.JSONDecodeError:
             saved = None
     committed = already_committed(chain, state["round"], keypair.ss58_address)
-    if committed and not (saved and int(saved.get("round", -1)) == int(state["round"])):
-        LOG.error("commit exists, but local proof.json is missing or does not match the round")
+    saved_ok = bool(saved) and saved_proof_matches_chain(saved, state, keypair)
+    if committed and not saved_ok:
+        LOG.error("commit exists, but local proof.json is missing or does not match this round seed")
         return
-    if saved and int(saved.get("round", -1)) == int(state["round"]):
+    if saved_ok:
         merkle = as_bytes32(saved["merkle_root"])
         loss_before = int(saved["loss_before"])
         loss_after = int(saved["loss_after"])
@@ -1481,16 +2043,39 @@ def mine_one_round(
         model_cid = str(saved.get("model_cid") or model_cid_from_file(model_path))
         LOG.info("using saved proof from %s", proof_path)
     else:
-        result = train_round(profile, state["seed"], iterations, state["task_tier"], artifact_dir)
+        if saved:
+            LOG.warning(
+                "ignoring stale proof.json for round %s; retraining for the current seed",
+                state["round"],
+            )
+        try:
+            result = train_round(
+                profile,
+                state["seed"],
+                iterations,
+                state["task_tier"],
+                artifact_dir,
+                model_cid=str(state.get("model_cid") or ""),
+                data_cid=str(state.get("data_cid") or ""),
+            )
+        except RuntimeError as exc:
+            LOG.warning("skipping round %s: %s", state["round"], exc)
+            return
         if result.loss_after >= result.loss_before:
-            result.loss_after = max(0, result.loss_before - 1)
+            LOG.warning(
+                "round %s loss did not improve (%s -> %s); skipping proof submission",
+                state["round"],
+                result.loss_before,
+                result.loss_after,
+            )
+            return
         merkle = result.merkle
         loss_before = result.loss_before
         loss_after = result.loss_after
         gradient = result.gradient
         iterations_done = result.iterations
         nonce = secrets.randbits(64)
-        model_cid = model_cid_from_file(result.model_path)
+        model_cid = publish_model_cid(result.model_path)
         commitment = proof_commitment(
             bytes(keypair.public_key),
             state["round"],
@@ -1516,6 +2101,9 @@ def mine_one_round(
                     "commitment": hex_of(commitment),
                     "model": str(result.model_path),
                     "model_cid": model_cid,
+                    "seed": hex_of(state["seed"]),
+                    "account": keypair.ss58_address,
+                    "task_id": state["task_id"],
                 },
                 indent=2,
             ),
@@ -1595,26 +2183,27 @@ def iter_reveals(chain: ChainClient, round_index: int) -> list[tuple[str, dict[s
     return found
 
 
-def verify_canary_if_needed(chain: ChainClient, keypair: Keypair, state: dict[str, Any]) -> None:
+def verify_canary_if_needed(
+    chain: ChainClient,
+    keypair: Keypair,
+    state: dict[str, Any],
+    gradient: list[int],
+) -> None:
     canary = chain.query("Canary")
     if not canary:
         return
     voted = chain.query("CanaryVotes", [state["round"], keypair.ss58_address])
     if voted:
         return
-    # Honest validators recompute and reject the honeypot: canary loss never improves.
-    loss_before = int((canary or {}).get("loss_before") or 0)
-    loss_after = int((canary or {}).get("loss_after") or 0)
-    similarity = 0 if loss_after >= loss_before else SIMILARITY_THRESHOLD_PPM
+    # Honest validators attest an independent recomputed gradient; copying the canary is slashed.
     LOG.info(
-        "canary round %s loss %s -> %s, submitting similarity=%s",
+        "canary round %s loss %s -> %s, submitting independent gradient sketch",
         state["round"],
-        loss_before,
-        loss_after,
-        similarity,
+        int((canary or {}).get("loss_before") or 0),
+        int((canary or {}).get("loss_after") or 0),
     )
     try:
-        chain.submit(keypair, "verify_canary", {"similarity_ppm": int(similarity)})
+        chain.submit(keypair, "verify_canary", {"gradient": bounded_vec_param(gradient)})
     except Exception as exc:  # noqa: BLE001
         LOG.warning("verify_canary failed: %s", exc)
 
@@ -1628,13 +2217,37 @@ def validate_round(
     if DASHBOARD is not None:
         DASHBOARD.set_status("Validating")
         DASHBOARD.set_chain(state["round"], state["block"], state.get("difficulty"))
-    verify_canary_if_needed(chain, keypair, state)
     reveals = iter_reveals(chain, state["round"])
-    if not reveals:
-        return
     local: Optional[TrainResult] = None
     attempted: set[tuple[int, str]] = getattr(validate_round, "_attempted", set())
     validate_round._attempted = attempted  # type: ignore[attr-defined]
+
+    def ensure_local() -> Optional[TrainResult]:
+        nonlocal local
+        if local is not None:
+            return local
+        artifact_dir = ARTIFACT_ROOT / f"validate_round_{state['round']}"
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            local = train_round(
+                profile,
+                state["seed"],
+                max(int(state["difficulty"]), 1),
+                state["task_tier"],
+                artifact_dir,
+                model_cid=str(state.get("model_cid") or ""),
+                data_cid=str(state.get("data_cid") or ""),
+            )
+        except RuntimeError as exc:
+            LOG.warning("validator cannot train this round: %s", exc)
+            return None
+        return local
+
+    trained = ensure_local()
+    if trained is not None:
+        verify_canary_if_needed(chain, keypair, state, trained.gradient)
+    if not reveals:
+        return
     for miner, record in reveals:
         if record.get("verified"):
             continue
@@ -1642,18 +2255,11 @@ def validate_round(
         if key in attempted:
             continue
         LOG.info("validator checking proof from miner %s", miner)
-        if local is None:
-            artifact_dir = ARTIFACT_ROOT / f"validate_round_{state['round']}"
-            artifact_dir.mkdir(parents=True, exist_ok=True)
-            local = train_round(
-                profile,
-                state["seed"],
-                max(int(state["difficulty"]), 1),
-                state["task_tier"],
-                artifact_dir,
-            )
+        trained_local = ensure_local()
+        if trained_local is None:
+            return
         reported = flatten_gradient(record.get("gradient"))
-        similarity = cosine_similarity_ppm(local.gradient, reported)
+        similarity = cosine_similarity_ppm(trained_local.gradient, reported)
         loss_before = int(record.get("loss_before") or 0)
         loss_after = int(record.get("loss_after") or 0)
         if loss_after >= loss_before:
@@ -1663,7 +2269,7 @@ def validate_round(
             chain.submit(
                 keypair,
                 "verify_proof",
-                {"miner": miner, "similarity_ppm": int(similarity)},
+                {"miner": miner, "gradient": bounded_vec_param(trained_local.gradient)},
             )
             attempted.add(key)
             if similarity >= SIMILARITY_THRESHOLD_PPM:
@@ -1678,13 +2284,33 @@ def validate_round(
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="bitAI miner / validator client")
-    parser.add_argument("--url", default=DEFAULT_URL, help="WebSocket of the local node")
-    parser.add_argument("--suri", default=os.environ.get("BITAI_SURI", "//Alice"))
+    parser.add_argument(
+        "--url",
+        "--rpc",
+        dest="url",
+        default=os.environ.get("BITAI_URL", DEFAULT_URL),
+        help="WebSocket RPC endpoint of a local node or a public RPC such as wss://rpc.bitai.network",
+    )
+    parser.add_argument(
+        "--suri",
+        default=None,
+        help="Signing URI, mnemonic, or 0x seed. Defaults to BITAI_SURI or miner-client/.wallet.env",
+    )
     parser.add_argument("--role", choices=("miner", "validator", "both"), default="both")
     parser.add_argument("--max-rounds", type=int, default=0, help="0 = run indefinitely")
     parser.add_argument("--log-level", default="INFO")
     parser.add_argument("--debug", action="store_true", help="Show raw stack traces and extra diagnostics")
     parser.add_argument("--no-dashboard", action="store_true", help="Disable the live Rich dashboard")
+    parser.add_argument(
+        "--ensure-wallet",
+        action="store_true",
+        help="Create or load miner-client/.wallet.env, then exit",
+    )
+    parser.add_argument(
+        "--dev",
+        action="store_true",
+        help="Local development mode: skip public IPFS gateways and keep synthetic fallbacks",
+    )
     return parser.parse_args(argv)
 
 
@@ -1779,7 +2405,23 @@ def poll_accepted_rounds(chain: ChainClient, keypair: Keypair, current_round: in
 def main(argv: Optional[list[str]] = None) -> int:
     global DASHBOARD, DEBUG_MODE
     args = parse_args(argv)
+    if args.ensure_wallet:
+        return ensure_wallet_cli()
+    if args.dev:
+        os.environ["BITAI_DEV"] = "1"
     DEBUG_MODE = bool(args.debug or args.log_level.upper() == "DEBUG" or os.environ.get("BITAI_DEBUG") == "1")
+
+    try:
+        suri = resolve_suri(args.suri)
+        keypair = load_keypair(suri)
+    except Exception as exc:  # noqa: BLE001
+        configure_logging(DEBUG_MODE, "DEBUG" if DEBUG_MODE else args.log_level)
+        if DEBUG_MODE:
+            LOG.exception("startup failed: %s", exc)
+        else:
+            LOG.error("startup failed: %s", exc)
+        return 1
+
     configure_logging(DEBUG_MODE, "DEBUG" if DEBUG_MODE else args.log_level)
 
     profile = detect_hardware()
@@ -1790,16 +2432,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     DASHBOARD = dashboard
 
     poller: Optional[NetworkPoller] = None
-    try:
-        keypair = load_keypair(args.suri)
-    except Exception as exc:  # noqa: BLE001
-        if DEBUG_MODE:
-            LOG.exception("startup failed: %s", exc)
-        else:
-            LOG.error("startup failed: %s", exc)
-        gpu.close()
-        DASHBOARD = None
-        return 1
     dashboard.set_identity(keypair.ss58_address, args.role, args.url)
     dashboard.start()
     if dashboard.enabled:
@@ -1864,7 +2496,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                         maybe_mark_accepted(chain, keypair, state["round"], "miner")
 
                 if args.role in ("validator", "both"):
-                    ensure_account_open(chain, keypair)
+                    ensure_validator_registered(chain, keypair, state["bond_required"])
                     validate_round(chain, keypair, profile, chain.round_state())
 
                 if state["round"] != acted_round:

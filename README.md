@@ -36,7 +36,7 @@ Local RPC: `ws://127.0.0.1:9944`
 | [`/miner-client`](./miner-client) | Python miner/validator (PyTorch, CUDA/CPU, Docker) |
 | [`/website`](./website) | Public single-page site with live network status |
 
-The node binary name remains `solochain-template-node` (inherited from the template).
+The node binary is `bitai-node`. A compatibility binary named `solochain-template-node` is also produced by the same build.
 
 ## Prerequisites
 
@@ -66,12 +66,38 @@ From the repository root:
 cargo build --release
 ```
 
-### Local development chain (`--dev`)
+Anyone can run a verifying **Full Node**. No BTAI stake and no permission are required to download, sync, and verify blocks.
 
-Does not persist state, uses Alice/Bob, suitable for testing the miner:
+Hardware target: Raspberry Pi 5 or an entry-level laptop with a small SSD.
+
+Runtime limits that keep verification cheap:
+
+- `MAX_BLOCK_LENGTH`: 512 KiB per 12-second block (~15× Bitcoin throughput)
+- `MaximumBlockWeight`: 2 seconds of compute per block
+
+Default node settings for a live network:
+
+- `--state-pruning 256` (keep state for the last 256 blocks)
+- `--sync warp` (verify GRANDPA finality proofs and sync in seconds)
+
+### Verifying full node (`--chain mainnet`)
 
 ```sh
-./target/release/solochain-template-node --dev --rpc-cors all
+./target/release/bitai-node --chain mainnet
+```
+
+Archive node (keeps every historical state; uses full sync):
+
+```sh
+./target/release/bitai-node --chain mainnet --pruning archive --sync full
+```
+
+### Local development chain (`--dev`)
+
+Does not persist state, uses Alice/Bob, suitable for testing the miner. Development and local testnets keep full sync so the first node can produce blocks immediately:
+
+```sh
+./target/release/bitai-node --dev --rpc-cors all
 ```
 
 RPC WebSocket: `ws://127.0.0.1:9944`  
@@ -80,35 +106,37 @@ P2P: `30333`
 Clear development state:
 
 ```sh
-./target/release/solochain-template-node purge-chain --dev
+./target/release/bitai-node purge-chain --dev
 ```
 
 Persistent local state:
 
 ```sh
 mkdir -p my-chain-state
-./target/release/solochain-template-node --dev --base-path ./my-chain-state --rpc-cors all
+./target/release/bitai-node --dev --base-path ./my-chain-state --rpc-cors all
 ```
 
 ### Local testnet (Alice + Bob)
 
 ```sh
-./target/release/solochain-template-node --chain local --alice --rpc-cors all
+./target/release/bitai-node --chain local --alice --rpc-cors all
 ```
 
 Second node:
 
 ```sh
-./target/release/solochain-template-node --chain local --bob --port 30334 --rpc-port 9934 --ws-port 9945
+./target/release/bitai-node --chain local --bob --port 30334 --rpc-port 9934 --ws-port 9945
 ```
 
-### Public / mainnet node
+### Public / mainnet validator
 
 The mainnet chain spec is Fair Launch (0 pre-mine, no sudo). The bootnode list is still empty until a public seed is entered in [`node/src/chain_spec.rs`](./node/src/chain_spec.rs).
 
+A validator still needs `--validator` and session keys. Running a verifying full node does not.
+
 ```sh
-./target/release/solochain-template-node \
-  --chain bitai \
+./target/release/bitai-node \
+  --chain mainnet \
   --base-path /var/lib/bitai \
   --name bitai-validator-1 \
   --validator \
@@ -121,13 +149,19 @@ Node Docker image (existing root `Dockerfile`):
 
 ```sh
 docker build -t bitai-node .
+docker run --rm -p 9944:9944 -p 30333:30333 bitai-node --chain mainnet
+```
+
+Local Docker development node:
+
+```sh
 docker run --rm -p 9944:9944 -p 30333:30333 bitai-node --dev --rpc-external --ws-external --rpc-cors all
 ```
 
 Command overview:
 
 ```sh
-./target/release/solochain-template-node -h
+./target/release/bitai-node -h
 ```
 
 Polkadot.js Apps (local):  
@@ -171,11 +205,22 @@ BITAI_URL=ws://host.docker.internal:9944 BITAI_SURI=//Alice docker compose --pro
 
 ### Python venv
 
-The node must already be listening on `ws://127.0.0.1:9944`.
+Build the node once, then start mining with one command:
 
 ```sh
+cargo build --release
 cd miner-client
 chmod +x start-miner.sh
+./start-miner.sh
+```
+
+On the first run, `./start-miner.sh` creates a BTAI wallet, shows the public `5...` address and the 12-word recovery phrase, and waits until you type `START` after writing the words down on paper. The mnemonic is saved in `miner-client/.wallet.env` (`chmod 600`, gitignored). Later runs reuse that wallet and skip the recovery-phrase display.
+
+If a local node is not already listening on `ws://127.0.0.1:9944`, the script starts `./target/release/bitai-node --dev` in the background. If the binary is not built yet, it asks you to run `cargo build --release` first.
+
+Developer accounts still work for local testing:
+
+```sh
 ./start-miner.sh //Alice
 ```
 
@@ -190,13 +235,14 @@ Manually:
 
 ```sh
 source .venv/bin/activate
-python miner.py --url ws://127.0.0.1:9944 --suri //Alice --role both
+python miner.py --ensure-wallet
+python miner.py --url ws://127.0.0.1:9944 --role both
 ```
 
 Public network:
 
 ```sh
-python miner.py --url wss://rpc.bitai.network --suri "your mnemonic" --role miner
+./start-miner.sh --rpc wss://rpc.bitai.network
 ```
 
 More: [miner-client/README.md](./miner-client/README.md)
@@ -209,6 +255,7 @@ More: [miner-client/README.md](./miner-client/README.md)
    - Token: `BTAI`, 12 decimals
    - SS58: `42`
 3. For mining, the miner needs the mnemonic / seed of the same account, not only the public address.
+4. `./start-miner.sh` can create this wallet on first run. Import the 12-word recovery phrase into Talisman or SubWallet if you want the same account in a browser extension.
 
 ## Website
 
@@ -238,7 +285,7 @@ cargo test -p pallet-bitai-pouw
 ### 2. Node produces blocks
 
 ```sh
-./target/release/solochain-template-node --dev --rpc-cors all
+./target/release/bitai-node --dev --rpc-cors all
 ```
 
 In another terminal:
@@ -253,10 +300,14 @@ Expect JSON with `peers` and `isSyncing`.
 
 ### 3. Miner on a local chain
 
-With a `--dev` node running:
-
 ```sh
 cd miner-client
+./start-miner.sh
+```
+
+The first run creates a wallet, then starts the local node if needed. For a pre-funded development account:
+
+```sh
 ./start-miner.sh //Alice
 ```
 

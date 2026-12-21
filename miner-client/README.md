@@ -11,15 +11,20 @@ cd bitai-chain/miner-client
 
 ## Prerequisites
 
-- A local node running at `ws://127.0.0.1:9944`, built from the current source with the `BitaiPouw` pallet:
+- Python 3.10 or newer
+- A built local node binary if you want `./start-miner.sh` to launch the chain for you:
 
 ```sh
 cargo build --release
-./target/release/solochain-template-node --dev
 ```
 
-- Python 3.10 or newer
 - For GPU: NVIDIA driver + CUDA, or AMD ROCm. If no GPU is available, the client runs on CPU.
+
+You can still start the node yourself at `ws://127.0.0.1:9944`:
+
+```sh
+./target/release/bitai-node --dev --rpc-cors all
+```
 
 ## Docker (recommended for public mining)
 
@@ -36,7 +41,7 @@ The default RPC is `wss://rpc.bitai.network`. For a local node, set `BITAI_URL=w
 
 ## Starting
 
-From the `miner-client` directory:
+From the `miner-client` directory, one command is enough:
 
 ```sh
 chmod +x start-miner.sh
@@ -46,13 +51,34 @@ chmod +x start-miner.sh
 The script:
 
 1. creates a Python `venv` in `.venv`
-2. installs packages from `requirements.txt` (`substrate-interface`, `torch`, `safetensors`, `numpy`)
-3. prompts for a wallet
+2. installs packages from `requirements.txt` (`substrate-interface`, `torch`, `safetensors`, `numpy`, `requests`)
+3. on the first run, creates a new BTAI wallet and walks you through saving the recovery phrase
+4. starts a local node in the background when `ws://127.0.0.1:9944` is not already reachable
+5. launches `miner.py` with the saved wallet
 
-For local testing, enter `//Alice`. You can also pass it immediately:
+### First-run wallet
+
+If `miner-client/.wallet.env` does not exist yet, the client generates a BIP-39 12-word mnemonic and shows a security box with:
+
+- your public BTAI address (`5...`)
+- the 12-word secret recovery phrase
+
+Write the 12 words down offline on paper and never share them. The miner continues only after you type `START`.
+
+The mnemonic is then stored in `miner-client/.wallet.env` with `chmod 600`. That file is listed in `.gitignore` so the private key is not committed to GitHub. Later runs reuse the saved wallet and do not display the recovery phrase again.
+
+### Developer accounts
+
+For local `--dev` testing you can still pass a well-known account:
 
 ```sh
 ./start-miner.sh //Alice
+```
+
+To mine against a remote public node instead of starting a local chain:
+
+```sh
+./start-miner.sh --rpc wss://rpc.bitai.network
 ```
 
 The same account can mine and validate (`--role both`, the default). Miner-only or validator-only:
@@ -62,11 +88,13 @@ BITAI_ROLE=miner ./start-miner.sh //Alice
 BITAI_ROLE=validator ./start-miner.sh //Bob
 ```
 
-Manually, after activating the venv:
+Manually, after activating the venv and creating a wallet:
 
 ```sh
 source .venv/bin/activate
-python miner.py --url ws://127.0.0.1:9944 --suri //Alice --role both
+python miner.py --ensure-wallet
+python miner.py --url ws://127.0.0.1:9944 --role both
+python miner.py --rpc wss://rpc.bitai.network --role both
 ```
 
 ## What the client does
@@ -79,17 +107,18 @@ python miner.py --url ws://127.0.0.1:9944 --suri //Alice --role both
 3. Adjusts micro-batch and Gradient Accumulation so memory stays within budget; on OOM it reduces the batch and retries.
 4. Registers the miner (`register_miner`) and, after the bootstrap phase, submits `post_miner_bond`.
 5. Reads the active round, `RoundSeed`, difficulty, and task. If there are no paid tasks, it runs the Fallback task (`task_id = 0`).
-6. Trains an MLP whose data is seeded from the round hash (`RoundSeed`, the parent hash at round start).
-7. Stores intermediate results in a Merkle tree and the model exclusively as `.safetensors`. Loading and saving reject `.pkl` / pickle and all other formats; the file magic header is also checked.
+6. When the task publishes a real `model_cid` / `data_cid`, downloads those payloads from configurable IPFS gateways (local `http://127.0.0.1:8080/ipfs/<cid>` first, then public gateways), with a 500 MB cap and timeout. Placeholder CIDs such as `QmTest...` and the built-in fallback hashes stay on the seeded synthetic TinyMLP so local `--dev` testing works offline.
+7. Stores intermediate results in a Merkle tree and the model exclusively as `.safetensors`. Loading and saving reject `.pkl` / pickle and all other formats; the file magic header is also checked. After training, a reachable local IPFS daemon can pin the updated checkpoint; otherwise the client returns a deterministic content-hash CID.
 8. If the account has 0 BTAI, it first submits unsigned `open_miner_account`, then feeless `commit_proof` and `reveal_proof` (with a per-account/block rate limit).
 9. In one block it submits `commit_proof`, and in the next block `reveal_proof` with the Merkle root, `loss_before` / `loss_after`, a gradient sketch, iteration count, nonce, and the model IPFS CID.
-10. The validator repeats the same seeded training, computes gradient cosine similarity, and submits `verify_proof` (threshold 0.995). It also rejects the honeypot/canary task (`verify_canary`); accepting the canary slashes a lazy validator.
+10. The validator registers with `register_validator`, repeats the same seeded training, and submits the attested gradient sketch in `verify_proof`. The chain recomputes cosine similarity (threshold 0.995). The validator also answers the honeypot/canary (`verify_canary`); copying the canary sketch slashes a lazy validator.
 
 Artifacts are saved in `artifacts/round_<n>/`.
 
 ## Notes
 
 - Signing transactions requires a URI (`//Alice`), a mnemonic, or a `0x` seed. An SS58 address alone is not enough.
+- Keep `.wallet.env` private. Anyone with the 12-word recovery phrase can control the account.
 - Alice and Bob are pre-funded on the `--dev` chain.
 - For the first 10,000 blocks a bond is optional. After that, 1,000 BTAI is required for `MinerBond`.
 - Runtime difficulty starts at 1,000 iterations per round.
