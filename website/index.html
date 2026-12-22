@@ -155,7 +155,7 @@
           <div class="rounded-2xl border border-line bg-ink/60 p-3"><dt class="text-mist">Max supply</dt><dd class="mt-1 font-display text-xl">100M</dd></div>
           <div class="rounded-2xl border border-line bg-ink/60 p-3"><dt class="text-mist">Pre-mine</dt><dd class="mt-1 font-display text-xl">0 BTAI</dd></div>
           <div class="rounded-2xl border border-line bg-ink/60 p-3"><dt class="text-mist">Decimals</dt><dd class="mt-1 font-display text-xl">12</dd></div>
-          <div class="rounded-2xl border border-line bg-ink/60 p-3"><dt class="text-mist">Public RPC</dt><dd class="mt-1 truncate font-mono text-xs text-mint">wss://blink-consortium-district-hearing.trycloudflare.com</dd></div>
+          <div class="rounded-2xl border border-line bg-ink/60 p-3"><dt class="text-mist">Public RPC</dt><dd class="mt-1 truncate font-mono text-xs text-mint">wss://compete-goals-lodge-suits.trycloudflare.com</dd></div>
         </dl>
       </aside>
     </section>
@@ -614,7 +614,7 @@ cargo build --release</pre>
         <div class="mt-6 grid gap-3 lg:grid-cols-[1fr_auto]">
           <label class="block">
             <span class="mb-2 block text-xs uppercase tracking-widest text-mist">RPC endpoint</span>
-            <input id="bitpool-rpc" type="text" spellcheck="false" placeholder="ws://127.0.0.1:9944 or wss://blink-consortium-district-hearing.trycloudflare.com" class="w-full rounded-2xl border border-line bg-ink px-4 py-3 font-mono text-sm text-white placeholder:text-slate-500" />
+            <input id="bitpool-rpc" type="text" spellcheck="false" placeholder="ws://127.0.0.1:9944 or wss://compete-goals-lodge-suits.trycloudflare.com" class="w-full rounded-2xl border border-line bg-ink px-4 py-3 font-mono text-sm text-white placeholder:text-slate-500" />
           </label>
           <div class="flex flex-wrap items-end gap-2">
             <button id="bitpool-connect" type="button" class="rounded-full bg-mint px-4 py-2 text-sm font-semibold text-ink hover:bg-emerald-300">Connect</button>
@@ -846,7 +846,7 @@ cargo build --release</pre>
 
   <script>
     const LOCAL_RPC = "ws://127.0.0.1:9944";
-    const PUBLIC_RPC = "wss://blink-consortium-district-hearing.trycloudflare.com";
+    const PUBLIC_RPC = "wss://compete-goals-lodge-suits.trycloudflare.com";
     const els = {
       dot: document.getElementById("status-dot"),
       label: document.getElementById("status-label"),
@@ -996,13 +996,18 @@ cargo build --release</pre>
     import { cryptoWaitReady, decodeAddress, encodeAddress } from "https://esm.sh/@polkadot/util-crypto@14.0.3";
 
     const LOCAL_RPC = "ws://127.0.0.1:9944";
-    const PUBLIC_RPC = "wss://blink-consortium-district-hearing.trycloudflare.com";
+    const PUBLIC_RPC = "wss://compete-goals-lodge-suits.trycloudflare.com";
     const RPC_STORAGE_KEY = "bitai.rpc";
     const RPC_MODE_KEY = "bitai.rpcMode";
     const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
     const PINATA_GATEWAY = "https://gateway.pinata.cloud/ipfs/";
     const CIDV0_RE = /^Qm[1-9A-HJ-NP-Za-km-z]{44}$/;
-    const CIDV1_RE = /^bafybei[a-z2-7]{52}$/;
+    const CIDV1_RE = /^baf(?:ybei|krei)[a-z2-7]{52}$/;
+    const CONTENT_HASH_CID_RE = /^bafy[0-9a-f]{56}$/;
+    const FALLBACK_PLACEHOLDER_CIDS = new Set([
+      "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+      "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
+    ]);
     const DECIMALS = 12;
     const UNIT = 10n ** 12n;
     const MAX_SUPPLY = 100_000_000n * UNIT;
@@ -1101,15 +1106,35 @@ cargo build --release</pre>
       return raw;
     }
 
-    function ipfsLink(cid) {
-      if (!cid) return "—";
-      const href = `${IPFS_GATEWAY}${encodeURIComponent(cid)}`;
-      return `<a class="break-all font-mono text-mint underline" href="${href}" target="_blank" rel="noreferrer">${cid}</a>`;
-    }
-
     function isRealIpfsCid(cid) {
       const value = String(cid || "").trim();
+      if (!value || CONTENT_HASH_CID_RE.test(value)) return false;
       return CIDV0_RE.test(value) || CIDV1_RE.test(value);
+    }
+
+    function isDownloadableIpfsCid(cid) {
+      const value = String(cid || "").trim();
+      if (!isRealIpfsCid(value) || FALLBACK_PLACEHOLDER_CIDS.has(value)) return false;
+      const lowered = value.toLowerCase();
+      return !lowered.startsWith("qmtest") && !lowered.startsWith("bafytest");
+    }
+
+    function ipfsGatewayUrls(cid) {
+      const encoded = encodeURIComponent(cid);
+      return {
+        ipfsio: `${IPFS_GATEWAY}${encoded}`,
+        pinata: `${PINATA_GATEWAY}${encoded}`,
+      };
+    }
+
+    function ipfsLink(cid) {
+      if (!cid) return "—";
+      const safe = escapeHtml(cid);
+      if (!isRealIpfsCid(cid)) {
+        return `<span class="break-all font-mono text-slate-300">${safe}</span>`;
+      }
+      const { ipfsio } = ipfsGatewayUrls(cid);
+      return `<a class="break-all font-mono text-mint underline" href="${ipfsio}" target="_blank" rel="noreferrer">${safe}</a>`;
     }
 
     function copyCidButton(cid) {
@@ -1119,30 +1144,49 @@ cargo build --release</pre>
     function outputModelActions(cid) {
       if (!cid) return "—";
       const safe = escapeHtml(cid);
-      if (!isRealIpfsCid(cid)) {
+      if (!isDownloadableIpfsCid(cid)) {
         return `
         <div class="mt-2 space-y-2">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="rounded-full border border-line px-2 py-0.5 text-[11px] font-semibold text-mist">Verified On-Chain Digest (No IPFS File)</span>
+            <span class="rounded-full border border-line px-2 py-0.5 text-[11px] font-semibold text-mist">No downloadable IPFS checkpoint</span>
             <span class="break-all font-mono text-slate-300">${safe}</span>
             ${copyCidButton(cid)}
           </div>
         </div>`;
       }
-      const pinata = `${PINATA_GATEWAY}${encodeURIComponent(cid)}`;
-      const ipfsio = `${IPFS_GATEWAY}${encodeURIComponent(cid)}`;
+      const { ipfsio, pinata } = ipfsGatewayUrls(cid);
       return `
         <div class="mt-2 space-y-2">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="rounded-full border border-mint/40 bg-mint/10 px-2 py-0.5 text-[11px] font-semibold text-mint">real IPFS CID</span>
-            <a class="break-all font-mono text-mint underline" href="${pinata}" target="_blank" rel="noreferrer">${safe}</a>
+            <span class="rounded-full border border-mint/40 bg-mint/10 px-2 py-0.5 text-[11px] font-semibold text-mint">Downloadable IPFS CID</span>
+            <a class="break-all font-mono text-mint underline" href="${ipfsio}" target="_blank" rel="noreferrer">${safe}</a>
             ${copyCidButton(cid)}
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <a class="inline-flex rounded-full bg-mint px-3 py-1.5 text-xs font-semibold text-ink hover:bg-emerald-300" href="${pinata}" target="_blank" rel="noreferrer" download="trained-model.safetensors">Download Trained Model (.safetensors)</a>
-            <a class="text-xs text-mist underline" href="${ipfsio}" target="_blank" rel="noreferrer">ipfs.io fallback</a>
+            <a class="inline-flex rounded-full bg-mint px-3 py-1.5 text-xs font-semibold text-ink hover:bg-emerald-300" href="${ipfsio}" target="_blank" rel="noreferrer" download="trained-model.safetensors">Download .safetensors from ipfs.io</a>
+            <a class="inline-flex rounded-full border border-mint/40 px-3 py-1.5 text-xs font-semibold text-mint hover:bg-mint/10" href="${pinata}" target="_blank" rel="noreferrer" download="trained-model.safetensors">Download .safetensors from Pinata</a>
           </div>
+          <p class="break-all font-mono text-[11px] text-mist">${escapeHtml(ipfsio)} · ${escapeHtml(pinata)}</p>
         </div>`;
+    }
+
+    function taskStatusBadge(info, id) {
+      const active = Boolean(info.active?.isTrue ?? info.active);
+      const epochs = Number(info.epochs?.toString?.() ?? info.epochs ?? 0);
+      const remaining = Number(info.remainingEpochs?.toString?.() ?? info.remainingEpochs ?? epochs);
+      if (id === 0) {
+        return { label: "Open baseline task", tone: "mint", finished: false, progress: "Fallback training stays available when no paid job is waiting." };
+      }
+      if (!active || (epochs > 0 && remaining <= 0)) {
+        return { label: "Finished all rounds", tone: "gold", finished: true, progress: `Completed ${epochs}/${epochs} training rounds.` };
+      }
+      const done = Math.max(0, epochs - remaining);
+      return {
+        label: "Active",
+        tone: "mint",
+        finished: false,
+        progress: `Round progress ${done}/${epochs} · ${remaining} remaining`,
+      };
     }
 
     function toPlanck(amount) {
@@ -1321,10 +1365,13 @@ cargo build --release</pre>
           const best = await api.query.bitaiPouw.bestModelCid(round);
           if (best.isNone) continue;
           const cid = cidToString(best.unwrap());
-          if (!cid) continue;
+          if (!isDownloadableIpfsCid(cid)) continue;
           roundOutputs[round] = cid;
         }
         const currentOutputCid = roundOutputs[currentRound] || "";
+        const bestBlock = (await api.rpc.chain.getHeader()).number.toNumber();
+        const roundProgress = bestBlock % BLOCKS_PER_ROUND;
+        const blocksLeft = BLOCKS_PER_ROUND - roundProgress;
 
         const cards = [];
         for (const id of ids.reverse()) {
@@ -1335,23 +1382,32 @@ cargo build --release</pre>
           const dataCid = cidToString(info.dataCid);
           const owner = info.owner.isSome ? info.owner.unwrap().toString() : "network fallback";
           const tier = info.tier.toString();
-          const active = info.active.isTrue ? "Active" : "Closed";
           const bounty = info.bounty ? formatBtai(info.bounty) : "—";
           const remaining = info.remainingBounty ? formatBtai(info.remainingBounty) : bounty;
           const epochs = info.epochs ? info.epochs.toString() : "0";
           const remainingEpochs = info.remainingEpochs ? info.remainingEpochs.toString() : epochs;
+          const status = taskStatusBadge(info, id);
+          const badgeClass = status.finished
+            ? "rounded-full border border-gold/40 bg-gold/10 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-widest text-gold"
+            : "rounded-full border border-mint/40 bg-mint/10 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-widest text-mint";
           const taskOutput = id === currentTaskId && currentOutputCid
             ? `<div class="mt-3"><p class="text-xs uppercase tracking-widest text-mist">Round ${currentRound} trained output</p>${outputModelActions(currentOutputCid)}</div>`
             : "";
+          const modelDownloads = isDownloadableIpfsCid(modelCid) ? outputModelActions(modelCid) : "";
           cards.push(`
-            <article class="rounded-2xl border border-line bg-ink/70 p-4">
+            <article class="rounded-2xl border ${status.finished ? "border-gold/40" : "border-line"} bg-ink/70 p-4">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <p class="font-medium text-white">Task #${id}${id === currentTaskId ? " · current round" : ""}</p>
-                <p class="text-xs uppercase tracking-widest text-mist">${active} · ${tier}</p>
+                <p class="font-medium text-white">Task #${id}${id === currentTaskId ? " · current task" : ""}</p>
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="${badgeClass}">${status.label}</span>
+                  <p class="text-xs uppercase tracking-widest text-mist">${tier}</p>
+                </div>
               </div>
+              <p class="mt-2 text-xs text-mist">${status.progress}</p>
               <p class="mt-2 text-xs text-mist">Owner: <span class="font-mono text-slate-300">${owner}</span></p>
               <p class="mt-2 text-xs text-mist">Bounty: <span class="text-slate-200">${bounty}</span> · remaining ${remaining} · epochs ${remainingEpochs}/${epochs}</p>
               <p class="mt-2">Model: ${ipfsLink(modelCid)} ${modelCid ? copyCidButton(modelCid) : ""}</p>
+              ${modelDownloads}
               <p class="mt-1">Dataset: ${ipfsLink(dataCid)} ${dataCid ? copyCidButton(dataCid) : ""}</p>
               ${taskOutput}
             </article>
@@ -1363,10 +1419,16 @@ cargo build --release</pre>
           .sort((a, b) => b - a)
           .map((round) => `<div class="mt-3"><p class="text-xs uppercase tracking-widest text-mist">Round ${round} output</p>${outputModelActions(roundOutputs[round])}</div>`);
 
-        ui.tasks.innerHTML = (cards.join("") || `<p>No tasks published yet.</p>`) +
+        const summary = `
+          <div class="rounded-2xl border border-line bg-ink/70 p-4">
+            <p class="font-medium text-white">Current round #${currentRound}</p>
+            <p class="mt-2 text-xs text-mist">Round progress ${roundProgress}/${BLOCKS_PER_ROUND} blocks · ${blocksLeft} blocks left in this round · current task #${currentTaskId}</p>
+          </div>`;
+
+        ui.tasks.innerHTML = summary + (cards.join("") || `<p>No tasks published yet.</p>`) +
           (outputs.length
-            ? `<div class="rounded-2xl border border-line bg-ink/70 p-4"><p class="font-medium text-white">Recent output IPFS CIDs</p>${outputs.join("")}</div>`
-            : `<p class="text-xs">Output model CIDs appear here after a round publishes a verified result.</p>`);
+            ? `<div class="rounded-2xl border border-line bg-ink/70 p-4"><p class="font-medium text-white">Downloadable trained models</p>${outputs.join("")}</div>`
+            : `<p class="text-xs">Download links appear here after a round publishes a genuine IPFS .safetensors CID.</p>`);
       } catch (err) {
         ui.tasks.textContent = `Unable to load tasks: ${err.message}`;
       }

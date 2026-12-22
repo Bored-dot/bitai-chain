@@ -10,6 +10,8 @@
 /miner-client/.tmp/
 /miner-client/.node.log
 /miner-client/.node.pid
+/miner-client/.ipfs.log
+/miner-client/.ipfs.pid
 /miner-client/artifacts/
 /miner-client/__pycache__/
 

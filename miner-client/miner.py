@@ -14,10 +14,15 @@ import hashlib
 import json
 import logging
 import os
+import platform
 import re
 import secrets
+import shutil
+import stat
 import struct
+import subprocess
 import sys
+import tarfile
 import threading
 import time
 from collections import deque
@@ -98,6 +103,9 @@ IPFS_USER_AGENT = (
 IPFS_429_RETRIES = 2
 IPFS_429_BACKOFF_S = 0.75
 CID_SAFE_RE = re.compile(r"^[A-Za-z0-9]{10,128}$")
+CIDV0_RE = re.compile(r"^Qm[1-9A-HJ-NP-Za-km-z]{44}$")
+CIDV1_RE = re.compile(r"^baf(?:ybei|krei)[a-z2-7]{52}$")
+CONTENT_HASH_CID_RE = re.compile(r"^bafy[0-9a-f]{56}$")
 # Built-in fallback task CIDs from pallet-bitai-pouw. They are public IPFS
 # placeholders (the well-known "hello world" object and a sibling hash), not
 # trained .safetensors checkpoints.
@@ -105,6 +113,18 @@ FALLBACK_PLACEHOLDER_CIDS = {
     "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
     "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
 }
+KUBO_VERSION = "v0.43.2"
+KUBO_SHA256 = {
+    "linux-amd64": "94b3199660350530438be8bebf51e1e995d0bfae57184294c2f35b9a128378ca",
+    "linux-arm64": "5a9115f2d2ce64c60c3a9d0743c3e47d723bcd9b0fff76af730eab0b49c0be62",
+    "linux-riscv64": "0ffcfc4a0730e9dcae78a7d6b1ed6487cca37fc3ee6165cd2c2f3b7405a7f924",
+    "darwin-amd64": "134fd3c2923936ff0b725986a86123d7d735fc6847cfc0f9a14881207f03a169",
+    "darwin-arm64": "62a0d2cdfdc831bb9e21b89d8d6c7cd1f3187ab42efc8a359482e7d9be75679a",
+}
+KUBO_DOWNLOAD_TIMEOUT_S = 120.0
+IPFS_DAEMON_WAIT_S = 45.0
+_IPFS_BOOTSTRAP_LOCK = threading.Lock()
+_IPFS_BOOTSTRAP_DONE = False
 DATASET_FEATURE_KEYS = ("x", "features", "inputs", "data", "X")
 DATASET_LABEL_KEYS = ("y", "labels", "targets", "Y")
 
@@ -448,6 +468,59 @@ def format_gb(num_bytes: float) -> str:
     return f"{num_bytes / (1024 ** 3):.1f}"
 
 
+def format_btai(planck: int, digits: int = 4, *, suffix: bool = True) -> str:
+    """Render a 12-decimal planck amount the same way wallets show BTAI."""
+    value = int(planck)
+    sign = "-" if value < 0 else ""
+    value = abs(value)
+    whole = value // UNIT
+    frac = f"{value % UNIT:012d}"[: max(0, int(digits))].rstrip("0")
+    rendered = f"{sign}{whole}.{frac}" if frac else f"{sign}{whole}"
+    return f"{rendered} BTAI" if suffix else rendered
+
+
+def _as_int(value: Any) -> int:
+    if value is None:
+        return 0
+    if hasattr(value, "value"):
+        value = value.value
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return 0
+        if text.startswith(("0x", "0X")):
+            return int(text, 16)
+        return int(text)
+    return int(value)
+
+
+def parse_account_balance(info: Any) -> dict[str, int]:
+    """Extract Free + Reserved from a System.Account payload."""
+    payload = unwrap(info) if info is not None else {}
+    if not isinstance(payload, dict):
+        payload = {}
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    if not isinstance(data, dict):
+        data = {}
+    free = _as_int(data.get("free"))
+    reserved = _as_int(data.get("reserved"))
+    frozen = data.get("frozen")
+    if frozen is None:
+        frozen = _as_int(data.get("misc_frozen") or data.get("miscFrozen")) + _as_int(
+            data.get("fee_frozen") or data.get("feeFrozen")
+        )
+    else:
+        frozen = _as_int(frozen)
+    return {
+        "free": free,
+        "reserved": reserved,
+        "frozen": frozen,
+        "total": free + reserved,
+    }
+
+
 # ---------------------------------------------------------------------------
 # GPU telemetry (pynvml) and Rich miner dashboard
 # ---------------------------------------------------------------------------
@@ -625,6 +698,9 @@ class MinerDashboard:
         self.iterations = 0
         self.accepted_rounds = 0
         self.estimated_btai = 0.0
+        self.balance_planck: Optional[int] = None
+        self.balance_free_planck: Optional[int] = None
+        self.balance_reserved_planck: Optional[int] = None
         self.events: deque[tuple[int, str, str]] = deque(maxlen=12)
         self.console = Console(highlight=False, soft_wrap=False) if Console is not None else None
         self.live: Optional[Any] = None
@@ -702,6 +778,21 @@ class MinerDashboard:
         with self.lock:
             self.status = status
 
+    def set_balance(
+        self,
+        *,
+        free_planck: int,
+        reserved_planck: int,
+        total_planck: Optional[int] = None,
+    ) -> None:
+        free = max(0, int(free_planck))
+        reserved = max(0, int(reserved_planck))
+        total = free + reserved if total_planck is None else max(0, int(total_planck))
+        with self.lock:
+            self.balance_free_planck = free
+            self.balance_reserved_planck = reserved
+            self.balance_planck = total
+
     def set_training(
         self,
         *,
@@ -771,7 +862,9 @@ class MinerDashboard:
             it_per_s = self.it_per_s
             loss = self.loss
             accepted = self.accepted_rounds
-            earned = self.estimated_btai
+            balance_planck = self.balance_planck
+            balance_free = self.balance_free_planck
+            balance_reserved = self.balance_reserved_planck
             events = list(self.events)
 
         rpc_style = "green" if rpc_status == "ONLINE" else ("yellow" if rpc_status == "CONNECTING" else "red")
@@ -847,13 +940,23 @@ class MinerDashboard:
         mining.add_column("Rate", style="cyan")
         mining.add_column("Training Loss", style="cyan")
         mining.add_column("Accepted Rounds", style="green")
-        mining.add_column("Est. BTAI Earned", style="green")
+        mining.add_column("On-chain BTAI", style="green")
+        if balance_planck is None:
+            balance_txt = "querying…"
+        else:
+            balance_txt = format_btai(balance_planck)
+            if balance_free is not None and balance_reserved is not None:
+                balance_txt = (
+                    f"{balance_txt}  "
+                    f"(free {format_btai(balance_free, suffix=False)} + "
+                    f"reserved {format_btai(balance_reserved, suffix=False)})"
+                )
         mining.add_row(
             f"{tflops:.3f} TFLOPS",
             f"{it_per_s:.2f} it/s",
             loss_txt,
             str(accepted),
-            f"{earned:.4f} BTAI",
+            balance_txt,
         )
 
         log_table = Table.grid(padding=(0, 1))
@@ -1209,6 +1312,30 @@ def is_safe_cid(cid: str) -> bool:
     return ".pkl" not in lowered and ".pickle" not in lowered
 
 
+def is_content_hash_cid(cid: str) -> bool:
+    """True for the local deterministic digest used when IPFS publish is unavailable."""
+    return bool(CONTENT_HASH_CID_RE.fullmatch((cid or "").strip()))
+
+
+def is_real_ipfs_cid(cid: str) -> bool:
+    """True for a genuine CIDv0 or CIDv1 that public gateways can resolve."""
+    value = (cid or "").strip()
+    if is_content_hash_cid(value):
+        return False
+    return bool(CIDV0_RE.fullmatch(value) or CIDV1_RE.fullmatch(value))
+
+
+def is_downloadable_ipfs_cid(cid: str) -> bool:
+    """True when a requester can download a trained `.safetensors` checkpoint."""
+    value = (cid or "").strip()
+    if not is_real_ipfs_cid(value):
+        return False
+    if value in FALLBACK_PLACEHOLDER_CIDS:
+        return False
+    lowered = value.lower()
+    return not lowered.startswith(("qmtest", "bafytest"))
+
+
 def is_placeholder_cid(cid: str) -> bool:
     """True for local/dev placeholder CIDs that must not be fetched."""
     value = (cid or "").strip()
@@ -1543,6 +1670,263 @@ def local_ipfs_reachable() -> bool:
         return False
 
 
+def ipfs_auto_bootstrap_enabled() -> bool:
+    if ipfs_offline_mode():
+        return False
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    flag = os.environ.get("BITAI_IPFS_AUTO", "1").strip().lower()
+    return flag not in {"0", "false", "no", "off"}
+
+
+def bundled_ipfs_root() -> Path:
+    return ipfs_cache_dir()
+
+
+def bundled_ipfs_bin() -> Path:
+    return bundled_ipfs_root() / "bin" / "ipfs"
+
+
+def bundled_ipfs_repo() -> Path:
+    return bundled_ipfs_root() / "repo"
+
+
+def bundled_ipfs_pid_file() -> Path:
+    return bundled_ipfs_root() / "ipfs.pid"
+
+
+def bundled_ipfs_log_file() -> Path:
+    return bundled_ipfs_root() / "ipfs.log"
+
+
+def kubo_platform_id() -> Optional[str]:
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    if machine in {"x86_64", "amd64"}:
+        arch = "amd64"
+    elif machine in {"aarch64", "arm64"}:
+        arch = "arm64"
+    elif machine in {"riscv64"}:
+        arch = "riscv64"
+    else:
+        return None
+    if system == "linux":
+        return f"linux-{arch}"
+    if system == "darwin" and arch in {"amd64", "arm64"}:
+        return f"darwin-{arch}"
+    return None
+
+
+def find_ipfs_binary() -> Optional[Path]:
+    found = shutil.which("ipfs")
+    if found:
+        return Path(found)
+    bundled = bundled_ipfs_bin()
+    if bundled.is_file() and os.access(bundled, os.X_OK):
+        return bundled
+    return None
+
+
+def _kubo_download_urls(platform_id: str) -> list[str]:
+    filename = f"kubo_{KUBO_VERSION}_{platform_id}.tar.gz"
+    return [
+        f"https://github.com/ipfs/kubo/releases/download/{KUBO_VERSION}/{filename}",
+        f"https://dist.ipfs.tech/kubo/{KUBO_VERSION}/{filename}",
+    ]
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def install_bundled_kubo() -> Optional[Path]:
+    """Download the official Kubo binary into ~/.cache/bitai-ipfs/bin/ipfs."""
+    platform_id = kubo_platform_id()
+    expected = KUBO_SHA256.get(platform_id or "")
+    if not platform_id or not expected:
+        LOG.warning("automatic IPFS install is not available on this platform")
+        return None
+    dest = bundled_ipfs_bin()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    archive = dest.parent / f"kubo_{KUBO_VERSION}_{platform_id}.tar.gz"
+    last_error: Optional[Exception] = None
+    for url in _kubo_download_urls(platform_id):
+        try:
+            LOG.info("downloading official Kubo IPFS %s from %s", KUBO_VERSION, url)
+            with requests.get(url, stream=True, timeout=(8.0, KUBO_DOWNLOAD_TIMEOUT_S)) as response:
+                response.raise_for_status()
+                with archive.open("wb") as handle:
+                    for chunk in response.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            handle.write(chunk)
+            actual = _sha256_file(archive)
+            if actual != expected:
+                raise RuntimeError(f"Kubo checksum mismatch: expected {expected}, got {actual}")
+            with tarfile.open(archive, "r:gz") as tar:
+                member = next(
+                    (
+                        item
+                        for item in tar.getmembers()
+                        if item.isfile() and Path(item.name).name == "ipfs"
+                    ),
+                    None,
+                )
+                if member is None:
+                    raise RuntimeError("Kubo archive does not contain an ipfs binary")
+                extracted = tar.extractfile(member)
+                if extracted is None:
+                    raise RuntimeError("cannot extract Kubo ipfs binary")
+                tmp_path = dest.with_name("ipfs.tmp")
+                with tmp_path.open("wb") as handle:
+                    shutil.copyfileobj(extracted, handle)
+                tmp_path.chmod(tmp_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                tmp_path.replace(dest)
+            dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            LOG.info("installed Kubo IPFS binary at %s", dest)
+            return dest
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            LOG.warning("Kubo download failed from %s: %s", url, exc)
+        finally:
+            try:
+                if archive.exists():
+                    archive.unlink()
+            except OSError:
+                pass
+    LOG.warning("cannot install Kubo IPFS automatically: %s", last_error)
+    return None
+
+
+def _ipfs_env_for(binary: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    bundled = bundled_ipfs_bin()
+    try:
+        using_bundled = binary.resolve() == bundled.resolve()
+    except OSError:
+        using_bundled = binary == bundled
+    if using_bundled or not (Path.home() / ".ipfs" / "config").is_file():
+        repo = bundled_ipfs_repo()
+        repo.mkdir(parents=True, exist_ok=True)
+        env["IPFS_PATH"] = str(repo)
+    return env
+
+
+def _ipfs_repo_ready(env: dict[str, str]) -> bool:
+    repo = Path(env.get("IPFS_PATH") or (Path.home() / ".ipfs"))
+    return (repo / "config").is_file()
+
+
+def _run_ipfs(binary: Path, args: list[str], env: dict[str, str], timeout_s: float = 30.0) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(binary), *args],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+    )
+
+
+def init_ipfs_repo(binary: Path) -> bool:
+    env = _ipfs_env_for(binary)
+    if not _ipfs_repo_ready(env):
+        LOG.info("initializing IPFS repo for %s", binary)
+        result = _run_ipfs(binary, ["init", "--profile=server"], env, timeout_s=60.0)
+        if result.returncode != 0:
+            LOG.warning("ipfs init failed: %s", (result.stderr or result.stdout or "").strip())
+            return False
+    api = _run_ipfs(binary, ["config", "Addresses.API", "/ip4/127.0.0.1/tcp/5001"], env)
+    gateway = _run_ipfs(binary, ["config", "Addresses.Gateway", "/ip4/127.0.0.1/tcp/8080"], env)
+    if api.returncode != 0 or gateway.returncode != 0:
+        LOG.warning(
+            "cannot bind IPFS API/gateway to localhost: %s %s",
+            (api.stderr or "").strip(),
+            (gateway.stderr or "").strip(),
+        )
+    return True
+
+
+def _ipfs_pid_running() -> bool:
+    pid_file = bundled_ipfs_pid_file()
+    if not pid_file.is_file():
+        return False
+    try:
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def start_ipfs_daemon(binary: Path) -> bool:
+    if local_ipfs_reachable():
+        return True
+    env = _ipfs_env_for(binary)
+    log_path = bundled_ipfs_log_file()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if _ipfs_pid_running():
+        LOG.info("waiting for the existing IPFS daemon to open %s", ipfs_api_url())
+    else:
+        LOG.info("starting IPFS daemon on 127.0.0.1:5001")
+        log_handle = log_path.open("ab")
+        try:
+            process = subprocess.Popen(
+                [str(binary), "daemon", "--migrate=true"],
+                env=env,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            log_handle.close()
+            LOG.warning("cannot start IPFS daemon: %s", exc)
+            return False
+        bundled_ipfs_pid_file().write_text(str(process.pid), encoding="utf-8")
+        # Keep the log handle open in the child; close our copy.
+        log_handle.close()
+    deadline = time.time() + IPFS_DAEMON_WAIT_S
+    while time.time() < deadline:
+        if local_ipfs_reachable():
+            LOG.info("local IPFS daemon is ready at %s", ipfs_api_url())
+            return True
+        time.sleep(0.5)
+    LOG.warning("IPFS daemon did not become ready at %s", ipfs_api_url())
+    return False
+
+
+def ensure_local_ipfs_daemon() -> bool:
+    """Make a local Kubo daemon available so trained models can be published."""
+    global _IPFS_BOOTSTRAP_DONE
+    if local_ipfs_reachable():
+        _IPFS_BOOTSTRAP_DONE = True
+        return True
+    if not ipfs_auto_bootstrap_enabled():
+        return False
+    with _IPFS_BOOTSTRAP_LOCK:
+        if local_ipfs_reachable():
+            _IPFS_BOOTSTRAP_DONE = True
+            return True
+        binary = find_ipfs_binary()
+        if binary is None:
+            binary = install_bundled_kubo()
+        if binary is None:
+            return False
+        if not init_ipfs_repo(binary):
+            return False
+        ready = start_ipfs_daemon(binary)
+        _IPFS_BOOTSTRAP_DONE = ready
+        return ready
+
+
 def _remember_uploaded_checkpoint(path: Path, cid: str) -> None:
     try:
         write_ipfs_cache(cid, path.read_bytes())
@@ -1614,13 +1998,18 @@ def publish_model_cid(path: Path) -> str:
     """Upload trained weights to IPFS when possible, else return a content-hash CID."""
     if not ipfs_offline_mode():
         uploaded = None
-        if local_ipfs_reachable():
+        if local_ipfs_reachable() or ensure_local_ipfs_daemon():
             uploaded = upload_to_local_ipfs(path)
-        if not uploaded and pinata_jwt():
-            uploaded = upload_to_pinata(path)
+        pinata_cid = upload_to_pinata(path) if pinata_jwt() else None
+        uploaded = uploaded or pinata_cid
         if uploaded:
             LOG.info("uploaded trained model to IPFS: %s", uploaded)
+            if pinata_cid and pinata_cid != uploaded:
+                LOG.info("also pinned trained model to Pinata: %s", pinata_cid)
+            elif pinata_cid:
+                LOG.info("pinned trained model to Pinata as an extra public copy")
             return uploaded
+        LOG.warning("IPFS publish unavailable; falling back to a local content-hash CID")
     return model_cid_from_file(path)
 
 
@@ -1984,6 +2373,10 @@ class ChainClient:
         providers = int(info.get("providers") or 0)
         sufficients = int(info.get("sufficients") or 0)
         return providers > 0 or sufficients > 0
+
+    def account_balance(self, address: str) -> dict[str, int]:
+        info = unwrap(self.api.query("System", "Account", [address]))
+        return parse_account_balance(info)
 
     def submit_unsigned(self, call_function: str, params: dict[str, Any]) -> Any:
         call = self.api.compose_call(
@@ -2803,6 +3196,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         help="Create or load miner-client/.wallet.env, then exit",
     )
     parser.add_argument(
+        "--ensure-ipfs",
+        action="store_true",
+        help="Install and start a local Kubo IPFS daemon if needed, then exit",
+    )
+    parser.add_argument(
         "--dev",
         action="store_true",
         help="Local development mode: skip public IPFS gateways and keep synthetic fallbacks",
@@ -2829,13 +3227,35 @@ def configure_logging(debug: bool, log_level: str) -> None:
     LOG.addHandler(handler)
 
 
+def refresh_dashboard_balance(chain: ChainClient, address: str) -> None:
+    if DASHBOARD is None or not address:
+        return
+    try:
+        balance = chain.account_balance(address)
+        DASHBOARD.set_balance(
+            free_planck=int(balance["free"]),
+            reserved_planck=int(balance["reserved"]),
+            total_planck=int(balance["total"]),
+        )
+    except Exception as exc:  # noqa: BLE001
+        if DEBUG_MODE:
+            LOG.debug("balance query failed: %s", exc)
+
+
 class NetworkPoller:
     """Keep Network Status live while training occupies the main thread."""
 
-    def __init__(self, url: str, dashboard: MinerDashboard, interval_s: float = 2.0) -> None:
+    def __init__(
+        self,
+        url: str,
+        dashboard: MinerDashboard,
+        interval_s: float = 2.0,
+        address: str = "",
+    ) -> None:
         self.url = url
         self.dashboard = dashboard
         self.interval_s = interval_s
+        self.address = address
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._chain = ChainClient(url)
@@ -2876,6 +3296,17 @@ class NetworkPoller:
                     block_number=int(snap["block"]),
                     difficulty=int(snap["difficulty"]),
                 )
+                if self.address:
+                    try:
+                        balance = self._chain.account_balance(self.address)
+                        self.dashboard.set_balance(
+                            free_planck=int(balance["free"]),
+                            reserved_planck=int(balance["reserved"]),
+                            total_planck=int(balance["total"]),
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        if DEBUG_MODE:
+                            LOG.debug("balance poll failed: %s", exc)
             except Exception as exc:  # noqa: BLE001
                 self.dashboard.set_rpc("OFFLINE")
                 if DEBUG_MODE:
@@ -2904,6 +3335,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.ensure_wallet:
         return ensure_wallet_cli()
     apply_wallet_env_overrides()
+    if args.ensure_ipfs:
+        configure_logging(bool(args.debug), args.log_level)
+        if args.dev:
+            os.environ["BITAI_DEV"] = "1"
+        ready = ensure_local_ipfs_daemon()
+        if ready:
+            LOG.info("IPFS publishing is ready at %s", ipfs_api_url())
+            return 0
+        LOG.warning("IPFS daemon is not ready; trained models may fall back to content-hash CIDs")
+        return 1
     if args.dev:
         os.environ["BITAI_DEV"] = "1"
     DEBUG_MODE = bool(args.debug or args.log_level.upper() == "DEBUG" or os.environ.get("BITAI_DEBUG") == "1")
@@ -2932,8 +3373,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     dashboard.set_identity(keypair.ss58_address, args.role, args.url)
     dashboard.start()
     if dashboard.enabled:
-        poller = NetworkPoller(args.url, dashboard)
+        poller = NetworkPoller(args.url, dashboard, address=keypair.ss58_address)
         poller.start()
+    if ipfs_auto_bootstrap_enabled():
+        if ensure_local_ipfs_daemon():
+            LOG.info("IPFS publishing ready at %s", ipfs_api_url())
+        else:
+            LOG.warning("local IPFS daemon is not ready; Pinata remains available when PINATA_JWT is set")
     LOG.info("device %s  backend %s  %s", profile.device_name, profile.backend, tier_label(profile.tier))
     if DEBUG_MODE:
         LOG.info(
@@ -2959,6 +3405,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 state = chain.round_state()
                 dashboard.set_rpc("ONLINE")
                 dashboard.set_chain(state["round"], state["block"], state["difficulty"])
+                refresh_dashboard_balance(chain, keypair.ss58_address)
                 try:
                     snap = chain.network_snapshot()
                     dashboard.set_network(

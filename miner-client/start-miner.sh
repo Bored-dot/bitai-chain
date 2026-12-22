@@ -338,8 +338,16 @@ PY
   fi
 fi
 
-ipfs_publish_status() {
-  if python - <<'PY'
+IPFS_CACHE_DIR="${BITAI_IPFS_CACHE:-$HOME/.cache/bitai-ipfs}"
+IPFS_BIN_DIR="$IPFS_CACHE_DIR/bin"
+IPFS_BUNDLED_BIN="$IPFS_BIN_DIR/ipfs"
+IPFS_REPO_DIR="$IPFS_CACHE_DIR/repo"
+IPFS_PID_FILE="$IPFS_CACHE_DIR/ipfs.pid"
+IPFS_LOG_FILE="$IPFS_CACHE_DIR/ipfs.log"
+KUBO_VERSION="v0.43.2"
+
+ipfs_api_ready() {
+  python - <<'PY'
 import sys
 try:
     import requests
@@ -351,8 +359,196 @@ except requests.RequestException:
     sys.exit(1)
 sys.exit(0 if response.status_code == 200 else 1)
 PY
-  then
-    echo "IPFS  local daemon reachable; trained .safetensors checkpoints can be published"
+}
+
+kubo_platform_id() {
+  local os arch
+  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64|amd64) arch="amd64" ;;
+    aarch64|arm64) arch="arm64" ;;
+    riscv64) arch="riscv64" ;;
+    *) return 1 ;;
+  esac
+  case "$os" in
+    linux) printf 'linux-%s\n' "$arch" ;;
+    darwin)
+      [[ "$arch" == "amd64" || "$arch" == "arm64" ]] || return 1
+      printf 'darwin-%s\n' "$arch"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+kubo_sha256() {
+  case "$1" in
+    linux-amd64) echo "94b3199660350530438be8bebf51e1e995d0bfae57184294c2f35b9a128378ca" ;;
+    linux-arm64) echo "5a9115f2d2ce64c60c3a9d0743c3e47d723bcd9b0fff76af730eab0b49c0be62" ;;
+    linux-riscv64) echo "0ffcfc4a0730e9dcae78a7d6b1ed6487cca37fc3ee6165cd2c2f3b7405a7f924" ;;
+    darwin-amd64) echo "134fd3c2923936ff0b725986a86123d7d735fc6847cfc0f9a14881207f03a169" ;;
+    darwin-arm64) echo "62a0d2cdfdc831bb9e21b89d8d6c7cd1f3187ab42efc8a359482e7d9be75679a" ;;
+    *) return 1 ;;
+  esac
+}
+
+download_file() {
+  local url="$1"
+  local dest="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --connect-timeout 8 --retry 2 --retry-delay 1 -o "$dest" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$dest" "$url"
+  else
+    python - "$url" "$dest" <<'PY'
+import sys
+import urllib.request
+urllib.request.urlretrieve(sys.argv[1], sys.argv[2])
+PY
+  fi
+}
+
+sha256_file() {
+  local path="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$path" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$path" | awk '{print $1}'
+  else
+    python - "$path" <<'PY'
+import hashlib, sys
+from pathlib import Path
+digest = hashlib.sha256()
+with Path(sys.argv[1]).open("rb") as handle:
+    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+        digest.update(chunk)
+print(digest.hexdigest())
+PY
+  fi
+}
+
+install_bundled_kubo() {
+  local platform expected archive url actual
+  platform="$(kubo_platform_id)" || {
+    echo "IPFS  automatic Kubo install is not available on this platform" >&2
+    return 1
+  }
+  expected="$(kubo_sha256 "$platform")" || return 1
+  mkdir -p "$IPFS_BIN_DIR"
+  archive="$IPFS_BIN_DIR/kubo_${KUBO_VERSION}_${platform}.tar.gz"
+  for url in \
+    "https://github.com/ipfs/kubo/releases/download/${KUBO_VERSION}/kubo_${KUBO_VERSION}_${platform}.tar.gz" \
+    "https://dist.ipfs.tech/kubo/${KUBO_VERSION}/kubo_${KUBO_VERSION}_${platform}.tar.gz"
+  do
+    echo "IPFS  downloading official Kubo ${KUBO_VERSION} (${platform})" >&2
+    if download_file "$url" "$archive"; then
+      actual="$(sha256_file "$archive")"
+      if [[ "$actual" != "$expected" ]]; then
+        echo "IPFS  Kubo checksum mismatch from $url" >&2
+        rm -f "$archive"
+        continue
+      fi
+      tar -xzf "$archive" -C "$IPFS_BIN_DIR"
+      if [[ ! -f "$IPFS_BIN_DIR/kubo/ipfs" ]]; then
+        echo "IPFS  Kubo archive did not contain kubo/ipfs" >&2
+        rm -rf "$IPFS_BIN_DIR/kubo" "$archive"
+        continue
+      fi
+      mv "$IPFS_BIN_DIR/kubo/ipfs" "$IPFS_BUNDLED_BIN"
+      rm -rf "$IPFS_BIN_DIR/kubo" "$archive"
+      chmod 755 "$IPFS_BUNDLED_BIN"
+      echo "IPFS  installed Kubo at $IPFS_BUNDLED_BIN" >&2
+      return 0
+    fi
+    rm -f "$archive"
+  done
+  echo "IPFS  could not download the official Kubo binary" >&2
+  return 1
+}
+
+resolve_ipfs_bin() {
+  if command -v ipfs >/dev/null 2>&1; then
+    command -v ipfs
+    return 0
+  fi
+  if [[ -x "$IPFS_BUNDLED_BIN" ]]; then
+    printf '%s\n' "$IPFS_BUNDLED_BIN"
+    return 0
+  fi
+  install_bundled_kubo || return 1
+  printf '%s\n' "$IPFS_BUNDLED_BIN"
+}
+
+ipfs_env_for() {
+  local binary="$1"
+  if [[ "$binary" == "$IPFS_BUNDLED_BIN" || ! -f "$HOME/.ipfs/config" ]]; then
+    mkdir -p "$IPFS_REPO_DIR"
+    export IPFS_PATH="$IPFS_REPO_DIR"
+  fi
+}
+
+ensure_ipfs_daemon() {
+  if [[ "$DEV_MODE" == "1" || "${BITAI_IPFS_OFFLINE:-}" == "1" || "${BITAI_IPFS_AUTO:-1}" == "0" ]]; then
+    echo "IPFS  automatic daemon startup skipped"
+    return 0
+  fi
+  if ipfs_api_ready; then
+    echo "IPFS  local daemon already reachable at 127.0.0.1:5001"
+    return 0
+  fi
+
+  local ipfs_bin=""
+  if ! ipfs_bin="$(resolve_ipfs_bin)"; then
+    echo "IPFS  Kubo is unavailable; mining will continue and Pinata is used when PINATA_JWT is set"
+    return 0
+  fi
+
+  mkdir -p "$IPFS_CACHE_DIR"
+  ipfs_env_for "$ipfs_bin"
+  if [[ ! -f "${IPFS_PATH:-$HOME/.ipfs}/config" ]]; then
+    echo "IPFS  initializing repo at ${IPFS_PATH:-$HOME/.ipfs}"
+    if ! "$ipfs_bin" init --profile=server >/dev/null; then
+      echo "IPFS  init failed; mining will continue without a local daemon"
+      return 0
+    fi
+  fi
+  "$ipfs_bin" config Addresses.API /ip4/127.0.0.1/tcp/5001 >/dev/null || true
+  "$ipfs_bin" config Addresses.Gateway /ip4/127.0.0.1/tcp/8080 >/dev/null || true
+
+  if [[ -f "$IPFS_PID_FILE" ]]; then
+    local old_pid
+    old_pid="$(tr -d '[:space:]' < "$IPFS_PID_FILE" || true)"
+    if [[ -n "$old_pid" ]] && kill -0 "$old_pid" >/dev/null 2>&1; then
+      echo "IPFS  waiting for the existing daemon to open 127.0.0.1:5001"
+    else
+      old_pid=""
+    fi
+  else
+    old_pid=""
+  fi
+
+  if [[ -z "${old_pid:-}" ]]; then
+    echo "IPFS  starting daemon in the background on 127.0.0.1:5001"
+    nohup "$ipfs_bin" daemon --migrate=true >>"$IPFS_LOG_FILE" 2>&1 &
+    echo $! >"$IPFS_PID_FILE"
+  fi
+
+  local waited=0
+  while (( waited < 45 )); do
+    if ipfs_api_ready; then
+      echo "IPFS  local daemon ready at 127.0.0.1:5001"
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  echo "IPFS  daemon did not become ready; see $IPFS_LOG_FILE"
+  return 0
+}
+
+ipfs_publish_status() {
+  if ipfs_api_ready; then
+    echo "IPFS  local daemon reachable; trained .safetensors checkpoints publish to the public IPFS network"
   elif [[ -n "${PINATA_JWT:-}" ]]; then
     echo "IPFS  PINATA_JWT is set; trained .safetensors checkpoints can be published"
   else
@@ -361,6 +557,7 @@ PY
 }
 
 ensure_local_node
+ensure_ipfs_daemon
 
 echo "RPC   $URL"
 echo "Role  $ROLE"

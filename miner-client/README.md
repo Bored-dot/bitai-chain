@@ -56,7 +56,8 @@ The script:
 3. on the first run, creates a new BTAI wallet and walks you through saving the recovery phrase
 4. connects to the public mainnet RPC `wss://compete-goals-lodge-suits.trycloudflare.com` by default
 5. starts a local node only when you pass `--url ws://127.0.0.1:9944` and that node is not already reachable (`--dev` starts a development chain instead)
-6. launches `miner.py` with the saved wallet
+6. if Kubo IPFS is missing, downloads the official binary into `~/.cache/bitai-ipfs/bin/ipfs`, initializes a repo if needed, and starts `ipfs daemon` on `127.0.0.1:5001`
+7. launches `miner.py` with the saved wallet
 
 ### First-run wallet
 
@@ -112,7 +113,7 @@ python miner.py --rpc wss://compete-goals-lodge-suits.trycloudflare.com --role b
 4. Registers the miner (`register_miner`) and, after the bootstrap phase, submits `post_miner_bond`.
 5. Reads the active round, `RoundSeed`, difficulty, and task. If there are no paid tasks, it runs the Fallback task (`task_id = 0`).
 6. When the task publishes a real `model_cid` / `data_cid`, downloads those payloads from configurable IPFS gateways (local `http://127.0.0.1:8080/ipfs/<cid>` first, then public gateways), with a 500 MB cap and timeout. Placeholder CIDs such as `QmTest...` and the built-in fallback hashes stay on the seeded synthetic TinyMLP so local `--dev` testing works offline.
-7. Stores intermediate results in a Merkle tree and the model exclusively as `.safetensors`. Loading and saving reject `.pkl` / pickle and all other formats; the file magic header is also checked. After training, a reachable local IPFS daemon can pin the updated checkpoint; otherwise the client returns a deterministic content-hash CID.
+7. Stores intermediate results in a Merkle tree and the model exclusively as `.safetensors`. Loading and saving reject `.pkl` / pickle and all other formats; the file magic header is also checked. After every paid round the client publishes the trained checkpoint through the local IPFS daemon, so requesters can download a real CID. `PINATA_JWT` remains an optional extra pinning target.
 8. If the account has 0 BTAI, it first submits unsigned `open_miner_account`, then feeless `commit_proof` and `reveal_proof` (with a per-account/block rate limit).
 9. In one block it submits `commit_proof`, and in the next block `reveal_proof` with the Merkle root, `loss_before` / `loss_after`, a gradient sketch, iteration count, nonce, and the model IPFS CID.
 10. The validator registers with `register_validator`, repeats the same seeded training, and submits the attested gradient sketch in `verify_proof`. The chain recomputes cosine similarity (threshold 0.995). The validator also answers the honeypot/canary (`verify_canary`); copying the canary sketch slashes a lazy validator.

@@ -102,23 +102,15 @@ Later runs reuse `miner-client/.wallet.env` and skip the recovery-phrase screen.
 
 `--role miner` is the default so a new account with 0 BTAI can start immediately. `--role both` also checks other miners' proofs. Aura + GRANDPA block production is a separate advanced step and is **not** required to mine.
 
-### Optional: publish downloadable trained `.safetensors` checkpoints
+### Automatic downloadable trained `.safetensors` checkpoints
 
-After a real task round, the miner writes the updated weights to `~/.cache/bitai-ipfs/outputs/round_<round>_<account>.safetensors`. To make that checkpoint downloadable for the task requester, publish it to IPFS in one of these ways:
+After a real task round, the miner writes the updated weights to `~/.cache/bitai-ipfs/outputs/round_<round>_<account>.safetensors` and publishes them to IPFS. `./start-miner.sh` installs and starts a local Kubo daemon when needed, so miners do not need a Pinata account. The proof then submits the real IPFS CID and the log prints `uploaded trained model to IPFS: <cid>`.
 
-1. Run a local IPFS daemon so the miner can pin through `http://127.0.0.1:5001`:
-
-```sh
-ipfs daemon
-```
-
-2. Or add a Pinata JWT to `miner-client/.wallet.env` (keep the file private):
+If you already have a Pinata JWT, you can still add it to `miner-client/.wallet.env` as an extra pinning target (keep the file private):
 
 ```sh
 PINATA_JWT=your_pinata_jwt_here
 ```
-
-If a local daemon is reachable, the miner uploads there first. Otherwise it uses Pinata when `PINATA_JWT` is set. On success the proof submits the real IPFS CID and the log prints `uploaded trained model to IPFS: <cid>`. If neither option is configured, mining still succeeds and the client falls back to a deterministic content-hash CID.
 
 ---
 
