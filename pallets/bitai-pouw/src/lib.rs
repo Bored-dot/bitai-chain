@@ -12,6 +12,8 @@
 //! - Honeypot/Canary tasks that slash lazy validators
 //! - Reporter `report_fraud` during coinbase maturity (50% reporter / 50% burn)
 //! - Fair Launch: feeless successful `commit_proof` / `reveal_proof`; failed calls pay fees
+//! - Fair Launch bootstrap: feeless successful `register_validator` / `verify_proof` /
+//!   `verify_canary` during the first `BootstrapBlocks` so 0 BTAI validators can start
 //! - Best-model IPFS CID published at the end of every round
 //! - Permissionless Aura/GRANDPA validator rotation via `pallet_session::SessionManager`
 
@@ -946,37 +948,14 @@ pub mod pallet {
         ///
         /// After bootstrap the mandatory `ValidatorBond` is reserved immediately.
         /// Only registered validators may call `verify_proof` or `verify_canary`.
+        /// During the initial `BootstrapBlocks` Fair Launch window, successful calls
+        /// are feeless (`Pays::No`) so a validator with 0 BTAI can join. Failed calls
+        /// still pay the normal transaction fee.
         #[pallet::call_index(12)]
-        #[pallet::weight(T::WeightInfo::register_validator())]
-        pub fn register_validator(origin: OriginFor<T>) -> DispatchResult {
-            let who = ensure_signed(origin)?;
-            ensure!(
-                !Validators::<T>::contains_key(&who),
-                Error::<T>::AlreadyValidator
-            );
-            ensure!(
-                !SlashedValidators::<T>::get(&who),
-                Error::<T>::ValidatorSlashed
-            );
-            ensure!(
-                !JailedValidators::<T>::get(&who),
-                Error::<T>::ValidatorJailed
-            );
-
-            let mut bonded = BalanceOf::<T>::zero();
-            if BondRequired::<T>::get() {
-                bonded = Self::reserve_validator_bond(&who)?;
-            }
-
-            Validators::<T>::insert(
-                &who,
-                ValidatorInfo {
-                    bonded,
-                    active: true,
-                },
-            );
-            Self::deposit_event(Event::ValidatorRegistered { validator: who });
-            Ok(())
+        #[pallet::weight((T::WeightInfo::register_validator(), Pays::No))]
+        pub fn register_validator(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
+            Self::do_register_validator(origin).map_err(Self::pays_fee_on_error)?;
+            Ok(Self::bootstrap_validator_pays().into())
         }
 
         /// Leave the miner set and recover any remaining bond.
@@ -1151,50 +1130,18 @@ pub mod pallet {
         /// recomputed from the stored miner `gradient` and the validator's attested sketch.
         /// The proof is accepted when the score is at least the configured threshold (0.995)
         /// and the reported loss decreased.
+        /// During the initial `BootstrapBlocks` Fair Launch window, successful calls
+        /// are feeless (`Pays::No`) so a validator with 0 BTAI can verify the first rounds.
+        /// Failed calls still pay the normal transaction fee.
         #[pallet::call_index(8)]
-        #[pallet::weight(T::WeightInfo::verify_proof())]
+        #[pallet::weight((T::WeightInfo::verify_proof(), Pays::No))]
         pub fn verify_proof(
             origin: OriginFor<T>,
             miner: T::AccountId,
             gradient: Gradient<T>,
-        ) -> DispatchResult {
-            let validator = ensure_signed(origin)?;
-            Self::ensure_validator_ready(&validator)?;
-            ensure!(validator != miner, Error::<T>::SelfVerification);
-            ensure!(!gradient.is_empty(), Error::<T>::InvalidGradient);
-
-            let round = CurrentRound::<T>::get();
-            Reveals::<T>::try_mutate(round, &miner, |maybe| -> DispatchResult {
-                let reveal = maybe.as_mut().ok_or(Error::<T>::CannotVerify)?;
-                ensure!(!reveal.verified, Error::<T>::CannotVerify);
-
-                let similarity_ppm = Self::cosine_similarity_ppm(&reveal.gradient, &gradient);
-                let loss_ok = reveal.loss_after < reveal.loss_before;
-                let similar = similarity_ppm >= T::SimilarityThresholdPpm::get();
-                reveal.verified = true;
-                reveal.valid = loss_ok && similar;
-
-                if reveal.valid {
-                    MinerWork::<T>::insert(round, &miner, reveal.work);
-                    ValidatorWork::<T>::mutate(round, &validator, |c| *c = c.saturating_add(1));
-                    CumulativeUsefulWork::<T>::mutate(|w| *w = w.saturating_add(reveal.work));
-                    ProofApprover::<T>::insert(round, &miner, validator.clone());
-                    Self::deposit_event(Event::ProofVerified {
-                        round,
-                        miner: miner.clone(),
-                        validator: validator.clone(),
-                        similarity_ppm,
-                    });
-                } else {
-                    Self::slash_miner(&miner, None);
-                    Self::deposit_event(Event::ProofRejected {
-                        round,
-                        miner: miner.clone(),
-                        validator: validator.clone(),
-                    });
-                }
-                Ok(())
-            })
+        ) -> DispatchResultWithPostInfo {
+            Self::do_verify_proof(origin, miner, gradient).map_err(Self::pays_fee_on_error)?;
+            Ok(Self::bootstrap_validator_pays().into())
         }
 
         /// Report a fraudulent proof during the 100-block coinbase maturity window.
@@ -1261,37 +1208,17 @@ pub mod pallet {
         ///
         /// The validator submits an attested gradient sketch. If that sketch matches the canary
         /// payload above the similarity threshold, the lazy validator is slashed.
+        /// During the initial `BootstrapBlocks` Fair Launch window, successful calls
+        /// are feeless (`Pays::No`) so a validator with 0 BTAI can answer the first canaries.
+        /// Failed calls still pay the normal transaction fee.
         #[pallet::call_index(11)]
-        #[pallet::weight(T::WeightInfo::verify_canary())]
-        pub fn verify_canary(origin: OriginFor<T>, gradient: Gradient<T>) -> DispatchResult {
-            let validator = ensure_signed(origin)?;
-            Self::ensure_validator_ready(&validator)?;
-            ensure!(!gradient.is_empty(), Error::<T>::InvalidGradient);
-
-            let canary = Canary::<T>::get().ok_or(Error::<T>::NoCanary)?;
-            ensure!(canary.active, Error::<T>::NoCanary);
-
-            let round = CurrentRound::<T>::get();
-            ensure!(
-                !CanaryVotes::<T>::get(round, &validator),
-                Error::<T>::CanaryAlreadyVoted
-            );
-            CanaryVotes::<T>::insert(round, &validator, true);
-
-            let similarity_ppm = Self::cosine_similarity_ppm(&canary.gradient, &gradient);
-            let accepted = similarity_ppm >= T::SimilarityThresholdPpm::get();
-            if accepted {
-                let slashed = Self::slash_validator(&validator);
-                Self::deposit_event(Event::CanaryAccepted {
-                    round,
-                    validator,
-                    slashed,
-                });
-            } else {
-                ValidatorWork::<T>::mutate(round, &validator, |c| *c = c.saturating_add(1));
-                Self::deposit_event(Event::CanaryRejected { round, validator });
-            }
-            Ok(())
+        #[pallet::weight((T::WeightInfo::verify_canary(), Pays::No))]
+        pub fn verify_canary(
+            origin: OriginFor<T>,
+            gradient: Gradient<T>,
+        ) -> DispatchResultWithPostInfo {
+            Self::do_verify_canary(origin, gradient).map_err(Self::pays_fee_on_error)?;
+            Ok(Self::bootstrap_validator_pays().into())
         }
     }
 
@@ -1406,7 +1333,10 @@ pub mod pallet {
                 !SlashedValidators::<T>::get(who),
                 Error::<T>::ValidatorSlashed
             );
-            ensure!(!JailedValidators::<T>::get(who), Error::<T>::ValidatorJailed);
+            ensure!(
+                !JailedValidators::<T>::get(who),
+                Error::<T>::ValidatorJailed
+            );
             let mut validator = Validators::<T>::get(who).ok_or(Error::<T>::NotValidator)?;
             ensure!(validator.active, Error::<T>::NotValidator);
             if BondRequired::<T>::get() && validator.bonded.is_zero() {
@@ -1436,6 +1366,126 @@ pub mod pallet {
                 },
                 error,
             }
+        }
+
+        /// Fair Launch bootstrap lasts for the first `BootstrapBlocks` (10,000 on Mainnet).
+        fn in_fair_launch_bootstrap() -> bool {
+            frame_system::Pallet::<T>::block_number() < T::BootstrapBlocks::get()
+        }
+
+        /// Validator bootstrap calls are feeless only while Fair Launch is still open.
+        fn bootstrap_validator_pays() -> Pays {
+            if Self::in_fair_launch_bootstrap() {
+                Pays::No
+            } else {
+                Pays::Yes
+            }
+        }
+
+        fn do_register_validator(origin: OriginFor<T>) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            ensure!(
+                !Validators::<T>::contains_key(&who),
+                Error::<T>::AlreadyValidator
+            );
+            ensure!(
+                !SlashedValidators::<T>::get(&who),
+                Error::<T>::ValidatorSlashed
+            );
+            ensure!(
+                !JailedValidators::<T>::get(&who),
+                Error::<T>::ValidatorJailed
+            );
+
+            let mut bonded = BalanceOf::<T>::zero();
+            if BondRequired::<T>::get() {
+                bonded = Self::reserve_validator_bond(&who)?;
+            }
+
+            Validators::<T>::insert(
+                &who,
+                ValidatorInfo {
+                    bonded,
+                    active: true,
+                },
+            );
+            Self::deposit_event(Event::ValidatorRegistered { validator: who });
+            Ok(())
+        }
+
+        fn do_verify_proof(
+            origin: OriginFor<T>,
+            miner: T::AccountId,
+            gradient: Gradient<T>,
+        ) -> DispatchResult {
+            let validator = ensure_signed(origin)?;
+            Self::ensure_validator_ready(&validator)?;
+            ensure!(validator != miner, Error::<T>::SelfVerification);
+            ensure!(!gradient.is_empty(), Error::<T>::InvalidGradient);
+
+            let round = CurrentRound::<T>::get();
+            Reveals::<T>::try_mutate(round, &miner, |maybe| -> DispatchResult {
+                let reveal = maybe.as_mut().ok_or(Error::<T>::CannotVerify)?;
+                ensure!(!reveal.verified, Error::<T>::CannotVerify);
+
+                let similarity_ppm = Self::cosine_similarity_ppm(&reveal.gradient, &gradient);
+                let loss_ok = reveal.loss_after < reveal.loss_before;
+                let similar = similarity_ppm >= T::SimilarityThresholdPpm::get();
+                reveal.verified = true;
+                reveal.valid = loss_ok && similar;
+
+                if reveal.valid {
+                    MinerWork::<T>::insert(round, &miner, reveal.work);
+                    ValidatorWork::<T>::mutate(round, &validator, |c| *c = c.saturating_add(1));
+                    CumulativeUsefulWork::<T>::mutate(|w| *w = w.saturating_add(reveal.work));
+                    ProofApprover::<T>::insert(round, &miner, validator.clone());
+                    Self::deposit_event(Event::ProofVerified {
+                        round,
+                        miner: miner.clone(),
+                        validator: validator.clone(),
+                        similarity_ppm,
+                    });
+                } else {
+                    Self::slash_miner(&miner, None);
+                    Self::deposit_event(Event::ProofRejected {
+                        round,
+                        miner: miner.clone(),
+                        validator: validator.clone(),
+                    });
+                }
+                Ok(())
+            })
+        }
+
+        fn do_verify_canary(origin: OriginFor<T>, gradient: Gradient<T>) -> DispatchResult {
+            let validator = ensure_signed(origin)?;
+            Self::ensure_validator_ready(&validator)?;
+            ensure!(!gradient.is_empty(), Error::<T>::InvalidGradient);
+
+            let canary = Canary::<T>::get().ok_or(Error::<T>::NoCanary)?;
+            ensure!(canary.active, Error::<T>::NoCanary);
+
+            let round = CurrentRound::<T>::get();
+            ensure!(
+                !CanaryVotes::<T>::get(round, &validator),
+                Error::<T>::CanaryAlreadyVoted
+            );
+            CanaryVotes::<T>::insert(round, &validator, true);
+
+            let similarity_ppm = Self::cosine_similarity_ppm(&canary.gradient, &gradient);
+            let accepted = similarity_ppm >= T::SimilarityThresholdPpm::get();
+            if accepted {
+                let slashed = Self::slash_validator(&validator);
+                Self::deposit_event(Event::CanaryAccepted {
+                    round,
+                    validator,
+                    slashed,
+                });
+            } else {
+                ValidatorWork::<T>::mutate(round, &validator, |c| *c = c.saturating_add(1));
+                Self::deposit_event(Event::CanaryRejected { round, validator });
+            }
+            Ok(())
         }
 
         fn do_commit_proof(origin: OriginFor<T>, commitment: T::Hash) -> DispatchResult {

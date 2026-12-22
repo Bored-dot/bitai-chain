@@ -6,6 +6,7 @@ use crate::{
 use pallet_session::SessionManager;
 use frame_support::{
     assert_noop, assert_ok,
+    dispatch::Pays,
     traits::{ConstU32, Hooks},
     BoundedVec,
 };
@@ -298,6 +299,52 @@ fn third_free_proof_in_same_block_is_rate_limited() {
             Pouw::commit_proof(RuntimeOrigin::signed(1), [2u8; 32].into()),
             Error::<Test>::ProofRateLimited
         );
+    });
+}
+
+#[test]
+fn zero_balance_validator_can_register_and_verify_during_bootstrap() {
+    new_test_ext().execute_with(|| {
+        assert_eq!(Balances::free_balance(4), 0);
+        assert_ok!(Pouw::open_miner_account(RuntimeOrigin::none(), 4));
+
+        let registered = Pouw::register_validator(RuntimeOrigin::signed(4)).expect("register");
+        assert_eq!(registered.pays_fee, Pays::No);
+        assert!(Validators::<Test>::get(4).is_some());
+
+        commit_and_reveal(1);
+        let verified =
+            Pouw::verify_proof(RuntimeOrigin::signed(4), 1, gradient()).expect("verify");
+        assert_eq!(verified.pays_fee, Pays::No);
+
+        let canary = Pouw::verify_canary(RuntimeOrigin::signed(4), honest_canary_gradient())
+            .expect("canary");
+        assert_eq!(canary.pays_fee, Pays::No);
+    });
+}
+
+#[test]
+fn validator_bootstrap_calls_pay_fees_after_bootstrap_window() {
+    new_test_ext().execute_with(|| {
+        System::set_block_number(10_000);
+        Pouw::on_initialize(10_000);
+        assert!(BondRequired::<Test>::get());
+
+        let registered = Pouw::register_validator(RuntimeOrigin::signed(2)).expect("register");
+        assert_eq!(registered.pays_fee, Pays::Yes);
+        assert_eq!(
+            Validators::<Test>::get(2).expect("validator").bonded,
+            500 * UNIT
+        );
+    });
+}
+
+#[test]
+fn failed_bootstrap_validator_calls_still_pay_fees() {
+    new_test_ext().execute_with(|| {
+        register_validator(2);
+        let err = Pouw::register_validator(RuntimeOrigin::signed(2)).expect_err("duplicate");
+        assert_eq!(err.post_info.pays_fee, Pays::Yes);
     });
 }
 
