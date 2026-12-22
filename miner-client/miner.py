@@ -898,6 +898,159 @@ class TinyMLP(nn.Module):
         return self.net(x)
 
 
+TINY_MLP_KEY_RE = re.compile(r"^net\.\d+\.(weight|bias)$")
+
+
+def is_tiny_mlp_state_dict(state: dict[str, torch.Tensor]) -> bool:
+    """True when checkpoint keys match the built-in TinyMLP (`net.0.weight`, ...)."""
+    if not state or "net.0.weight" not in state:
+        return False
+    return all(TINY_MLP_KEY_RE.fullmatch(str(key)) for key in state)
+
+
+def _tier_projection_scale(tier: str) -> int:
+    """Deterministic projection width derived from the round task tier."""
+    if tier == "Tier3":
+        return 32
+    if tier == "Tier2":
+        return 16
+    return 8
+
+
+class UniversalSafetensorsModel(nn.Module):
+    """Wrap arbitrary floating-point `.safetensors` tensors as a trainable module.
+
+    Hugging Face checkpoints (BERT, GPT-2, RoBERTa, custom graphs) keep their
+    original key names. Forward/backward uses seeded projections whose shapes
+    follow each tensor, so miners and validators compute the same updates for a
+    given CID, round seed, and task tier.
+    """
+
+    def __init__(
+        self,
+        tensors: dict[str, torch.Tensor],
+        *,
+        seed: bytes,
+        tier: str,
+    ) -> None:
+        super().__init__()
+        self.seed = bytes(seed)
+        self.tier = tier if tier in TIER_ORDER else "Tier1"
+        float_items: list[tuple[str, torch.Tensor]] = []
+        buffer_items: list[tuple[str, torch.Tensor]] = []
+        for key in sorted(tensors):
+            tensor = tensors[key].detach().cpu().contiguous()
+            if tensor.is_floating_point():
+                float_items.append((str(key), tensor.to(dtype=torch.float32)))
+            else:
+                buffer_items.append((str(key), tensor))
+        if not float_items:
+            raise RuntimeError("safetensors checkpoint has no floating-point parameter tensors")
+        self.param_names = [key for key, _ in float_items]
+        self._params = nn.ParameterList([nn.Parameter(tensor.clone()) for _, tensor in float_items])
+        self.buffer_names: list[str] = []
+        self._buffer_module_names: list[str] = []
+        for index, (key, tensor) in enumerate(buffer_items):
+            module_name = f"const_{index}"
+            self.register_buffer(module_name, tensor.clone())
+            self.buffer_names.append(key)
+            self._buffer_module_names.append(module_name)
+
+    def checkpoint_state_dict(self) -> dict[str, torch.Tensor]:
+        """Return tensors under the original Hugging Face / checkpoint keys."""
+        out: dict[str, torch.Tensor] = {}
+        for name, param in zip(self.param_names, self._params):
+            out[name] = param.detach()
+        for orig, module_name in zip(self.buffer_names, self._buffer_module_names):
+            out[orig] = getattr(self, module_name).detach()
+        return out
+
+    def _projection_rng(self, name: str) -> np.random.Generator:
+        material = self.seed + name.encode("utf-8") + self.tier.encode("utf-8")
+        return np.random.default_rng(seed_from_bytes(material) % (2 ** 32))
+
+    def _tensor_from_rng(
+        self,
+        rng: np.random.Generator,
+        shape: tuple[int, ...],
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+        scale: float = 1.0,
+    ) -> torch.Tensor:
+        values = rng.normal(0.0, scale, size=shape).astype(np.float32)
+        return torch.from_numpy(values).to(device=device, dtype=dtype)
+
+    def _param_projection_loss(self, name: str, param: torch.Tensor) -> torch.Tensor:
+        rng = self._projection_rng(name)
+        scale = _tier_projection_scale(self.tier)
+        device = param.device
+        dtype = param.dtype
+        target_scale = 0.05
+        if param.ndim == 0:
+            probe = self._tensor_from_rng(rng, (), device=device, dtype=dtype)
+            pred = torch.tanh(param * probe)
+            target = self._tensor_from_rng(rng, (), device=device, dtype=dtype, scale=target_scale)
+            return (pred - target).pow(2)
+        if param.ndim == 1:
+            width = int(param.numel())
+            probe = self._tensor_from_rng(rng, (width,), device=device, dtype=dtype)
+            pred = torch.tanh(param.reshape(-1) * probe)
+            target = self._tensor_from_rng(
+                rng, (width,), device=device, dtype=dtype, scale=target_scale
+            )
+            return torch.mean((pred - target).pow(2))
+
+        cols = max(int(param.shape[-1]), 1)
+        rows = max(int(param.numel() // cols), 1)
+        matrix = param.reshape(rows, cols)
+        batch = max(1, min(scale, rows))
+        # Full matmul when the left dimension fits the tier budget; otherwise take
+        # a deterministic row slice so large embedding tables still train.
+        if rows <= max(scale * 64, 256):
+            left = matrix
+            inputs = self._tensor_from_rng(rng, (batch, cols), device=device, dtype=dtype)
+            pred = torch.tanh(inputs @ left.transpose(0, 1) / float(cols) ** 0.5)
+        else:
+            row_idx = rng.choice(rows, size=batch, replace=False)
+            index = torch.from_numpy(np.asarray(row_idx, dtype=np.int64)).to(device=device)
+            left = matrix.index_select(0, index)
+            inputs = self._tensor_from_rng(rng, (batch, cols), device=device, dtype=dtype)
+            pred = torch.tanh(inputs @ left.transpose(0, 1) / float(cols) ** 0.5)
+        target = self._tensor_from_rng(
+            rng, tuple(pred.shape), device=device, dtype=dtype, scale=target_scale
+        )
+        return torch.mean((pred - target).pow(2))
+
+    def projection_loss(self) -> torch.Tensor:
+        losses = [
+            self._param_projection_loss(name, param)
+            for name, param in zip(self.param_names, self._params)
+        ]
+        return torch.stack(losses).mean()
+
+    def forward(self, x: Optional[torch.Tensor] = None) -> torch.Tensor:
+        del x
+        return self.projection_loss()
+
+
+def load_state_dict(
+    state: dict[str, torch.Tensor],
+    *,
+    input_dim: int,
+    hidden: int,
+    layers: int,
+    seed: bytes,
+    tier: str,
+) -> nn.Module:
+    """Load TinyMLP when keys match; otherwise wrap any floating-point checkpoint."""
+    if is_tiny_mlp_state_dict(state):
+        model = TinyMLP(input_dim, hidden, layers)
+        model.load_state_dict(state)
+        return model
+    return UniversalSafetensorsModel(state, seed=seed, tier=tier)
+
+
 def seed_from_bytes(seed: bytes) -> int:
     return int.from_bytes(blake2_256(seed)[:8], "little") % (2 ** 63 - 1)
 
@@ -914,6 +1067,10 @@ def make_dataset(seed: bytes, n: int, input_dim: int) -> tuple[torch.Tensor, tor
 
 def _looks_like_pickle(header: bytes) -> bool:
     if not header:
+        return False
+    # Safetensors begins with an 8-byte little-endian header length. That length
+    # can start with bytes that also appear in protocol-0 pickle (`(`, `c`, ...).
+    if _looks_like_safetensors(header):
         return False
     if header.startswith(PICKLE_MAGIC_PREFIXES) or header[:1] == b"\x80":
         return True
@@ -963,14 +1120,33 @@ def assert_safe_model_path(path: Path, *, must_exist: bool = False) -> None:
 def save_model_safetensors(model: nn.Module, path: Path) -> None:
     assert_safe_model_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tensors = {k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}
+    if isinstance(model, UniversalSafetensorsModel):
+        raw = model.checkpoint_state_dict()
+    else:
+        raw = model.state_dict()
+    tensors = {k: v.detach().cpu().contiguous() for k, v in raw.items()}
     save_file(tensors, str(path))
     assert_safe_model_path(path, must_exist=True)
 
 
-def load_model_safetensors(model: nn.Module, path: Path) -> None:
+def read_safetensors_state(path: Path) -> dict[str, torch.Tensor]:
     assert_safe_model_path(path, must_exist=True)
-    state = load_file(str(path), device="cpu")
+    return load_file(str(path), device="cpu")
+
+
+def load_model_safetensors(model: nn.Module, path: Path) -> None:
+    state = read_safetensors_state(path)
+    if isinstance(model, UniversalSafetensorsModel):
+        expected = set(model.checkpoint_state_dict())
+        missing = expected.difference(state)
+        if missing:
+            raise RuntimeError(f"universal checkpoint missing keys: {sorted(missing)[:8]}")
+        with torch.no_grad():
+            named = dict(zip(model.param_names, model._params))
+            for key, param in named.items():
+                if key in state and state[key].shape == param.shape:
+                    param.copy_(state[key].to(dtype=param.dtype))
+        return
     model.load_state_dict(state)
 
 
@@ -1239,6 +1415,54 @@ def maybe_load_task_model(model: nn.Module, model_cid: str, artifact_dir: Path) 
     return True
 
 
+def resolve_round_model(
+    *,
+    input_dim: int,
+    hidden: int,
+    layers: int,
+    model_cid: str,
+    artifact_dir: Path,
+    seed: bytes,
+    tier: str,
+) -> nn.Module:
+    """Build TinyMLP or UniversalSafetensorsModel from the task CID checkpoint."""
+    tiny = TinyMLP(input_dim, hidden, layers)
+    cid = (model_cid or "").strip()
+    if is_placeholder_cid(cid):
+        LOG.info("using synthetic model weights for placeholder CID %s", cid or "<empty>")
+        return tiny
+    dest = artifact_dir / "task_model.safetensors"
+    try:
+        download_ipfs_safetensors(cid, dest)
+        state = read_safetensors_state(dest)
+    except requests.RequestException as exc:
+        LOG.warning("IPFS model fetch failed (%s); falling back to synthetic weights", exc)
+        return tiny
+    except RuntimeError as exc:
+        message = str(exc).lower()
+        if "cannot fetch ipfs cid" in message:
+            LOG.warning("IPFS model %s unavailable (%s); falling back to synthetic weights", cid, exc)
+            return tiny
+        raise
+    model = load_state_dict(
+        state,
+        input_dim=input_dim,
+        hidden=hidden,
+        layers=layers,
+        seed=seed,
+        tier=tier,
+    )
+    if isinstance(model, UniversalSafetensorsModel):
+        LOG.info(
+            "loaded universal safetensors model from IPFS CID %s (%s float tensors)",
+            cid,
+            len(model.param_names),
+        )
+    else:
+        LOG.info("loaded task model from IPFS CID %s", cid)
+    return model
+
+
 def maybe_load_task_dataset(
     data_cid: str,
     seed: bytes,
@@ -1386,21 +1610,43 @@ def train_round(
     if profile.device.type == "cuda":
         torch.cuda.manual_seed_all(seed_from_bytes(seed))
 
-    model = TinyMLP(input_dim, hidden, layers)
-    maybe_load_task_model(model, model_cid, artifact_dir)
+    model = resolve_round_model(
+        input_dim=input_dim,
+        hidden=hidden,
+        layers=layers,
+        model_cid=model_cid,
+        artifact_dir=artifact_dir,
+        seed=seed,
+        tier=arch_tier,
+    )
+    universal = isinstance(model, UniversalSafetensorsModel)
     model = model.to(profile.device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
-    criterion = nn.CrossEntropyLoss()
-    features, labels = maybe_load_task_dataset(data_cid, seed, input_dim, artifact_dir)
-    dataset_n = features.size(0)
+    if universal:
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        criterion = None
+        features = None
+        labels = None
+        dataset_n = 0
+    else:
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+        criterion = nn.CrossEntropyLoss()
+        features, labels = maybe_load_task_dataset(data_cid, seed, input_dim, artifact_dir)
+        dataset_n = features.size(0)
 
     micro = max(1, profile.micro_batch)
     accum = max(1, profile.accum_steps)
-    use_amp = profile.mixed_precision and profile.device.type == "cuda"
+    # Universal checkpoints must match across miner/validator hardware, so keep
+    # the projection trainer in float32 without autocast.
+    use_amp = (not universal) and profile.mixed_precision and profile.device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
     def run_eval() -> float:
         model.eval()
+        if universal:
+            with torch.no_grad():
+                value = float(model.projection_loss().item())
+            model.train()
+            return value
         total = 0.0
         count = 0
         with torch.no_grad():
@@ -1436,16 +1682,20 @@ def train_round(
 
     while step < iterations:
         try:
-            for _accum_i in range(accum):
-                if sample_cursor + micro > dataset_n:
-                    sample_cursor = 0
-                xb = features[sample_cursor : sample_cursor + micro].to(profile.device)
-                yb = labels[sample_cursor : sample_cursor + micro].to(profile.device)
-                sample_cursor += micro
-                with torch.amp.autocast("cuda", enabled=use_amp):
-                    logits = model(xb)
-                    loss = criterion(logits, yb) / accum
-                scaler.scale(loss).backward()
+            if universal:
+                loss = model.projection_loss()
+                loss.backward()
+            else:
+                for _accum_i in range(accum):
+                    if sample_cursor + micro > dataset_n:
+                        sample_cursor = 0
+                    xb = features[sample_cursor : sample_cursor + micro].to(profile.device)
+                    yb = labels[sample_cursor : sample_cursor + micro].to(profile.device)
+                    sample_cursor += micro
+                    with torch.amp.autocast("cuda", enabled=use_amp):
+                        logits = model(xb)
+                        loss = criterion(logits, yb) / accum
+                    scaler.scale(loss).backward()
             if use_amp:
                 scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
@@ -1459,7 +1709,7 @@ def train_round(
             last_sketch = gradient_sketch(model)
             optimizer.zero_grad(set_to_none=True)
             step += 1
-            last_loss = float(loss.detach().float().item() * accum)
+            last_loss = float(loss.detach().float().item() * (1 if universal else accum))
 
             elapsed = max(time.perf_counter() - train_started, 1e-6)
             it_per_s = step / elapsed
