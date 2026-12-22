@@ -31,7 +31,10 @@ except ImportError:  # pragma: no cover - script mode does not need pytest
 if pytest is not None:
 
     @pytest.fixture
-    def tmp(tmp_path: Path) -> Path:
+    def tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        cache_dir = tmp_path / "ipfs-cache"
+        cache_dir.mkdir()
+        monkeypatch.setenv("BITAI_IPFS_CACHE", str(cache_dir))
         return tmp_path
 
 
@@ -186,6 +189,7 @@ def _with_mock_gateway(gateway: str, fn, *, max_bytes: str | None = None) -> Non
         "BITAI_IPFS_MAX_BYTES": os.environ.get("BITAI_IPFS_MAX_BYTES"),
         "BITAI_DEV": os.environ.get("BITAI_DEV"),
         "BITAI_IPFS_OFFLINE": os.environ.get("BITAI_IPFS_OFFLINE"),
+        "BITAI_IPFS_CACHE": os.environ.get("BITAI_IPFS_CACHE"),
     }
     os.environ["BITAI_IPFS_GATEWAYS"] = gateway
     os.environ.pop("BITAI_DEV", None)
@@ -194,6 +198,8 @@ def _with_mock_gateway(gateway: str, fn, *, max_bytes: str | None = None) -> Non
         os.environ.pop("BITAI_IPFS_MAX_BYTES", None)
     else:
         os.environ["BITAI_IPFS_MAX_BYTES"] = max_bytes
+    cache_dir = tempfile.mkdtemp(prefix="bitai-ipfs-cache-")
+    os.environ["BITAI_IPFS_CACHE"] = cache_dir
     try:
         fn()
     finally:

@@ -80,7 +80,9 @@ WALLET_CONFIRMATION = "START"
 MNEMONIC_WORD_COUNTS = {12, 15, 18, 21, 24}
 DEFAULT_IPFS_GATEWAYS = (
     "http://127.0.0.1:8080/ipfs",
+    "https://gateway.pinata.cloud/ipfs",
     "https://ipfs.io/ipfs",
+    "https://cloudflare-ipfs.com/ipfs",
     "https://dweb.link/ipfs",
 )
 DEFAULT_IPFS_API = "http://127.0.0.1:5001"
@@ -88,6 +90,11 @@ DEFAULT_IPFS_MAX_BYTES = 500 * 1024 * 1024
 DEFAULT_IPFS_TIMEOUT_S = 30.0
 LOCAL_IPFS_TIMEOUT_S = 3.0
 IPFS_CHUNK_BYTES = 64 * 1024
+IPFS_USER_AGENT = (
+    "Mozilla/5.0 (compatible; bitAI-miner/1.0; +https://github.com/Bored-dot/bitai-chain)"
+)
+IPFS_429_RETRIES = 2
+IPFS_429_BACKOFF_S = 0.75
 CID_SAFE_RE = re.compile(r"^[A-Za-z0-9]{10,128}$")
 # Built-in fallback task CIDs from pallet-bitai-pouw. They are public IPFS
 # placeholders (the well-known "hello world" object and a sibling hash), not
@@ -1044,47 +1051,139 @@ def _gateway_timeout(gateway: str) -> tuple[float, float]:
     return (min(5.0, timeout), timeout)
 
 
+def ipfs_cache_dir() -> Path:
+    override = os.environ.get("BITAI_IPFS_CACHE", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".cache" / "bitai-ipfs"
+
+
+def ipfs_cache_path(cid: str) -> Path:
+    return ipfs_cache_dir() / f"{cid}.safetensors"
+
+
+def _validate_cached_safetensors(path: Path, *, cid: str, limit: int) -> Optional[bytes]:
+    """Return cached bytes only when size and safetensors header checks pass."""
+    try:
+        if not path.is_file():
+            return None
+        size = path.stat().st_size
+        if size <= 0 or size > limit:
+            return None
+        data = path.read_bytes()
+        if len(data) != size or len(data) > limit:
+            return None
+        assert_safe_safetensors_bytes(data, name=f"cache:{cid}")
+        return data
+    except (OSError, RuntimeError):
+        return None
+
+
+def read_ipfs_cache(cid: str, *, max_bytes: Optional[int] = None) -> Optional[bytes]:
+    """Load a previously downloaded CID from disk without any network request."""
+    value = (cid or "").strip()
+    if not is_safe_cid(value):
+        return None
+    limit = ipfs_max_bytes() if max_bytes is None else max(1, int(max_bytes))
+    return _validate_cached_safetensors(ipfs_cache_path(value), cid=value, limit=limit)
+
+
+def write_ipfs_cache(cid: str, payload: bytes) -> None:
+    """Persist a validated safetensors payload under ~/.cache/bitai-ipfs/<cid>.safetensors."""
+    value = (cid or "").strip()
+    if not is_safe_cid(value):
+        return
+    try:
+        assert_safe_safetensors_bytes(payload, name=f"ipfs:{value}")
+    except RuntimeError:
+        return
+    cache_dir = ipfs_cache_dir()
+    dest = ipfs_cache_path(value)
+    tmp_path = dest.with_name(dest.name + ".tmp")
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_bytes(payload)
+        tmp_path.replace(dest)
+    except OSError as exc:
+        LOG.warning("cannot write IPFS cache for %s: %s", value, exc)
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+
+
+def _download_gateway_bytes(url: str, gateway: str, *, cid: str, limit: int) -> bytes:
+    headers = {"User-Agent": IPFS_USER_AGENT, "Accept": "application/octet-stream"}
+    with requests.get(
+        url,
+        stream=True,
+        timeout=_gateway_timeout(gateway),
+        headers=headers,
+    ) as response:
+        if response.status_code == 429:
+            raise RuntimeError(f"{url} returned HTTP 429")
+        if response.status_code != 200:
+            raise RuntimeError(f"{url} returned HTTP {response.status_code}")
+        length_header = response.headers.get("Content-Length")
+        if length_header:
+            try:
+                declared = int(length_header)
+            except ValueError:
+                declared = -1
+            if declared > limit:
+                raise RuntimeError(f"IPFS payload for {cid} exceeds {limit} bytes")
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in response.iter_content(chunk_size=IPFS_CHUNK_BYTES):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > limit:
+                raise RuntimeError(f"IPFS payload for {cid} exceeds {limit} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+
 def fetch_ipfs_bytes(cid: str, *, max_bytes: Optional[int] = None) -> bytes:
-    """Download a CID from configured IPFS gateways with a hard size cap."""
+    """Download a CID from cache or configured IPFS gateways with a hard size cap."""
     value = (cid or "").strip()
     if not is_safe_cid(value):
         raise RuntimeError(f"refusing unsafe IPFS CID: {cid!r}")
     limit = ipfs_max_bytes() if max_bytes is None else max(1, int(max_bytes))
+    cached = read_ipfs_cache(value, max_bytes=limit)
+    if cached is not None:
+        LOG.info("loaded IPFS CID %s from local cache", value)
+        return cached
     last_error: Optional[Exception] = None
     for gateway in ipfs_gateways():
         url = f"{gateway.rstrip('/')}/{value}"
-        try:
-            with requests.get(url, stream=True, timeout=_gateway_timeout(gateway)) as response:
-                if response.status_code != 200:
-                    last_error = RuntimeError(f"{url} returned HTTP {response.status_code}")
+        attempts = 1 + IPFS_429_RETRIES
+        for attempt in range(attempts):
+            try:
+                payload = _download_gateway_bytes(url, gateway, cid=value, limit=limit)
+                write_ipfs_cache(value, payload)
+                return payload
+            except RuntimeError as exc:
+                message = str(exc)
+                if "exceeds" in message:
+                    raise
+                last_error = exc
+                if "HTTP 429" in message and attempt + 1 < attempts:
+                    delay = IPFS_429_BACKOFF_S * (attempt + 1)
+                    LOG.warning(
+                        "IPFS gateway rate-limited %s (attempt %s/%s); retrying in %.2fs",
+                        url,
+                        attempt + 1,
+                        attempts,
+                        delay,
+                    )
+                    time.sleep(delay)
                     continue
-                length_header = response.headers.get("Content-Length")
-                if length_header:
-                    try:
-                        declared = int(length_header)
-                    except ValueError:
-                        declared = -1
-                    if declared > limit:
-                        raise RuntimeError(
-                            f"IPFS payload for {value} exceeds {limit} bytes"
-                        )
-                chunks: list[bytes] = []
-                total = 0
-                for chunk in response.iter_content(chunk_size=IPFS_CHUNK_BYTES):
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > limit:
-                        raise RuntimeError(
-                            f"IPFS payload for {value} exceeds {limit} bytes"
-                        )
-                    chunks.append(chunk)
-                return b"".join(chunks)
-        except RuntimeError:
-            raise
-        except requests.RequestException as exc:
-            last_error = exc
-            continue
+                break
+            except requests.RequestException as exc:
+                last_error = exc
+                break
     raise RuntimeError(f"cannot fetch IPFS CID {value}: {last_error}")
 
 
@@ -1095,6 +1194,7 @@ def download_ipfs_safetensors(cid: str, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(payload)
     assert_safe_model_path(dest, must_exist=True)
+    write_ipfs_cache(cid, payload)
     return dest
 
 
