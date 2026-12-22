@@ -22,6 +22,11 @@ if [[ -n "${BITAI_URL:-}" ]]; then
   URL_EXPLICIT=1
 fi
 ROLE="${BITAI_ROLE:-miner}"
+INTENSITY="${BITAI_INTENSITY:-}"
+INTENSITY_EXPLICIT=0
+if [[ -n "${BITAI_INTENSITY:-}" ]]; then
+  INTENSITY_EXPLICIT=1
+fi
 LOG_LEVEL="${BITAI_LOG_LEVEL:-INFO}"
 WALLET_FILE="${BITAI_WALLET_FILE:-$ROOT/.wallet.env}"
 NODE_LOG="${BITAI_NODE_LOG:-$ROOT/.node.log}"
@@ -59,15 +64,30 @@ while [[ $# -gt 0 ]]; do
       ROLE="${1#*=}"
       shift
       ;;
+    --intensity)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Missing value for --intensity. Use light, medium, high, or auto."
+        exit 1
+      fi
+      INTENSITY="$2"
+      INTENSITY_EXPLICIT=1
+      shift 2
+      ;;
+    --intensity=*)
+      INTENSITY="${1#*=}"
+      INTENSITY_EXPLICIT=1
+      shift
+      ;;
     --dev)
       DEV_MODE=1
       PASSTHROUGH+=("$1")
       shift
       ;;
     --help|-h)
-      echo "Usage: ./start-miner.sh [--rpc URL] [--role miner|validator|both] [--dev] [wallet]"
+      echo "Usage: ./start-miner.sh [--rpc URL] [--role miner|validator|both] [--intensity light|medium|high|auto] [--dev] [wallet]"
       echo "  --rpc, --url   Connect to a local or public WebSocket RPC"
       echo "  --role         miner (default), validator, or both"
+      echo "  --intensity    GPU intensity: light, medium, high, or auto (default)"
       echo "  --dev          Start a local development chain instead of --chain mainnet"
       echo "  wallet         Optional development account such as //Alice"
       echo
@@ -81,6 +101,8 @@ while [[ $# -gt 0 ]]; do
       echo "  ./start-miner.sh --url $LOCAL_URL"
       echo "  ./start-miner.sh --role both --dev //Alice"
       echo "  ./start-miner.sh --rpc $PUBLIC_URL"
+      echo "  ./start-miner.sh --intensity light"
+      echo "  ./start-miner.sh --intensity auto"
       exit 0
       ;;
     --)
@@ -107,6 +129,45 @@ case "$ROLE" in
   miner|validator|both) ;;
   *)
     echo "Unknown role '$ROLE'. Use miner, validator, or both."
+    exit 1
+    ;;
+esac
+
+choose_intensity() {
+  local choice=""
+  echo
+  echo "GPU intensity mode (training math stays identical in every mode):"
+  echo "  1) light   quieter GPU, longer inter-step sleeps"
+  echo "  2) medium  balanced sleeps"
+  echo "  3) high    full speed, no extra sleeps"
+  echo "  4) auto    thermal/power closed loop (default)"
+  if [[ -t 0 ]]; then
+    read -r -p "Choice [4]: " choice || true
+  fi
+  case "${choice:-4}" in
+    1|light|LIGHT) INTENSITY="light" ;;
+    2|medium|MEDIUM) INTENSITY="medium" ;;
+    3|high|HIGH) INTENSITY="high" ;;
+    4|auto|AUTO|"") INTENSITY="auto" ;;
+    *)
+      echo "Unknown intensity '$choice'. Using auto."
+      INTENSITY="auto"
+      ;;
+  esac
+}
+
+if [[ "$INTENSITY_EXPLICIT" != "1" ]]; then
+  if [[ -t 0 ]]; then
+    choose_intensity
+  else
+    INTENSITY="auto"
+  fi
+fi
+INTENSITY="$(printf '%s' "$INTENSITY" | tr '[:upper:]' '[:lower:]')"
+case "$INTENSITY" in
+  light|medium|high|auto) ;;
+  *)
+    echo "Unknown intensity '$INTENSITY'. Use light, medium, high, or auto."
     exit 1
     ;;
 esac
@@ -295,7 +356,7 @@ ensure_local_node() {
   echo "Local node is reachable at $URL"
 }
 
-MINER_ARGS=(--url "$URL" --role "$ROLE" --log-level "$LOG_LEVEL")
+MINER_ARGS=(--url "$URL" --role "$ROLE" --intensity "$INTENSITY" --log-level "$LOG_LEVEL")
 
 if [[ -n "$EXPLICIT_WALLET" ]]; then
   MINER_ARGS+=(--suri "$EXPLICIT_WALLET")
@@ -561,6 +622,7 @@ ensure_ipfs_daemon
 
 echo "RPC   $URL"
 echo "Role  $ROLE"
+echo "GPU   intensity $INTENSITY"
 ipfs_publish_status
 
 exec python "$ROOT/miner.py" "${MINER_ARGS[@]}" "${DEBUG_ARGS[@]}" "${PASSTHROUGH[@]}"

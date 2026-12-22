@@ -10,6 +10,7 @@ training run and scores gradient cosine similarity.
 from __future__ import annotations
 
 import argparse
+import atexit
 import hashlib
 import json
 import logging
@@ -17,6 +18,7 @@ import os
 import platform
 import re
 import secrets
+import select
 import shutil
 import stat
 import struct
@@ -64,6 +66,7 @@ ACCEPTED_LEVEL = 25
 logging.addLevelName(ACCEPTED_LEVEL, "ACCEPTED")
 
 DASHBOARD: Optional["MinerDashboard"] = None
+INTENSITY: Optional["IntensityController"] = None
 DEBUG_MODE = False
 
 DEFAULT_URL = "wss://compete-goals-lodge-suits.trycloudflare.com"
@@ -542,6 +545,7 @@ class GpuSnapshot:
     tier: str = "Tier1"
     temp_c: Optional[float] = None
     power_w: Optional[float] = None
+    power_limit_w: Optional[float] = None
     fan_pct: Optional[float] = None
     source: str = "fallback"
 
@@ -599,9 +603,18 @@ class GpuMonitor:
             except Exception:
                 snap.power_w = None
             try:
+                snap.power_limit_w = float(pynvml.nvmlDeviceGetEnforcedPowerLimit(self._handle)) / 1000.0
+            except Exception:
+                try:
+                    snap.power_limit_w = float(pynvml.nvmlDeviceGetPowerManagementLimit(self._handle)) / 1000.0
+                except Exception:
+                    snap.power_limit_w = None
+            try:
                 snap.fan_pct = float(pynvml.nvmlDeviceGetFanSpeed(self._handle))
             except Exception:
                 snap.fan_pct = None
+            if snap.temp_c is None or snap.power_w is None or snap.fan_pct is None or snap.power_limit_w is None:
+                self._fill_from_nvidia_smi(snap)
             return snap
 
         if self.profile.device.type == "cuda" and torch.cuda.is_available():
@@ -611,6 +624,7 @@ class GpuMonitor:
                 snap.source = "torch"
             except Exception:
                 snap.source = "fallback"
+            self._fill_from_nvidia_smi(snap)
             return snap
 
         used = 0
@@ -630,6 +644,444 @@ class GpuMonitor:
         snap.vram_total = total
         snap.source = "cpu"
         return snap
+
+    def _fill_from_nvidia_smi(self, snap: GpuSnapshot) -> None:
+        query = nvidia_smi_telemetry()
+        if not query:
+            return
+        if snap.temp_c is None:
+            snap.temp_c = query.get("temp_c")
+        if snap.power_w is None:
+            snap.power_w = query.get("power_w")
+        if snap.power_limit_w is None:
+            snap.power_limit_w = query.get("power_limit_w")
+        if snap.fan_pct is None:
+            snap.fan_pct = query.get("fan_pct")
+        if snap.source == "fallback":
+            snap.source = "nvidia-smi"
+
+
+def _parse_smi_number(raw: str) -> Optional[float]:
+    text = (raw or "").strip()
+    if not text or text.upper() in {"N/A", "[N/A]", "NA"}:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def nvidia_smi_telemetry() -> dict[str, Optional[float]]:
+    """Best-effort GPU telemetry when NVML is missing or incomplete."""
+    try:
+        proc = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=temperature.gpu,power.draw,power.limit,fan.speed",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        return {}
+    parts = [item.strip() for item in proc.stdout.strip().splitlines()[0].split(",")]
+    if len(parts) < 4:
+        return {}
+    return {
+        "temp_c": _parse_smi_number(parts[0]),
+        "power_w": _parse_smi_number(parts[1]),
+        "power_limit_w": _parse_smi_number(parts[2]),
+        "fan_pct": _parse_smi_number(parts[3]),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Consensus-safe GPU intensity modes (sleep / optional memory fraction only)
+# ---------------------------------------------------------------------------
+
+INTENSITY_MODES = ("light", "medium", "high", "auto")
+INTENSITY_SLEEP_S = {
+    "high": 0.0,
+    "medium": 0.018,
+    "light": 0.052,
+}
+INTENSITY_MEMORY_FRACTION = {
+    "high": 1.0,
+    "medium": 0.92,
+    "light": 0.85,
+}
+DEADLINE_GUARD_BLOCKS = 12
+AUTO_POLL_INTERVAL_S = 2.0
+AUTO_TEMP_THROTTLE_C = 74.0
+AUTO_FAN_THROTTLE_PCT = 78.0
+AUTO_POWER_THROTTLE_PCT = 88.0
+AUTO_TEMP_RAMP_C = 66.0
+AUTO_FAN_RAMP_PCT = 65.0
+AUTO_SLEEP_MIN_S = 0.0
+AUTO_SLEEP_MAX_S = 0.055
+AUTO_SLEEP_STEP_S = 0.004
+HOTKEY_TO_INTENSITY = {"1": "light", "2": "medium", "3": "high", "4": "auto"}
+
+
+def normalize_intensity(value: Optional[str]) -> str:
+    mode = (value or "auto").strip().lower()
+    if mode not in INTENSITY_MODES:
+        raise ValueError(f"unknown intensity '{value}'. Use light, medium, high, or auto")
+    return mode
+
+
+def remaining_blocks_in_round(block_number: int) -> int:
+    return BLOCKS_PER_ROUND - (int(block_number) % BLOCKS_PER_ROUND)
+
+
+class IntensityController:
+    """Throttle GPU load with inter-step sleeps. Training math stays identical."""
+
+    def __init__(
+        self,
+        mode: str = "auto",
+        gpu: Optional[GpuMonitor] = None,
+        remaining_fn: Optional[Callable[[], Optional[int]]] = None,
+    ) -> None:
+        self.lock = threading.Lock()
+        self.requested_mode = normalize_intensity(mode)
+        self.gpu = gpu
+        self.remaining_fn = remaining_fn
+        self.auto_sleep_s = INTENSITY_SLEEP_S["medium"]
+        self.last_step_s = 0.05
+        self.telemetry_ok = False
+        self.round_work_active = False
+        self.training_active = False
+        self.proof_submitted = False
+        self.deadline_latched = False
+        self.remaining_blocks: Optional[int] = None
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._memory_fraction_applied: Optional[float] = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._poll_loop, name="bitai-intensity-auto", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
+            self._thread = None
+        self._restore_memory_fraction()
+
+    def set_mode(self, mode: str, *, source: str = "cli") -> None:
+        normalized = normalize_intensity(mode)
+        with self.lock:
+            previous = self.requested_mode
+            self.requested_mode = normalized
+        if previous != normalized:
+            LOG.info("GPU intensity set to %s (%s)", normalized.upper(), source)
+
+    def set_remaining_blocks(self, remaining: Optional[int]) -> None:
+        with self.lock:
+            self.remaining_blocks = None if remaining is None else int(remaining)
+
+    def begin_round_work(self, remaining: Optional[int] = None) -> None:
+        with self.lock:
+            self.round_work_active = True
+            self.training_active = False
+            self.proof_submitted = False
+            self.deadline_latched = False
+            if remaining is not None:
+                self.remaining_blocks = int(remaining)
+
+    def begin_training(self) -> None:
+        with self.lock:
+            self.training_active = True
+            self.round_work_active = True
+        self._apply_memory_fraction()
+
+    def end_training(self) -> None:
+        with self.lock:
+            self.training_active = False
+        self._restore_memory_fraction()
+
+    def mark_proof_submitted(self) -> None:
+        with self.lock:
+            self.proof_submitted = True
+            self.deadline_latched = False
+            self.round_work_active = False
+            self.training_active = False
+
+    def end_round_work(self) -> None:
+        with self.lock:
+            self.round_work_active = False
+            self.training_active = False
+            self.deadline_latched = False
+        self._restore_memory_fraction()
+
+    def _current_remaining(self) -> Optional[int]:
+        if self.remaining_fn is not None:
+            try:
+                value = self.remaining_fn()
+            except Exception:
+                value = None
+            if value is not None:
+                return int(value)
+        with self.lock:
+            if self.remaining_blocks is not None:
+                return int(self.remaining_blocks)
+        if DASHBOARD is not None:
+            try:
+                return remaining_blocks_in_round(DASHBOARD.block_number)
+            except Exception:
+                return None
+        return None
+
+    def deadline_override_active(self) -> bool:
+        remaining = self._current_remaining()
+        with self.lock:
+            if self.proof_submitted or not self.round_work_active:
+                self.deadline_latched = False
+                return False
+            if self.deadline_latched:
+                return True
+            if (
+                remaining is not None
+                and remaining < DEADLINE_GUARD_BLOCKS
+                and self.training_active
+            ):
+                self.deadline_latched = True
+                return True
+            return False
+
+    def effective_mode(self) -> str:
+        if self.deadline_override_active():
+            return "high"
+        with self.lock:
+            mode = self.requested_mode
+            telemetry_ok = self.telemetry_ok
+        if mode == "auto" and not telemetry_ok:
+            return "medium"
+        return mode
+
+    def current_sleep_s(self) -> float:
+        if self.deadline_override_active():
+            return 0.0
+        with self.lock:
+            mode = self.requested_mode
+            telemetry_ok = self.telemetry_ok
+            auto_sleep = self.auto_sleep_s
+        if mode == "high":
+            return 0.0
+        if mode == "medium":
+            return INTENSITY_SLEEP_S["medium"]
+        if mode == "light":
+            return INTENSITY_SLEEP_S["light"]
+        if not telemetry_ok:
+            return INTENSITY_SLEEP_S["medium"]
+        return max(AUTO_SLEEP_MIN_S, min(AUTO_SLEEP_MAX_S, float(auto_sleep)))
+
+    def current_memory_fraction(self) -> float:
+        mode = self.effective_mode()
+        if mode == "auto":
+            sleep_s = self.current_sleep_s()
+            span = max(AUTO_SLEEP_MAX_S - AUTO_SLEEP_MIN_S, 1e-6)
+            mix = (sleep_s - AUTO_SLEEP_MIN_S) / span
+            high = INTENSITY_MEMORY_FRACTION["high"]
+            light = INTENSITY_MEMORY_FRACTION["light"]
+            return high - mix * (high - light)
+        return float(INTENSITY_MEMORY_FRACTION.get(mode, 1.0))
+
+    def load_percent(self) -> int:
+        sleep_s = self.current_sleep_s()
+        with self.lock:
+            step_s = max(self.last_step_s, 1e-4)
+        if sleep_s <= 0.0:
+            return 100
+        return max(1, min(100, int(round(100.0 * step_s / (step_s + sleep_s)))))
+
+    def dashboard_label(self) -> str:
+        with self.lock:
+            requested = self.requested_mode
+        if self.deadline_override_active():
+            return f"{requested.upper()} → HIGH (deadline)"
+        if requested == "auto":
+            effective = self.effective_mode()
+            if effective == "medium" and not self.telemetry_ok:
+                return "AUTO (Load: fallback MEDIUM)"
+            return f"AUTO (Load: {self.load_percent()}%)"
+        return requested.upper()
+
+    def after_train_step(self, step_compute_s: float) -> None:
+        with self.lock:
+            if step_compute_s > 0.0:
+                self.last_step_s = float(step_compute_s)
+        sleep_s = self.current_sleep_s()
+        if sleep_s > 0.0:
+            time.sleep(sleep_s)
+        self._apply_memory_fraction()
+
+    def _sensors_available(self, snap: GpuSnapshot) -> bool:
+        return snap.temp_c is not None or snap.fan_pct is not None or (
+            snap.power_w is not None and snap.power_limit_w not in (None, 0)
+        )
+
+    def update_auto_from_snapshot(self, snap: GpuSnapshot) -> None:
+        available = self._sensors_available(snap)
+        with self.lock:
+            self.telemetry_ok = available
+            if self.requested_mode != "auto" or not available:
+                if self.requested_mode == "auto" and not available:
+                    self.auto_sleep_s = INTENSITY_SLEEP_S["medium"]
+                return
+            sleep_s = self.auto_sleep_s
+            throttle = False
+            if snap.temp_c is not None and snap.temp_c >= AUTO_TEMP_THROTTLE_C:
+                throttle = True
+            if snap.fan_pct is not None and snap.fan_pct >= AUTO_FAN_THROTTLE_PCT:
+                throttle = True
+            if (
+                snap.power_w is not None
+                and snap.power_limit_w not in (None, 0)
+                and (100.0 * snap.power_w / float(snap.power_limit_w)) >= AUTO_POWER_THROTTLE_PCT
+            ):
+                throttle = True
+            ramp = (
+                snap.temp_c is not None
+                and snap.temp_c <= AUTO_TEMP_RAMP_C
+                and (snap.fan_pct is None or snap.fan_pct <= AUTO_FAN_RAMP_PCT)
+            )
+            if throttle:
+                sleep_s = min(AUTO_SLEEP_MAX_S, sleep_s + AUTO_SLEEP_STEP_S)
+            elif ramp:
+                sleep_s = max(AUTO_SLEEP_MIN_S, sleep_s - AUTO_SLEEP_STEP_S)
+            self.auto_sleep_s = sleep_s
+
+    def _poll_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                if self.gpu is not None:
+                    self.update_auto_from_snapshot(self.gpu.snapshot())
+                remaining = self._current_remaining()
+                if remaining is not None:
+                    self.set_remaining_blocks(remaining)
+            except Exception as exc:  # noqa: BLE001
+                if DEBUG_MODE:
+                    LOG.debug("intensity poll failed: %s", exc)
+            self._stop.wait(AUTO_POLL_INTERVAL_S)
+
+    def _apply_memory_fraction(self) -> None:
+        if not torch.cuda.is_available():
+            return
+        fraction = max(0.50, min(1.0, self.current_memory_fraction()))
+        if self._memory_fraction_applied is not None and abs(self._memory_fraction_applied - fraction) < 1e-6:
+            return
+        try:
+            torch.cuda.set_per_process_memory_fraction(fraction, 0)
+            self._memory_fraction_applied = fraction
+        except Exception:
+            self._memory_fraction_applied = None
+
+    def _restore_memory_fraction(self) -> None:
+        if self._memory_fraction_applied is None:
+            return
+        if torch.cuda.is_available():
+            try:
+                torch.cuda.set_per_process_memory_fraction(1.0, 0)
+            except Exception:
+                pass
+        self._memory_fraction_applied = None
+
+
+class IntensityHotkeys:
+    """Non-blocking 1-4 intensity switching. Safe when stdin is not a TTY."""
+
+    def __init__(self, controller: IntensityController) -> None:
+        self.controller = controller
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._fd: Optional[int] = None
+        self._old_attrs: Any = None
+        self._active = False
+
+    def start(self) -> bool:
+        try:
+            if not sys.stdin.isatty():
+                return False
+        except Exception:
+            return False
+        try:
+            import termios
+            import tty
+
+            fd = sys.stdin.fileno()
+            self._old_attrs = termios.tcgetattr(fd)
+            self._fd = fd
+            tty.setcbreak(fd)
+            atexit.register(self.stop)
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, name="bitai-intensity-hotkeys", daemon=True)
+            self._thread.start()
+            self._active = True
+            LOG.info("GPU intensity hotkeys: [1] Light  [2] Medium  [3] High  [4] Auto")
+            return True
+        except Exception:
+            self.stop()
+            return False
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread is not threading.current_thread():
+            try:
+                thread.join(timeout=1.0)
+            except Exception:
+                pass
+        self._restore_terminal()
+        self._active = False
+
+    def _restore_terminal(self) -> None:
+        fd = self._fd
+        old_attrs = self._old_attrs
+        self._fd = None
+        self._old_attrs = None
+        if fd is None or old_attrs is None:
+            return
+        try:
+            import termios
+
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+        except Exception:
+            pass
+
+    def _run(self) -> None:
+        try:
+            while not self._stop.is_set():
+                try:
+                    ready, _, _ = select.select([sys.stdin], [], [], 0.25)
+                except Exception:
+                    break
+                if not ready:
+                    continue
+                try:
+                    char = sys.stdin.read(1)
+                except Exception:
+                    break
+                mode = HOTKEY_TO_INTENSITY.get(char)
+                if mode:
+                    try:
+                        self.controller.set_mode(mode, source="hotkey")
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        finally:
+            self._restore_terminal()
 
 
 def round_reward_planck(round_index: int) -> int:
@@ -751,6 +1203,8 @@ class MinerDashboard:
             self.block_number = int(block_number)
             if difficulty is not None:
                 self.difficulty = int(difficulty)
+        if INTENSITY is not None:
+            INTENSITY.set_remaining_blocks(remaining_blocks_in_round(block_number))
 
     def set_network(
         self,
@@ -773,6 +1227,8 @@ class MinerDashboard:
             self.round_index = int(round_index)
             self.block_number = int(block_number)
             self.difficulty = int(difficulty)
+        if INTENSITY is not None:
+            INTENSITY.set_remaining_blocks(remaining_blocks_in_round(block_number))
 
     def set_status(self, status: str) -> None:
         with self.lock:
@@ -929,6 +1385,27 @@ class MinerDashboard:
             fan,
         )
 
+        intensity_label = "HIGH"
+        hotkey_hint = "CLI --intensity light|medium|high|auto"
+        if INTENSITY is not None:
+            intensity_label = INTENSITY.dashboard_label()
+        try:
+            if sys.stdin.isatty():
+                hotkey_hint = "[1] Light  [2] Medium  [3] High  [4] Auto"
+        except Exception:
+            pass
+        intensity = Table.grid(padding=(0, 2), expand=True)
+        intensity.add_column(ratio=1)
+        intensity.add_column(ratio=1)
+        intensity.add_row(
+            self._metric("Intensity Mode", intensity_label, "bold cyan"),
+            self._metric("Live Switch", hotkey_hint, "white"),
+        )
+        intensity.add_row(
+            self._metric("GPU Temp", temp, temp_style),
+            self._metric("GPU Power / Fan", f"{power}   {fan}", "white"),
+        )
+
         mining = Table(
             box=box.SIMPLE_HEAD,
             expand=True,
@@ -976,7 +1453,7 @@ class MinerDashboard:
         body = Group(
             Panel(network, title="Network Status", border_style="cyan", box=box.ROUNDED),
             Panel(
-                Group(identity, hardware, mining),
+                Group(identity, hardware, intensity, mining),
                 title="GPU Telemetry & Mining",
                 border_style="magenta",
                 box=box.ROUNDED,
@@ -2150,78 +2627,88 @@ def train_round(
     if DASHBOARD is not None:
         DASHBOARD.set_status("Training")
         DASHBOARD.set_training(step=0, iterations=iterations, loss=loss_before_f, it_per_s=0.0, tflops=0.0)
+    if INTENSITY is not None:
+        INTENSITY.begin_training()
 
-    while step < iterations:
-        try:
-            if universal:
-                loss = model.projection_loss()
-                loss.backward()
-            else:
-                for _accum_i in range(accum):
-                    if sample_cursor + micro > dataset_n:
-                        sample_cursor = 0
-                    xb = features[sample_cursor : sample_cursor + micro].to(profile.device)
-                    yb = labels[sample_cursor : sample_cursor + micro].to(profile.device)
-                    sample_cursor += micro
-                    with torch.amp.autocast("cuda", enabled=use_amp):
-                        logits = model(xb)
-                        loss = criterion(logits, yb) / accum
-                    scaler.scale(loss).backward()
-            if use_amp:
-                scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            for param in model.parameters():
-                if param.grad is not None:
-                    param.grad.data = torch.nan_to_num(
-                        param.grad.data, nan=0.0, posinf=0.0, neginf=0.0
+    try:
+        while step < iterations:
+            step_started = time.perf_counter()
+            try:
+                if universal:
+                    loss = model.projection_loss()
+                    loss.backward()
+                else:
+                    for _accum_i in range(accum):
+                        if sample_cursor + micro > dataset_n:
+                            sample_cursor = 0
+                        xb = features[sample_cursor : sample_cursor + micro].to(profile.device)
+                        yb = labels[sample_cursor : sample_cursor + micro].to(profile.device)
+                        sample_cursor += micro
+                        with torch.amp.autocast("cuda", enabled=use_amp):
+                            logits = model(xb)
+                            loss = criterion(logits, yb) / accum
+                        scaler.scale(loss).backward()
+                if use_amp:
+                    scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                for param in model.parameters():
+                    if param.grad is not None:
+                        param.grad.data = torch.nan_to_num(
+                            param.grad.data, nan=0.0, posinf=0.0, neginf=0.0
+                        )
+                scaler.step(optimizer)
+                scaler.update()
+                last_sketch = gradient_sketch(model)
+                optimizer.zero_grad(set_to_none=True)
+                step += 1
+                last_loss = float(loss.detach().float().item() * (1 if universal else accum))
+                if INTENSITY is not None:
+                    INTENSITY.after_train_step(time.perf_counter() - step_started)
+
+                elapsed = max(time.perf_counter() - train_started, 1e-6)
+                it_per_s = step / elapsed
+                samples = max(1, micro * accum)
+                # Forward + backward is roughly 6 FLOPs per parameter per sample.
+                tflops = (6.0 * params * samples * it_per_s) / 1e12
+                now = time.perf_counter()
+                if progress is not None and (step == 1 or step == iterations or now - last_report >= 1.0):
+                    progress(step, iterations, last_loss, it_per_s, tflops)
+                    last_report = now
+                elif DASHBOARD is not None and (step == 1 or step == iterations or now - last_report >= 1.0):
+                    DASHBOARD.set_training(
+                        step=step,
+                        iterations=iterations,
+                        loss=last_loss,
+                        it_per_s=it_per_s,
+                        tflops=tflops,
                     )
-            scaler.step(optimizer)
-            scaler.update()
-            last_sketch = gradient_sketch(model)
-            optimizer.zero_grad(set_to_none=True)
-            step += 1
-            last_loss = float(loss.detach().float().item() * (1 if universal else accum))
+                    last_report = now
 
-            elapsed = max(time.perf_counter() - train_started, 1e-6)
-            it_per_s = step / elapsed
-            samples = max(1, micro * accum)
-            # Forward + backward is roughly 6 FLOPs per parameter per sample.
-            tflops = (6.0 * params * samples * it_per_s) / 1e12
-            now = time.perf_counter()
-            if progress is not None and (step == 1 or step == iterations or now - last_report >= 1.0):
-                progress(step, iterations, last_loss, it_per_s, tflops)
-                last_report = now
-            elif DASHBOARD is not None and (step == 1 or step == iterations or now - last_report >= 1.0):
-                DASHBOARD.set_training(
-                    step=step,
-                    iterations=iterations,
-                    loss=last_loss,
-                    it_per_s=it_per_s,
-                    tflops=tflops,
-                )
-                last_report = now
+                if step == 1 or step == iterations or step % max(1, iterations // 16) == 0:
+                    ckpt = {
+                        "step": step,
+                        "loss": last_loss,
+                        "gradient": last_sketch,
+                    }
+                    checkpoints.append(ckpt)
+                    leaves.append(json.dumps(ckpt, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+                    if DEBUG_MODE:
+                        LOG.info("step %s/%s loss=%.6f  %.2f it/s  %.3f TFLOPS", step, iterations, last_loss, it_per_s, tflops)
+            except RuntimeError as exc:
+                message = str(exc).lower()
+                if "out of memory" not in message or oom_retries >= 6:
+                    raise
+                oom_retries += 1
+                if profile.device.type == "cuda":
+                    torch.cuda.empty_cache()
+                micro = max(1, micro // 2)
+                accum = accum * 2
+                optimizer.zero_grad(set_to_none=True)
+                LOG.warning("OOM: reducing micro-batch to %s, accumulation=%s", micro, accum)
 
-            if step == 1 or step == iterations or step % max(1, iterations // 16) == 0:
-                ckpt = {
-                    "step": step,
-                    "loss": last_loss,
-                    "gradient": last_sketch,
-                }
-                checkpoints.append(ckpt)
-                leaves.append(json.dumps(ckpt, separators=(",", ":"), sort_keys=True).encode("utf-8"))
-                if DEBUG_MODE:
-                    LOG.info("step %s/%s loss=%.6f  %.2f it/s  %.3f TFLOPS", step, iterations, last_loss, it_per_s, tflops)
-        except RuntimeError as exc:
-            message = str(exc).lower()
-            if "out of memory" not in message or oom_retries >= 6:
-                raise
-            oom_retries += 1
-            if profile.device.type == "cuda":
-                torch.cuda.empty_cache()
-            micro = max(1, micro // 2)
-            accum = accum * 2
-            optimizer.zero_grad(set_to_none=True)
-            LOG.warning("OOM: reducing micro-batch to %s, accumulation=%s", micro, accum)
+    finally:
+        if INTENSITY is not None:
+            INTENSITY.end_training()
 
     loss_after_f = run_eval()
     if not (loss_after_f == loss_after_f) or loss_after_f in (float("inf"), float("-inf")):
@@ -2867,12 +3354,17 @@ def mine_one_round(
     state: dict[str, Any],
 ) -> None:
     remaining = chain.remaining_blocks(state["block"])
+    if INTENSITY is not None:
+        INTENSITY.begin_round_work(remaining)
+        INTENSITY.set_remaining_blocks(remaining)
     if DASHBOARD is not None:
         DASHBOARD.set_chain(state["round"], state["block"], state.get("difficulty"))
     if remaining < 3:
         LOG.info("too few blocks left in the round (%s), waiting for the next one", remaining)
         if DASHBOARD is not None:
             DASHBOARD.set_status("Waiting for next round")
+        if INTENSITY is not None:
+            INTENSITY.end_round_work()
         return
     if TIER_ORDER.get(profile.tier, 1) < TIER_ORDER.get(state["task_tier"], 1):
         LOG.warning(
@@ -2880,10 +3372,14 @@ def mine_one_round(
             profile.tier,
             state["task_tier"],
         )
+        if INTENSITY is not None:
+            INTENSITY.end_round_work()
         return
     if already_revealed(chain, state["round"], keypair.ss58_address):
         LOG.info("round %s is already revealed for this account", state["round"])
         maybe_mark_accepted(chain, keypair, state["round"], "miner")
+        if INTENSITY is not None:
+            INTENSITY.mark_proof_submitted()
         return
 
     iterations = max(int(state["difficulty"]), 1)
@@ -2910,6 +3406,8 @@ def mine_one_round(
     saved_ok = bool(saved) and saved_proof_matches_chain(saved, state, keypair)
     if committed and not saved_ok:
         LOG.error("commit exists, but local proof.json is missing or does not match this round seed")
+        if INTENSITY is not None:
+            INTENSITY.end_round_work()
         return
     if saved_ok:
         merkle = as_bytes32(saved["merkle_root"])
@@ -2941,6 +3439,8 @@ def mine_one_round(
             )
         except RuntimeError as exc:
             LOG.warning("skipping round %s: %s", state["round"], exc)
+            if INTENSITY is not None:
+                INTENSITY.end_round_work()
             return
         if result.loss_after >= result.loss_before:
             LOG.warning(
@@ -2949,6 +3449,8 @@ def mine_one_round(
                 result.loss_before,
                 result.loss_after,
             )
+            if INTENSITY is not None:
+                INTENSITY.end_round_work()
             return
         merkle = result.merkle
         loss_before = result.loss_before
@@ -3002,6 +3504,8 @@ def mine_one_round(
     latest = chain.round_state()
     if latest["round"] != state["round"]:
         LOG.warning("round changed during training, aborting commit")
+        if INTENSITY is not None:
+            INTENSITY.end_round_work()
         return
 
     if DASHBOARD is not None:
@@ -3021,9 +3525,13 @@ def mine_one_round(
     latest = chain.round_state()
     if latest["round"] != state["round"]:
         LOG.warning("round closed before reveal_proof")
+        if INTENSITY is not None:
+            INTENSITY.end_round_work()
         return
     if already_revealed(chain, state["round"], keypair.ss58_address):
         maybe_mark_accepted(chain, keypair, state["round"], "miner")
+        if INTENSITY is not None:
+            INTENSITY.mark_proof_submitted()
         return
 
     if DASHBOARD is not None:
@@ -3052,6 +3560,8 @@ def mine_one_round(
     if DASHBOARD is not None:
         DASHBOARD.note_accepted(int(state["round"]), "miner")
         DASHBOARD.set_status("Proof submitted")
+    if INTENSITY is not None:
+        INTENSITY.mark_proof_submitted()
     maybe_mark_accepted(chain, keypair, state["round"], "miner")
 
 
@@ -3106,6 +3616,8 @@ def validate_round(
     if DASHBOARD is not None:
         DASHBOARD.set_status("Validating")
         DASHBOARD.set_chain(state["round"], state["block"], state.get("difficulty"))
+    if INTENSITY is not None:
+        INTENSITY.begin_round_work(chain.remaining_blocks(state["block"]))
     reveals = iter_reveals(chain, state["round"])
     local: Optional[TrainResult] = None
     attempted: set[tuple[int, str]] = getattr(validate_round, "_attempted", set())
@@ -3132,43 +3644,47 @@ def validate_round(
             return None
         return local
 
-    trained = ensure_local()
-    if trained is not None:
-        verify_canary_if_needed(chain, keypair, state, trained.gradient)
-    if not reveals:
-        return
-    for miner, record in reveals:
-        if record.get("verified"):
-            continue
-        key = (int(state["round"]), str(miner))
-        if key in attempted:
-            continue
-        LOG.info("validator checking proof from miner %s", miner)
-        trained_local = ensure_local()
-        if trained_local is None:
+    try:
+        trained = ensure_local()
+        if trained is not None:
+            verify_canary_if_needed(chain, keypair, state, trained.gradient)
+        if not reveals:
             return
-        reported = flatten_gradient(record.get("gradient"))
-        similarity = cosine_similarity_ppm(trained_local.gradient, reported)
-        loss_before = int(record.get("loss_before") or 0)
-        loss_after = int(record.get("loss_after") or 0)
-        if loss_after >= loss_before:
-            similarity = 0
-        LOG.info("cosine similarity = %s ppm (threshold %s)", similarity, SIMILARITY_THRESHOLD_PPM)
-        try:
-            chain.submit(
-                keypair,
-                "verify_proof",
-                {"miner": miner, "gradient": bounded_vec_param(trained_local.gradient)},
-            )
-            attempted.add(key)
-            if similarity >= SIMILARITY_THRESHOLD_PPM:
-                ui_accepted("validator accepted proof from %s  similarity=%s ppm", miner, similarity)
-                if DASHBOARD is not None:
-                    DASHBOARD.note_accepted(int(state["round"]), "validator")
-            else:
-                LOG.warning("validator rejected proof from %s  similarity=%s ppm", miner, similarity)
-        except Exception as exc:  # noqa: BLE001
-            LOG.warning("verify_proof failed for %s: %s", miner, exc)
+        for miner, record in reveals:
+            if record.get("verified"):
+                continue
+            key = (int(state["round"]), str(miner))
+            if key in attempted:
+                continue
+            LOG.info("validator checking proof from miner %s", miner)
+            trained_local = ensure_local()
+            if trained_local is None:
+                return
+            reported = flatten_gradient(record.get("gradient"))
+            similarity = cosine_similarity_ppm(trained_local.gradient, reported)
+            loss_before = int(record.get("loss_before") or 0)
+            loss_after = int(record.get("loss_after") or 0)
+            if loss_after >= loss_before:
+                similarity = 0
+            LOG.info("cosine similarity = %s ppm (threshold %s)", similarity, SIMILARITY_THRESHOLD_PPM)
+            try:
+                chain.submit(
+                    keypair,
+                    "verify_proof",
+                    {"miner": miner, "gradient": bounded_vec_param(trained_local.gradient)},
+                )
+                attempted.add(key)
+                if similarity >= SIMILARITY_THRESHOLD_PPM:
+                    ui_accepted("validator accepted proof from %s  similarity=%s ppm", miner, similarity)
+                    if DASHBOARD is not None:
+                        DASHBOARD.note_accepted(int(state["round"]), "validator")
+                else:
+                    LOG.warning("validator rejected proof from %s  similarity=%s ppm", miner, similarity)
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("verify_proof failed for %s: %s", miner, exc)
+    finally:
+        if INTENSITY is not None:
+            INTENSITY.end_round_work()
 
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
@@ -3190,6 +3706,12 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--log-level", default="INFO")
     parser.add_argument("--debug", action="store_true", help="Show raw stack traces and extra diagnostics")
     parser.add_argument("--no-dashboard", action="store_true", help="Disable the live Rich dashboard")
+    parser.add_argument(
+        "--intensity",
+        choices=INTENSITY_MODES,
+        default=(os.environ.get("BITAI_INTENSITY") or "auto").strip().lower() or "auto",
+        help="GPU intensity: light, medium, high, or auto (default: auto). Does not change training math.",
+    )
     parser.add_argument(
         "--ensure-wallet",
         action="store_true",
@@ -3330,7 +3852,7 @@ def poll_accepted_rounds(chain: ChainClient, keypair: Keypair, current_round: in
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    global DASHBOARD, DEBUG_MODE
+    global DASHBOARD, DEBUG_MODE, INTENSITY
     args = parse_args(argv)
     if args.ensure_wallet:
         return ensure_wallet_cli()
@@ -3368,6 +3890,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.no_dashboard:
         dashboard.enabled = False
     DASHBOARD = dashboard
+    intensity = IntensityController(mode=args.intensity, gpu=gpu)
+    hotkeys = IntensityHotkeys(intensity)
+    INTENSITY = intensity
+    intensity.start()
+    hotkeys.start()
+    atexit.register(hotkeys.stop)
+    atexit.register(intensity.stop)
 
     poller: Optional[NetworkPoller] = None
     dashboard.set_identity(keypair.ss58_address, args.role, args.url)
@@ -3391,6 +3920,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         for note in profile.notes:
             LOG.info("hardware: %s", note)
     LOG.info("account %s  role=%s", keypair.ss58_address, dashboard.role)
+    LOG.info("GPU intensity %s", intensity.dashboard_label())
 
     chain = ChainClient(args.url)
     try:
@@ -3481,9 +4011,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     finally:
         if poller is not None:
             poller.stop()
+        try:
+            hotkeys.stop()
+        except Exception:
+            pass
+        try:
+            intensity.stop()
+        except Exception:
+            pass
         dashboard.stop()
         gpu.close()
         DASHBOARD = None
+        INTENSITY = None
 
 
 if __name__ == "__main__":

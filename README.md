@@ -102,6 +102,38 @@ Later runs reuse `miner-client/.wallet.env` and skip the recovery-phrase screen.
 
 `--role miner` is the default so a new account with 0 BTAI can start immediately. `--role both` also checks other miners' proofs. Aura + GRANDPA block production is a separate advanced step and is **not** required to mine.
 
+### 5. Choose GPU intensity
+
+`./start-miner.sh` asks for a GPU intensity mode on startup and defaults to `auto` if you press Enter. You can also pass the mode directly:
+
+```sh
+./start-miner.sh --intensity auto
+./start-miner.sh --intensity light
+python miner.py --intensity medium
+```
+
+| Mode | GPU load control | Training math |
+| --- | --- | --- |
+| `light` | ~45–60 ms sleep after each optimizer step | Unchanged |
+| `medium` | ~15–20 ms sleep after each optimizer step | Unchanged |
+| `high` | 0 ms extra sleep | Unchanged |
+| `auto` | Closed-loop sleeps from GPU temp, fan, and power | Unchanged |
+
+Intensity never changes batch tensors, model weights, micro-batch size, or gradient-accumulation steps. Validators still compare the same gradient sketch with cosine similarity.
+
+`auto` polls GPU temperature, power, and fan every 2 seconds. It adds sleep when temperature is at least 74 °C, fan is at least 78%, or power is at least 88% of TDP, and it ramps back toward `high` when temperature is at most 66 °C and fan is at most 65%. If those sensors are unavailable, `auto` falls back to `medium`.
+
+If fewer than 12 blocks remain in the 50-block round and training is not finished, the miner temporarily switches to `high` until the round proof is submitted.
+
+On an interactive terminal, live hotkeys work while the dashboard is running:
+
+- `[1]` Light
+- `[2]` Medium
+- `[3]` High
+- `[4]` Auto
+
+Background, `nohup`, and other non-TTY sessions skip hotkeys and keep the selected `--intensity` mode.
+
 ### Automatic downloadable trained `.safetensors` checkpoints
 
 After a real task round, the miner writes the updated weights to `~/.cache/bitai-ipfs/outputs/round_<round>_<account>.safetensors` and publishes them to IPFS. `./start-miner.sh` installs and starts a local Kubo daemon when needed, so miners do not need a Pinata account. The proof then submits the real IPFS CID and the log prints `uploaded trained model to IPFS: <cid>`.

@@ -92,6 +92,35 @@ The default command already mines on the public network. To point at a local nod
 BITAI_ROLE=validator ./start-miner.sh --dev //Bob
 ```
 
+### GPU intensity modes
+
+`./start-miner.sh` offers `light`, `medium`, `high`, or `auto` on startup and defaults to `auto`. Pass the mode explicitly when you do not want the prompt:
+
+```sh
+./start-miner.sh --intensity auto
+python miner.py --intensity light
+```
+
+These modes only change calibrated inter-step sleeps and optional CUDA memory-fraction caps. They do **not** change batch tensors, model weights, or gradient-accumulation steps, so the submitted gradient stays identical for validator cosine-similarity checks.
+
+| Mode | Inter-step sleep |
+| --- | --- |
+| `high` | 0 ms |
+| `medium` | ~15–20 ms |
+| `light` | ~45–60 ms |
+| `auto` | thermal / power closed loop; falls back to `medium` without GPU sensors |
+
+If fewer than 12 blocks remain in the current 50-block round and training is unfinished, the client overrides throttling to `high` until the round proof is submitted.
+
+While the TUI is running on a TTY, press:
+
+- `[1]` Light
+- `[2]` Medium
+- `[3]` High
+- `[4]` Auto
+
+Hotkeys stay disabled when `stdin` is not a terminal, so `nohup` and other background sessions keep running.
+
 Manually, after activating the venv and creating a wallet:
 
 ```sh
