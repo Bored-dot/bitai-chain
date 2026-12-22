@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """bitAI miner and validator client.
 
-Connects to a local bitAI node, trains a small PyTorch network for the active
-PoUW round, and submits Commit-Reveal proofs. In validator mode it recomputes
-the same seeded training run and scores gradient cosine similarity.
+Connects to the public mainnet RPC by default, or to a local bitAI node when
+--url is set, trains a small PyTorch network for the active PoUW round, and
+submits Commit-Reveal proofs. In validator mode it recomputes the same seeded
+training run and scores gradient cosine similarity.
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ logging.addLevelName(ACCEPTED_LEVEL, "ACCEPTED")
 DASHBOARD: Optional["MinerDashboard"] = None
 DEBUG_MODE = False
 
-DEFAULT_URL = "ws://127.0.0.1:9944"
+DEFAULT_URL = "wss://compete-goals-lodge-suits.trycloudflare.com"
 PALLET = "BitaiPouw"
 BLOCKS_PER_ROUND = 50
 MAX_GRADIENT_LEN = 64
@@ -2331,7 +2332,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         "--rpc",
         dest="url",
         default=os.environ.get("BITAI_URL", DEFAULT_URL),
-        help="WebSocket RPC endpoint of a local node or a public RPC such as wss://bitai-node.duckdns.org",
+        help="WebSocket RPC endpoint. Defaults to the public mainnet RPC; use ws://127.0.0.1:9944 for a local node",
     )
     parser.add_argument(
         "--suri",

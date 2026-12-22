@@ -1,6 +1,6 @@
 # bitAI miner-client
 
-Python 3.10+ client for mining and validation on the bitAI chain. It connects to a local node, follows AI rounds from `pallet-bitai-pouw` (including Fallback tasks), trains a small PyTorch network, and submits Commit-Reveal proofs.
+Python 3.10+ client for mining and validation on the bitAI chain. By default it connects to the public mainnet RPC, follows AI rounds from `pallet-bitai-pouw` (including Fallback tasks), trains a small PyTorch network, and submits Commit-Reveal proofs. No local node compilation is required.
 
 Repository: [https://github.com/Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain)
 
@@ -11,16 +11,17 @@ cd bitai-chain/miner-client
 
 ## Prerequisites
 
-- Python 3.10 or newer
-- A built local node binary if you want `./start-miner.sh` to launch the chain for you:
-
-```sh
-cargo build --release
-```
-
+- Python 3.10 or newer (`python3` and `python3-venv`)
+- `git`
 - For GPU: NVIDIA driver + CUDA, or AMD ROCm. If no GPU is available, the client runs on CPU.
 
-You can still start the node yourself at `ws://127.0.0.1:9944`:
+The default RPC is the public mainnet endpoint `wss://compete-goals-lodge-suits.trycloudflare.com`. To mine against a local node instead:
+
+```sh
+./start-miner.sh --url ws://127.0.0.1:9944
+```
+
+A local development node can be started with:
 
 ```sh
 ./target/release/bitai-node --dev --rpc-cors all
@@ -37,7 +38,7 @@ cp .env.example .env
 CPU: `docker compose --profile cpu up --build`  
 NVIDIA GPU: `docker compose --profile gpu up --build` (requires NVIDIA Container Toolkit)
 
-The default RPC is `wss://bitai-node.duckdns.org`. For a local node, set `BITAI_URL=ws://host.docker.internal:9944`.
+The default RPC is `wss://compete-goals-lodge-suits.trycloudflare.com`. For a local node, set `BITAI_URL=ws://host.docker.internal:9944`.
 
 ## Starting
 
@@ -53,8 +54,9 @@ The script:
 1. creates a Python `venv` in `.venv`
 2. installs packages from `requirements.txt` (`substrate-interface`, `torch`, `safetensors`, `numpy`, `requests`)
 3. on the first run, creates a new BTAI wallet and walks you through saving the recovery phrase
-4. starts a local node with `--chain mainnet` in the background when `ws://127.0.0.1:9944` is not already reachable (`--dev` starts a development chain instead)
-5. launches `miner.py` with the saved wallet
+4. connects to the public mainnet RPC `wss://compete-goals-lodge-suits.trycloudflare.com` by default
+5. starts a local node only when you pass `--url ws://127.0.0.1:9944` and that node is not already reachable (`--dev` starts a development chain instead)
+6. launches `miner.py` with the saved wallet
 
 ### First-run wallet
 
@@ -75,10 +77,10 @@ For local `--dev` testing you can still pass a well-known account:
 ./start-miner.sh --dev //Alice
 ```
 
-To mine against a remote public node instead of starting a local chain:
+The default command already mines on the public network. To point at a local node:
 
 ```sh
-./start-miner.sh --rpc wss://bitai-node.duckdns.org
+./start-miner.sh --url ws://127.0.0.1:9944
 ```
 
 `./start-miner.sh` defaults to `--role miner`, so a new account with 0 BTAI does not call `register_validator`. Pass `--role validator` or `--role both` when you also want to validate:
@@ -94,8 +96,9 @@ Manually, after activating the venv and creating a wallet:
 ```sh
 source .venv/bin/activate
 python miner.py --ensure-wallet
+python miner.py --role both
 python miner.py --url ws://127.0.0.1:9944 --role both
-python miner.py --rpc wss://bitai-node.duckdns.org --role both
+python miner.py --rpc wss://compete-goals-lodge-suits.trycloudflare.com --role both
 ```
 
 ## What the client does

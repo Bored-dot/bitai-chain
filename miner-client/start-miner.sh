@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Create a local venv, install miner dependencies, onboard a wallet, start a
-# local node when needed, and launch the bitAI client.
+# Create a local venv, install miner dependencies, onboard a wallet, connect to
+# the public mainnet RPC by default, and launch the bitAI client. A local node
+# is started only when --url points at ws://127.0.0.1:9944.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,7 +14,13 @@ mkdir -p "$TMPDIR"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 VENV_DIR="${VENV_DIR:-$ROOT/.venv}"
-URL="${BITAI_URL:-ws://127.0.0.1:9944}"
+PUBLIC_URL="wss://compete-goals-lodge-suits.trycloudflare.com"
+LOCAL_URL="ws://127.0.0.1:9944"
+URL="${BITAI_URL:-$PUBLIC_URL}"
+URL_EXPLICIT=0
+if [[ -n "${BITAI_URL:-}" ]]; then
+  URL_EXPLICIT=1
+fi
 ROLE="${BITAI_ROLE:-miner}"
 LOG_LEVEL="${BITAI_LOG_LEVEL:-INFO}"
 WALLET_FILE="${BITAI_WALLET_FILE:-$ROOT/.wallet.env}"
@@ -28,14 +35,16 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --rpc|--url)
       if [[ $# -lt 2 || -z "${2:-}" ]]; then
-        echo "Missing value for $1. Example: ./start-miner.sh --rpc wss://bitai-node.duckdns.org"
+        echo "Missing value for $1. Example: ./start-miner.sh --rpc $PUBLIC_URL"
         exit 1
       fi
       URL="$2"
+      URL_EXPLICIT=1
       shift 2
       ;;
     --rpc=*|--url=*)
       URL="${1#*=}"
+      URL_EXPLICIT=1
       shift
       ;;
     --role)
@@ -62,13 +71,16 @@ while [[ $# -gt 0 ]]; do
       echo "  --dev          Start a local development chain instead of --chain mainnet"
       echo "  wallet         Optional development account such as //Alice"
       echo
+      echo "Default RPC: $PUBLIC_URL"
+      echo "Local node:  ./start-miner.sh --url $LOCAL_URL"
       echo "The default role is miner so a new account with 0 BTAI does not pay the validator registration fee."
       echo
       echo "Examples:"
       echo "  ./start-miner.sh"
-      echo "  ./start-miner.sh --role validator"
+      echo "  ./start-miner.sh --role both"
+      echo "  ./start-miner.sh --url $LOCAL_URL"
       echo "  ./start-miner.sh --role both --dev //Alice"
-      echo "  ./start-miner.sh --rpc wss://bitai-node.duckdns.org"
+      echo "  ./start-miner.sh --rpc $PUBLIC_URL"
       exit 0
       ;;
     --)
@@ -98,6 +110,12 @@ case "$ROLE" in
     exit 1
     ;;
 esac
+
+# --dev is a local test chain. Keep the public mainnet default unless the user
+# already chose an RPC with --url/--rpc or BITAI_URL.
+if [[ "$DEV_MODE" == "1" && "$URL_EXPLICIT" == "0" ]]; then
+  URL="$LOCAL_URL"
+fi
 
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
   echo "Python 3 was not found. Install python3 and python3-venv."

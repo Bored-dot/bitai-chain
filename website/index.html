@@ -264,7 +264,7 @@
     <section id="start" class="mx-auto max-w-6xl px-5 py-12">
       <p class="mb-3 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Onboarding</p>
       <h2 class="font-display text-3xl font-bold md:text-4xl">How to start mining</h2>
-      <p class="mt-3 max-w-3xl text-mist">Follow the tabs from left to right. Every command has a copy button. If you only want to check the chain, skip ahead to Option C and run a verifying node.</p>
+      <p class="mt-3 max-w-3xl text-mist">Mine with a GPU or CPU in about 2 minutes. You do not need to compile the Rust node. Follow the tabs from left to right. Every command has a copy button. If you only want to check the chain, skip ahead to Option C and run a verifying node.</p>
 
       <div class="mt-8 rounded-[2rem] border border-line bg-panel p-5 md:p-8" data-guide>
         <div class="flex flex-wrap gap-2" role="tablist" aria-label="Mining and node setup">
@@ -277,7 +277,35 @@
 
         <div class="mt-8" data-panel="prereq">
           <h3 class="font-display text-2xl">Prerequisites</h3>
-          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">You do not need a data-center GPU to try bitAI. Check the three lists below, then pick a start option.</p>
+          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">You do not need a data-center GPU, and you do not need to compile the Rust node. Install Git and Python, then start the miner against the public mainnet RPC.</p>
+          <div class="mt-6 grid gap-4 md:grid-cols-2">
+            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+              <h4 class="font-display text-xl">Windows 10/11 (WSL2 Ubuntu)</h4>
+              <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
+                <li>Install a current NVIDIA driver on Windows if you have an NVIDIA GPU. CPU mining also works.</li>
+                <li>In PowerShell as Administrator: <span class="font-mono text-slate-200">wsl --install -d Ubuntu</span></li>
+                <li>Open Ubuntu, then install Git and Python with the commands below.</li>
+              </ul>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">sudo apt update
+sudo apt install -y git python3 python3-venv python3-pip</pre>
+              </div>
+            </article>
+            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+              <h4 class="font-display text-xl">Linux (Ubuntu/Debian)</h4>
+              <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
+                <li>Install Git, Python 3, and <span class="font-mono text-slate-200">python3-venv</span>.</li>
+                <li>For GPU mining, install the NVIDIA driver and confirm it with <span class="font-mono text-slate-200">nvidia-smi</span>.</li>
+                <li>Without a GPU the miner falls back to CPU.</li>
+              </ul>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">sudo apt update
+sudo apt install -y git python3 python3-venv python3-pip</pre>
+              </div>
+            </article>
+          </div>
           <div class="mt-6 grid gap-4 md:grid-cols-3">
             <article class="rounded-2xl border border-line bg-ink/70 p-5">
               <h4 class="font-display text-xl">Supported hardware</h4>
@@ -288,10 +316,10 @@
               </ul>
             </article>
             <article class="rounded-2xl border border-line bg-ink/70 p-5">
-              <h4 class="font-display text-xl">Operating system</h4>
+              <h4 class="font-display text-xl">Required packages</h4>
               <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
-                <li>Ubuntu 22.04 or 24.04 is the simplest path.</li>
-                <li>Windows 10 or 11 works through WSL2 with Ubuntu.</li>
+                <li><span class="font-mono text-slate-200">git</span> to clone the repository.</li>
+                <li><span class="font-mono text-slate-200">python3-venv</span> so <span class="font-mono text-slate-200">./start-miner.sh</span> can create its environment.</li>
                 <li>Python 3.10+ for the GitHub miner, or Docker if you prefer containers.</li>
               </ul>
             </article>
@@ -305,56 +333,52 @@
             </article>
           </div>
           <div class="mt-6 rounded-2xl border border-line bg-ink/70 p-5">
-            <h4 class="font-display text-xl">Optional browser wallet</h4>
-            <p class="mt-2 text-sm leading-relaxed text-mist">The miner can create your BTAI wallet on first launch. If you also want to submit tasks or inspect balances in the browser, install <a class="text-mint underline" href="https://www.talisman.xyz/" target="_blank" rel="noreferrer">Talisman</a> or <a class="text-mint underline" href="https://www.subwallet.app/" target="_blank" rel="noreferrer">SubWallet</a> and add this custom network:</p>
+            <h4 class="font-display text-xl">Wallet setup (SubWallet / Polkadot.js)</h4>
+            <p class="mt-2 text-sm leading-relaxed text-mist">The miner creates your BTAI wallet on first launch. To view balances in the browser, install <a class="text-mint underline" href="https://www.subwallet.app/" target="_blank" rel="noreferrer">SubWallet</a> or open <a class="text-mint underline" href="https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Fcompete-goals-lodge-suits.trycloudflare.com" target="_blank" rel="noreferrer">Polkadot.js Apps</a> and add this custom network:</p>
             <div class="code-shell mt-4">
               <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
-              <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">RPC: wss://blink-consortium-district-hearing.trycloudflare.com
-Token: BTAI
+              <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">RPC: wss://compete-goals-lodge-suits.trycloudflare.com
+Symbol: BTAI
 Decimals: 12
-SS58 format: 42</pre>
+Prefix: 42</pre>
             </div>
+            <p class="mt-3 text-xs leading-relaxed text-mist">Newly mined BTAI mature for 100 blocks before they can be spent.</p>
           </div>
         </div>
 
         <div class="mt-8 hidden" data-panel="github">
           <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">Option A · Recommended</p>
-          <h3 class="mt-2 font-display text-2xl">Quick start via GitHub</h3>
-          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">This path clones the official repository and starts the miner with one script. On first launch the script creates your wallet, then starts mining after you confirm that you saved the recovery phrase.</p>
+          <h3 class="mt-2 font-display text-2xl">Quick Start: mine with GPU/CPU in 2 minutes</h3>
+          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">This path clones the official repository and starts the miner with one script. No Rust node compilation is required. The miner connects to the public mainnet RPC <span class="font-mono text-slate-200">wss://compete-goals-lodge-suits.trycloudflare.com</span> by default.</p>
 
           <ol class="mt-6 space-y-6">
             <li class="rounded-2xl border border-line bg-ink/70 p-5">
               <p class="font-mono text-mint">Step 1</p>
               <h4 class="mt-1 font-display text-xl">Clone the repository</h4>
-              <p class="mt-2 text-sm leading-relaxed text-mist">Open a terminal and paste this command. It downloads bitAI and moves you into the miner folder.</p>
+              <p class="mt-2 text-sm leading-relaxed text-mist">Open Ubuntu or a Linux terminal and paste these commands. They download bitAI and move you into the miner folder.</p>
               <div class="code-shell mt-4">
                 <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
-                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">git clone https://github.com/Bored-dot/bitai-chain.git &amp;&amp; cd bitai-chain/miner-client</pre>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">git clone https://github.com/Bored-dot/bitai-chain.git
+cd bitai-chain/miner-client</pre>
               </div>
             </li>
             <li class="rounded-2xl border border-line bg-ink/70 p-5">
               <p class="font-mono text-mint">Step 2</p>
-              <h4 class="mt-1 font-display text-xl">Build the local node once</h4>
-              <p class="mt-2 text-sm leading-relaxed text-mist">The start script talks to a local node at <span class="font-mono text-slate-200">ws://127.0.0.1:9944</span>. If that node is not already running, the script will try to launch <span class="font-mono text-slate-200">bitai-node</span>. Build it once from the repository root:</p>
+              <h4 class="mt-1 font-display text-xl">Start the miner</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">One command installs the Python environment and starts mining on public mainnet:</p>
               <div class="code-shell mt-4">
                 <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
-                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">cd ..
-cargo build --release
-cd miner-client</pre>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">./start-miner.sh</pre>
               </div>
-              <p class="mt-3 text-xs leading-relaxed text-mist">To mine on the public network instead of a local development chain, set <span class="font-mono text-slate-200">BITAI_URL=wss://blink-consortium-district-hearing.trycloudflare.com</span> before starting the miner.</p>
+              <p class="mt-3 text-xs leading-relaxed text-mist">If you already run a local node, use <span class="font-mono text-slate-200">./start-miner.sh --url ws://127.0.0.1:9944</span> instead.</p>
             </li>
             <li class="rounded-2xl border border-line bg-ink/70 p-5">
               <p class="font-mono text-mint">Step 3</p>
-              <h4 class="mt-1 font-display text-xl">Run the miner</h4>
-              <div class="code-shell mt-4">
-                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
-                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">chmod +x start-miner.sh
-./start-miner.sh</pre>
-              </div>
+              <h4 class="mt-1 font-display text-xl">Save the wallet and choose a role</h4>
               <div class="mt-4 space-y-3 text-sm leading-relaxed text-mist">
-                <p>On first launch, <span class="font-mono text-slate-200">./start-miner.sh</span> automatically generates a secure 12-word recovery phrase and a BTAI address. The terminal pauses and shows both.</p>
+                <p>On first launch, <span class="font-mono text-slate-200">./start-miner.sh</span> generates a BTAI wallet offline and shows your public <span class="font-mono text-slate-200">5...</span> address plus a 12-word recovery phrase.</p>
                 <p>Write the 12 words down offline on paper. Never share them, and never paste them into a website or chat. When you have saved the phrase, type <span class="font-mono text-white">START</span> in capital letters. The miner then launches automatically.</p>
+                <p>The default role is <span class="font-mono text-slate-200">--role miner</span> (84% of round rewards). To mine and also validate proofs, run <span class="font-mono text-slate-200">./start-miner.sh --role both</span> (84% + 15%).</p>
                 <p>Later runs reuse the saved wallet in <span class="font-mono text-slate-200">miner-client/.wallet.env</span> and do not show the recovery phrase again. Keep that file private.</p>
               </div>
             </li>
@@ -404,7 +428,7 @@ cd miner-client</pre>
                 <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">chmod +x docker-start.sh
 ./docker-start.sh</pre>
               </div>
-              <p class="mt-3 text-xs leading-relaxed text-mist">Docker mines against the public RPC <span class="font-mono">wss://blink-consortium-district-hearing.trycloudflare.com</span> by default. Watch progress on <a class="text-mint underline" href="#bitpool">bitpool</a>.</p>
+              <p class="mt-3 text-xs leading-relaxed text-mist">Docker mines against the public RPC <span class="font-mono">wss://compete-goals-lodge-suits.trycloudflare.com</span> by default. Watch progress on <a class="text-mint underline" href="#bitpool">bitpool</a>.</p>
             </li>
           </ol>
         </div>
