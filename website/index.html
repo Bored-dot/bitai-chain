@@ -1001,8 +1001,8 @@ cargo build --release</pre>
     const RPC_MODE_KEY = "bitai.rpcMode";
     const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
     const PINATA_GATEWAY = "https://gateway.pinata.cloud/ipfs/";
-    const DIGEST_CID_RE = /^bafy[0-9a-f]{56}$/i;
-    const SAFE_CID_RE = /^[A-Za-z0-9]{10,128}$/;
+    const CIDV0_RE = /^Qm[1-9A-HJ-NP-Za-km-z]{44}$/;
+    const CIDV1_RE = /^bafybei[a-z2-7]{52}$/;
     const DECIMALS = 12;
     const UNIT = 10n ** 12n;
     const MAX_SUPPLY = 100_000_000n * UNIT;
@@ -1107,14 +1107,9 @@ cargo build --release</pre>
       return `<a class="break-all font-mono text-mint underline" href="${href}" target="_blank" rel="noreferrer">${cid}</a>`;
     }
 
-    function isDigestCid(cid) {
-      return DIGEST_CID_RE.test(String(cid || "").trim());
-    }
-
     function isRealIpfsCid(cid) {
       const value = String(cid || "").trim();
-      if (!SAFE_CID_RE.test(value) || isDigestCid(value)) return false;
-      return value.startsWith("Qm") || value.startsWith("bafy") || value.startsWith("bafk") || value.startsWith("ba");
+      return CIDV0_RE.test(value) || CIDV1_RE.test(value);
     }
 
     function copyCidButton(cid) {
@@ -1124,16 +1119,22 @@ cargo build --release</pre>
     function outputModelActions(cid) {
       if (!cid) return "—";
       const safe = escapeHtml(cid);
+      if (!isRealIpfsCid(cid)) {
+        return `
+        <div class="mt-2 space-y-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="rounded-full border border-line px-2 py-0.5 text-[11px] font-semibold text-mist">Verified On-Chain Digest (No IPFS File)</span>
+            <span class="break-all font-mono text-slate-300">${safe}</span>
+            ${copyCidButton(cid)}
+          </div>
+        </div>`;
+      }
       const pinata = `${PINATA_GATEWAY}${encodeURIComponent(cid)}`;
       const ipfsio = `${IPFS_GATEWAY}${encodeURIComponent(cid)}`;
-      const real = isRealIpfsCid(cid);
-      const badge = real
-        ? `<span class="rounded-full border border-mint/40 bg-mint/10 px-2 py-0.5 text-[11px] font-semibold text-mint">real IPFS CID</span>`
-        : `<span class="rounded-full border border-line px-2 py-0.5 text-[11px] font-semibold text-mist">content hash</span>`;
       return `
         <div class="mt-2 space-y-2">
           <div class="flex flex-wrap items-center gap-2">
-            ${badge}
+            <span class="rounded-full border border-mint/40 bg-mint/10 px-2 py-0.5 text-[11px] font-semibold text-mint">real IPFS CID</span>
             <a class="break-all font-mono text-mint underline" href="${pinata}" target="_blank" rel="noreferrer">${safe}</a>
             ${copyCidButton(cid)}
           </div>
