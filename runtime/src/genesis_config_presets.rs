@@ -15,22 +15,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{AccountId, BalancesConfig, RuntimeGenesisConfig, SudoConfig, GENESIS_MESSAGE};
+use crate::{
+	AccountId, BalancesConfig, RuntimeGenesisConfig, SessionConfig, SessionKeys, SudoConfig,
+	GENESIS_MESSAGE,
+};
 use alloc::{vec, vec::Vec};
 use frame_support::{build_struct_json_patch, BoundedVec};
 use serde_json::Value;
 use sp_consensus_aura::sr25519::AuthorityId as AuraId;
 use sp_consensus_grandpa::AuthorityId as GrandpaId;
-use sp_core::{ed25519, sr25519};
+use sp_core::{crypto::Ss58Codec, ed25519, sr25519};
 use sp_genesis_builder::{self, PresetId};
 use sp_keyring::Sr25519Keyring;
 
+fn session_keys(aura: AuraId, grandpa: GrandpaId) -> SessionKeys {
+	SessionKeys { aura, grandpa }
+}
+
 // Returns the genesis config presets populated with given parameters.
 fn testnet_genesis(
-	initial_authorities: Vec<(AuraId, GrandpaId)>,
+	initial_authorities: Vec<(AccountId, AuraId, GrandpaId)>,
 	endowed_accounts: Vec<AccountId>,
 	root: AccountId,
 ) -> Value {
+	let validators: Vec<AccountId> = initial_authorities.iter().map(|x| x.0.clone()).collect();
 	build_struct_json_patch!(RuntimeGenesisConfig {
 		balances: BalancesConfig {
 			balances: endowed_accounts
@@ -39,13 +47,29 @@ fn testnet_genesis(
 				.map(|k| (k, 1u128 << 60))
 				.collect::<Vec<_>>(),
 		},
-		aura: pallet_aura::GenesisConfig {
-			authorities: initial_authorities.iter().map(|x| x.0.clone()).collect::<Vec<_>>(),
-		},
-		grandpa: pallet_grandpa::GenesisConfig {
-			authorities: initial_authorities.iter().map(|x| (x.1.clone(), 1)).collect::<Vec<_>>(),
+		// Aura and GRANDPA authorities are installed by `pallet_session` from the session keys.
+		// Leaving these lists empty avoids the genesis double-init assertions.
+		aura: pallet_aura::GenesisConfig { authorities: vec![] },
+		grandpa: pallet_grandpa::GenesisConfig { authorities: vec![] },
+		session: SessionConfig {
+			keys: initial_authorities
+				.iter()
+				.map(|(account, aura, grandpa)| {
+					(
+						account.clone(),
+						account.clone(),
+						session_keys(aura.clone(), grandpa.clone()),
+					)
+				})
+				.collect::<Vec<_>>(),
+			..Default::default()
 		},
 		sudo: SudoConfig { key: Some(root) },
+		bitai_pouw: pallet_bitai_pouw::GenesisConfig {
+			validators: validators.clone(),
+			genesis_authorities: validators,
+			..Default::default()
+		},
 	})
 }
 
@@ -53,6 +77,7 @@ fn testnet_genesis(
 pub fn development_config_genesis() -> Value {
 	testnet_genesis(
 		vec![(
+			sp_keyring::Sr25519Keyring::Alice.to_account_id(),
 			sp_keyring::Sr25519Keyring::Alice.public().into(),
 			sp_keyring::Ed25519Keyring::Alice.public().into(),
 		)],
@@ -71,10 +96,12 @@ pub fn local_config_genesis() -> Value {
 	testnet_genesis(
 		vec![
 			(
+				sp_keyring::Sr25519Keyring::Alice.to_account_id(),
 				sp_keyring::Sr25519Keyring::Alice.public().into(),
 				sp_keyring::Ed25519Keyring::Alice.public().into(),
 			),
 			(
+				sp_keyring::Sr25519Keyring::Bob.to_account_id(),
 				sp_keyring::Sr25519Keyring::Bob.public().into(),
 				sp_keyring::Ed25519Keyring::Bob.public().into(),
 			),
@@ -110,20 +137,37 @@ fn mainnet_grandpa_authority() -> GrandpaId {
 	.into()
 }
 
+/// Mainnet validator account. The Aura session key is also the controller AccountId.
+fn mainnet_validator_account() -> AccountId {
+	AccountId::from_ss58check("5DSLbBQPxFFyDKwKqwXQsd7egwtXGpyKKEihjf6demKVXg4L")
+		.expect("mainnet Aura session key is a valid SS58 account")
+}
+
 /// Fair Launch genesis for bitAI mainnet: 0 pre-mine, no sudo key, production authorities.
 ///
 /// Token issuance starts at 0 BTAI. The NYT genesis timestamp proof is inscribed
-/// in `pallet-bitai-pouw`.
+/// in `pallet-bitai-pouw`. Session keys for the initial Pi 5 validator are registered
+/// so Aura and GRANDPA can rotate permissionlessly after launch.
 pub fn mainnet_config_genesis() -> Value {
+	let validator = mainnet_validator_account();
 	build_struct_json_patch!(RuntimeGenesisConfig {
 		balances: BalancesConfig { balances: vec![] },
-		aura: pallet_aura::GenesisConfig { authorities: vec![mainnet_aura_authority()] },
-		grandpa: pallet_grandpa::GenesisConfig {
-			authorities: vec![(mainnet_grandpa_authority(), 1)],
+		// Aura and GRANDPA authorities are installed by `pallet_session` from the Pi 5 session keys.
+		aura: pallet_aura::GenesisConfig { authorities: vec![] },
+		grandpa: pallet_grandpa::GenesisConfig { authorities: vec![] },
+		session: SessionConfig {
+			keys: vec![(
+				validator.clone(),
+				validator.clone(),
+				session_keys(mainnet_aura_authority(), mainnet_grandpa_authority()),
+			)],
+			..Default::default()
 		},
 		sudo: SudoConfig { key: None },
 		bitai_pouw: pallet_bitai_pouw::GenesisConfig {
 			genesis_message: BoundedVec::truncate_from(GENESIS_MESSAGE.as_bytes().to_vec()),
+			validators: vec![validator.clone()],
+			genesis_authorities: vec![validator],
 			..Default::default()
 		},
 	})

@@ -63,6 +63,7 @@ Anyone can run a verifying Full Node with no stake and no permission:
 - `--pruning archive --sync full` remains available for operators who want a full archive node.
 - Full nodes independently verify every new block after sync. Stake (`MinerBond` / `ValidatorBond`) applies only to mining and PoUW proof validation, not to running a verifying node.
 - Target hardware: Raspberry Pi 5 or an entry-level laptop.
+- Block production is permissionless. `pallet_session` rotates Aura + GRANDPA every 50 blocks from registered, bonded, non-jailed validators that have set session keys (`author_rotateKeys` + `session.setKeys`). Genesis authorities remain only if the live set would otherwise be empty. Equivocation, canary failure, and skipped canary liveness slash and jail the offender.
 
 ## 7. Directory structure in the project
 - `/node` — Node configuration, P2P network, and `chain_spec.rs` (Genesis block #0). Default live-network flags: `--state-pruning 256` and `--sync warp`.

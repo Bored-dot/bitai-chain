@@ -396,6 +396,25 @@ def test_commitment_binds_account_and_round() -> None:
         record("commitment binds miner account and round", "FAIL", "commitment collision across account/round")
 
 
+def test_validator_role_logs_session_key_setup() -> None:
+    source = inspect.getsource(miner.ensure_validator_registered)
+    helper = inspect.getsource(miner.ensure_validator_session_keys)
+    setup = inspect.getsource(miner.log_session_key_setup)
+    if "ensure_validator_session_keys" not in source:
+        record("validator role checks session keys", "FAIL", "ensure_validator_registered does not inspect session keys")
+        return
+    required = ("author_rotateKeys", "session.setKeys", "50 blocks")
+    missing = [item for item in required if item not in helper + setup]
+    if missing:
+        record("validator role logs session key setup", "FAIL", f"missing instructions: {missing}")
+        return
+    record(
+        "validator role logs session key setup",
+        "PASS",
+        "validator/both roles warn operators to run author_rotateKeys and session.setKeys",
+    )
+
+
 def test_on_chain_tier_is_self_reported() -> None:
     source = inspect.getsource(miner.ensure_registered)
     if "register_miner" in source:
@@ -430,6 +449,7 @@ def main() -> int:
             test_loss_is_force_decreased,
             test_gradient_sketch_survives_nan,
             test_commitment_binds_account_and_round,
+            test_validator_role_logs_session_key_setup,
             test_on_chain_tier_is_self_reported,
         ]
         for test in tests:

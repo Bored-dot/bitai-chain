@@ -113,6 +113,7 @@ python miner.py --rpc wss://bitai-node.duckdns.org --role both
 8. If the account has 0 BTAI, it first submits unsigned `open_miner_account`, then feeless `commit_proof` and `reveal_proof` (with a per-account/block rate limit).
 9. In one block it submits `commit_proof`, and in the next block `reveal_proof` with the Merkle root, `loss_before` / `loss_after`, a gradient sketch, iteration count, nonce, and the model IPFS CID.
 10. The validator registers with `register_validator`, repeats the same seeded training, and submits the attested gradient sketch in `verify_proof`. The chain recomputes cosine similarity (threshold 0.995). The validator also answers the honeypot/canary (`verify_canary`); copying the canary sketch slashes a lazy validator.
+11. `--role validator` / `--role both` verifies proofs. Aura + GRANDPA block production also needs a local `--validator` node, `author_rotateKeys`, and `session.setKeys`. If those session keys are missing, `miner.py` logs the setup commands and keeps verifying proofs.
 
 Artifacts are saved in `artifacts/round_<n>/`.
 

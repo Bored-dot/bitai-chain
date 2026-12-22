@@ -13,12 +13,14 @@
 //! - Reporter `report_fraud` during coinbase maturity (50% reporter / 50% burn)
 //! - Fair Launch: feeless successful `commit_proof` / `reveal_proof`; failed calls pay fees
 //! - Best-model IPFS CID published at the end of every round
+//! - Permissionless Aura/GRANDPA validator rotation via `pallet_session::SessionManager`
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
 
 pub use pallet::*;
+pub use pallet::JailReason;
 
 #[cfg(test)]
 mod mock;
@@ -52,10 +54,21 @@ pub const SIMILARITY_SCALE: u32 = 1_000_000;
 /// Maximum bytes stored in the immutable genesis timestamp proof.
 pub const MAX_GENESIS_MESSAGE_LEN: u32 = 256;
 
+/// Checks whether an operator has registered Aura/GRANDPA session keys.
+pub trait SessionKeyOwner<AccountId> {
+    /// Return `true` when `who` can be scheduled as a block producer.
+    fn has_session_keys(who: &AccountId) -> bool;
+}
+
+impl<AccountId> SessionKeyOwner<AccountId> for () {
+    fn has_session_keys(_who: &AccountId) -> bool {
+        true
+    }
+}
+
 /// Satoshi-style NYT genesis timestamp proof inscribed at Fair Launch.
 pub const DEFAULT_GENESIS_MESSAGE: &[u8] =
-    "NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis"
-        .as_bytes();
+    "NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis".as_bytes();
 
 /// VRAM hardware class advertised by a miner or required by a task.
 #[derive(
@@ -318,6 +331,13 @@ pub mod pallet {
         #[pallet::constant]
         type MaxTaskEpochs: Get<u32>;
 
+        /// Maximum Aura/GRANDPA authorities selected at session rotation.
+        #[pallet::constant]
+        type MaxSessionValidators: Get<u32>;
+
+        /// Session-key ownership check used when building the block-producer set.
+        type SessionKeyOwner: SessionKeyOwner<Self::AccountId>;
+
         /// Weight information for extrinsics.
         type WeightInfo: WeightInfo;
     }
@@ -512,11 +532,32 @@ pub mod pallet {
     pub type GenesisMessage<T: Config> =
         StorageValue<_, BoundedVec<u8, ConstU32<MAX_GENESIS_MESSAGE_LEN>>, ValueQuery>;
 
+    /// Genesis Aura/GRANDPA authority accounts used only if the live set would be empty.
+    #[pallet::storage]
+    pub type GenesisAuthorities<T: Config> =
+        StorageValue<_, BoundedVec<T::AccountId, T::MaxSessionValidators>, ValueQuery>;
+
+    /// Validators jailed for equivocation, canary failure, or liveness failure.
+    #[pallet::storage]
+    pub type JailedValidators<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, bool, ValueQuery>;
+
+    /// Block producers selected for the current session.
+    #[pallet::storage]
+    pub type ActiveSessionValidators<T: Config> =
+        StorageValue<_, BoundedVec<T::AccountId, T::MaxSessionValidators>, ValueQuery>;
+
     #[pallet::genesis_config]
     pub struct GenesisConfig<T: Config> {
         /// Launch headline inscribed as the genesis timestamp proof.
         #[serde(default)]
         pub genesis_message: BoundedVec<u8, ConstU32<MAX_GENESIS_MESSAGE_LEN>>,
+        /// Initial registered validators. Empty on Fair Launch until operators register.
+        #[serde(default)]
+        pub validators: Vec<T::AccountId>,
+        /// Genesis authority fallback retained only when the live validator set would be empty.
+        #[serde(default)]
+        pub genesis_authorities: Vec<T::AccountId>,
         #[serde(skip)]
         pub _config: core::marker::PhantomData<T>,
     }
@@ -525,6 +566,8 @@ pub mod pallet {
         fn default() -> Self {
             Self {
                 genesis_message: Pallet::<T>::default_genesis_message(),
+                validators: Vec::new(),
+                genesis_authorities: Vec::new(),
                 _config: core::marker::PhantomData,
             }
         }
@@ -548,6 +591,27 @@ pub mod pallet {
             Pallet::<T>::install_fallback_task();
             Pallet::<T>::assign_round_task();
             Pallet::<T>::install_canary();
+
+            let mut authorities = self.genesis_authorities.clone();
+            if authorities.is_empty() {
+                authorities = self.validators.clone();
+            }
+            GenesisAuthorities::<T>::put(
+                BoundedVec::<T::AccountId, T::MaxSessionValidators>::truncate_from(authorities),
+            );
+
+            for who in self.validators.iter().chain(self.genesis_authorities.iter()) {
+                if Validators::<T>::contains_key(who) {
+                    continue;
+                }
+                Validators::<T>::insert(
+                    who,
+                    ValidatorInfo {
+                        bonded: BalanceOf::<T>::zero(),
+                        active: true,
+                    },
+                );
+            }
         }
     }
 
@@ -671,6 +735,30 @@ pub mod pallet {
         },
         /// A zero-balance Fair Launch account was opened.
         MinerAccountOpened { who: T::AccountId },
+        /// A validator was jailed and removed from block production.
+        ValidatorJailed {
+            validator: T::AccountId,
+            reason: JailReason,
+        },
+        /// The session validator set was rebuilt from protocol-compliant operators.
+        SessionValidatorsUpdated {
+            session: u32,
+            validators: u32,
+            used_genesis_fallback: bool,
+        },
+    }
+
+    /// Why a validator was jailed.
+    #[derive(
+        Clone, Copy, Encode, Decode, DecodeWithMemTracking, Eq, PartialEq, Debug, TypeInfo, MaxEncodedLen,
+    )]
+    pub enum JailReason {
+        /// Signed conflicting Aura or GRANDPA messages.
+        Equivocation,
+        /// Accepted a honeypot/canary proof.
+        CanaryFailure,
+        /// Skipped the round canary or otherwise failed liveness.
+        LivenessFailure,
     }
 
     #[pallet::error]
@@ -751,6 +839,8 @@ pub mod pallet {
         InvalidEpochs,
         /// Account cannot cover the task bounty.
         InsufficientBounty,
+        /// Validator is jailed and cannot produce blocks or verify proofs.
+        ValidatorJailed,
     }
 
     #[pallet::hooks]
@@ -763,6 +853,7 @@ pub mod pallet {
 
             let blocks_per_round = T::BlocksPerRound::get();
             if !n.is_zero() && (n % blocks_per_round).is_zero() {
+                Self::enforce_canary_liveness();
                 Self::finalize_round();
                 Self::start_next_round(n);
             }
@@ -866,6 +957,10 @@ pub mod pallet {
             ensure!(
                 !SlashedValidators::<T>::get(&who),
                 Error::<T>::ValidatorSlashed
+            );
+            ensure!(
+                !JailedValidators::<T>::get(&who),
+                Error::<T>::ValidatorJailed
             );
 
             let mut bonded = BalanceOf::<T>::zero();
@@ -1311,6 +1406,7 @@ pub mod pallet {
                 !SlashedValidators::<T>::get(who),
                 Error::<T>::ValidatorSlashed
             );
+            ensure!(!JailedValidators::<T>::get(who), Error::<T>::ValidatorJailed);
             let mut validator = Validators::<T>::get(who).ok_or(Error::<T>::NotValidator)?;
             ensure!(validator.active, Error::<T>::NotValidator);
             if BondRequired::<T>::get() && validator.bonded.is_zero() {
@@ -1593,7 +1689,13 @@ pub mod pallet {
         }
 
         fn slash_validator(who: &T::AccountId) -> BalanceOf<T> {
+            Self::slash_and_jail(who, JailReason::CanaryFailure)
+        }
+
+        /// Slash a validator bond, jail the operator, and drop them from the next session.
+        pub fn slash_and_jail(who: &T::AccountId, reason: JailReason) -> BalanceOf<T> {
             SlashedValidators::<T>::insert(who, true);
+            JailedValidators::<T>::insert(who, true);
             let round = CurrentRound::<T>::get();
             ValidatorWork::<T>::remove(round, who);
 
@@ -1624,7 +1726,102 @@ pub mod pallet {
                 validator: who.clone(),
                 amount: slashed,
             });
+            Self::deposit_event(Event::ValidatorJailed {
+                validator: who.clone(),
+                reason,
+            });
             slashed
+        }
+
+        /// Slash and jail a validator caught signing conflicting blocks or votes.
+        pub fn slash_equivocating_validator(who: &T::AccountId) -> BalanceOf<T> {
+            Self::slash_and_jail(who, JailReason::Equivocation)
+        }
+
+        fn jail_for_liveness(who: &T::AccountId) {
+            if JailedValidators::<T>::get(who) || SlashedValidators::<T>::get(who) {
+                return;
+            }
+            JailedValidators::<T>::insert(who, true);
+            if let Some(mut validator) = Validators::<T>::get(who) {
+                validator.active = false;
+                Validators::<T>::insert(who, validator);
+            }
+            let round = CurrentRound::<T>::get();
+            ValidatorWork::<T>::remove(round, who);
+            Self::deposit_event(Event::ValidatorJailed {
+                validator: who.clone(),
+                reason: JailReason::LivenessFailure,
+            });
+        }
+
+        fn enforce_canary_liveness() {
+            let canary_active = Canary::<T>::get().map(|c| c.active).unwrap_or(false);
+            if !canary_active {
+                return;
+            }
+            let round = CurrentRound::<T>::get();
+            for who in ActiveSessionValidators::<T>::get().into_iter() {
+                if !CanaryVotes::<T>::get(round, &who) {
+                    Self::jail_for_liveness(&who);
+                }
+            }
+        }
+
+        fn validator_holds_required_bond(info: &ValidatorInfo<BalanceOf<T>>) -> bool {
+            if !BondRequired::<T>::get() {
+                return true;
+            }
+            !info.bonded.is_zero() && info.bonded >= T::ValidatorBond::get()
+        }
+
+        fn is_session_eligible(who: &T::AccountId, info: &ValidatorInfo<BalanceOf<T>>) -> bool {
+            info.active
+                && !SlashedValidators::<T>::get(who)
+                && !JailedValidators::<T>::get(who)
+                && Self::validator_holds_required_bond(info)
+                && T::SessionKeyOwner::has_session_keys(who)
+        }
+
+        fn cap_session_validators(mut validators: Vec<T::AccountId>) -> Vec<T::AccountId> {
+            validators.sort();
+            validators.dedup();
+            let max = T::MaxSessionValidators::get() as usize;
+            if validators.len() > max {
+                validators.truncate(max);
+            }
+            validators
+        }
+
+        fn keyed_accounts(accounts: Vec<T::AccountId>) -> Vec<T::AccountId> {
+            Self::cap_session_validators(
+                accounts
+                    .into_iter()
+                    .filter(|who| T::SessionKeyOwner::has_session_keys(who))
+                    .collect(),
+            )
+        }
+
+        /// Build the permissionless session validator set from registered, bonded, non-jailed operators.
+        ///
+        /// If that live set is empty, genesis authorities are retained. If those are also unavailable,
+        /// the current session producers are kept so Aura/GRANDPA never rotate onto an empty set.
+        pub fn session_validators() -> Vec<T::AccountId> {
+            let eligible: Vec<T::AccountId> = Validators::<T>::iter()
+                .filter(|(who, info)| Self::is_session_eligible(who, info))
+                .map(|(who, _)| who)
+                .collect();
+            let eligible = Self::cap_session_validators(eligible);
+            if !eligible.is_empty() {
+                return eligible;
+            }
+
+            let genesis = Self::keyed_accounts(GenesisAuthorities::<T>::get().into_inner());
+            if !genesis.is_empty() {
+                return genesis;
+            }
+
+            Self::keyed_accounts(ActiveSessionValidators::<T>::get().into_inner())
         }
 
         fn slash_false_reporter(who: &T::AccountId) {
@@ -2171,6 +2368,73 @@ pub mod pallet {
                 Self::deposit_event(Event::TaskClosed { task_id });
                 Self::assign_round_task();
             }
+        }
+    }
+
+    impl<T: Config> Pallet<T> {
+        fn planned_session_validators(session: u32) -> Option<Vec<T::AccountId>> {
+            let validators = Self::session_validators();
+            let used_genesis_fallback = {
+                let eligible_exists = Validators::<T>::iter()
+                    .any(|(who, info)| Self::is_session_eligible(&who, &info));
+                !eligible_exists && !validators.is_empty()
+            };
+            Self::deposit_event(Event::SessionValidatorsUpdated {
+                session,
+                validators: validators.len() as u32,
+                used_genesis_fallback,
+            });
+            // Never return `Some([])`. An empty plan would let `pallet_session` queue zero
+            // Aura/GRANDPA keys and stall block production. `None` keeps the current set.
+            if validators.is_empty() {
+                None
+            } else {
+                Some(validators)
+            }
+        }
+    }
+
+    impl<T: Config> pallet_session::SessionManager<T::AccountId> for Pallet<T> {
+        fn new_session(new_index: sp_staking::SessionIndex) -> Option<Vec<T::AccountId>> {
+            Self::planned_session_validators(new_index)
+        }
+
+        fn new_session_genesis(new_index: sp_staking::SessionIndex) -> Option<Vec<T::AccountId>> {
+            Self::planned_session_validators(new_index)
+        }
+
+        fn start_session(_start_index: sp_staking::SessionIndex) {
+            let validators = Self::session_validators();
+            if validators.is_empty() {
+                return;
+            }
+            ActiveSessionValidators::<T>::put(
+                BoundedVec::<T::AccountId, T::MaxSessionValidators>::truncate_from(validators),
+            );
+        }
+
+        fn end_session(_end_index: sp_staking::SessionIndex) {}
+    }
+
+    impl<T: Config> pallet_session::historical::SessionManager<T::AccountId, ()> for Pallet<T> {
+        fn new_session(new_index: sp_staking::SessionIndex) -> Option<Vec<(T::AccountId, ())>> {
+            <Self as pallet_session::SessionManager<T::AccountId>>::new_session(new_index)
+                .map(|vals| vals.into_iter().map(|v| (v, ())).collect())
+        }
+
+        fn new_session_genesis(
+            new_index: sp_staking::SessionIndex,
+        ) -> Option<Vec<(T::AccountId, ())>> {
+            <Self as pallet_session::SessionManager<T::AccountId>>::new_session_genesis(new_index)
+                .map(|vals| vals.into_iter().map(|v| (v, ())).collect())
+        }
+
+        fn start_session(start_index: sp_staking::SessionIndex) {
+            <Self as pallet_session::SessionManager<T::AccountId>>::start_session(start_index)
+        }
+
+        fn end_session(end_index: sp_staking::SessionIndex) {
+            <Self as pallet_session::SessionManager<T::AccountId>>::end_session(end_index)
         }
     }
 }

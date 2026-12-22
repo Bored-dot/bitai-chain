@@ -1923,6 +1923,47 @@ def validator_info(chain: ChainClient, address: str) -> Optional[dict[str, Any]]
     return info if isinstance(info, dict) else None
 
 
+SESSION_KEY_SETUP_LOGGED: set[str] = set()
+
+
+def validator_has_session_keys(chain: ChainClient, address: str) -> bool:
+    try:
+        keys = unwrap(chain.api.query("Session", "NextKeys", [address]))
+    except Exception:
+        return False
+    return bool(keys)
+
+
+def log_session_key_setup(address: str) -> None:
+    if address in SESSION_KEY_SETUP_LOGGED:
+        return
+    SESSION_KEY_SETUP_LOGGED.add(address)
+    LOG.warning(
+        "validator %s is registered for proof checks, but it has no Aura/GRANDPA session keys yet",
+        address,
+    )
+    LOG.warning(
+        "to enter permissionless block production, run the local node with --validator and "
+        "--rpc-methods unsafe, then call author_rotateKeys and submit session.setKeys"
+    )
+    LOG.warning(
+        'curl -H "Content-Type: application/json" '
+        '-d \'{"id":1,"jsonrpc":"2.0","method":"author_rotateKeys","params":[]}\' '
+        "http://127.0.0.1:9944"
+    )
+    LOG.warning(
+        "submit session.setKeys in Polkadot.js Apps with the returned Aura (Sr25519) and "
+        "GRANDPA (Ed25519) public keys plus the ownership proof; keys apply after the "
+        "session delay, then pallet_session rotates the set every 50 blocks"
+    )
+
+
+def ensure_validator_session_keys(chain: ChainClient, keypair: Keypair) -> None:
+    if validator_has_session_keys(chain, keypair.ss58_address):
+        return
+    log_session_key_setup(keypair.ss58_address)
+
+
 def ensure_validator_registered(chain: ChainClient, keypair: Keypair, bond_required: bool) -> None:
     ensure_account_open(chain, keypair)
     info = validator_info(chain, keypair.ss58_address)
@@ -1934,6 +1975,7 @@ def ensure_validator_registered(chain: ChainClient, keypair: Keypair, bond_requi
         bonded = info.get("bonded", 0)
         if int(bonded or 0) == 0:
             LOG.info("validator bond is required after bootstrap")
+    ensure_validator_session_keys(chain, keypair)
 
 
 def ensure_registered(chain: ChainClient, keypair: Keypair, tier: str, bond_required: bool) -> None:

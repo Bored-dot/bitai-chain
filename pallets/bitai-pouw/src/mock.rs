@@ -89,6 +89,8 @@ impl pallet_bitai_pouw::Config for Test {
     type MaxFreeProofsPerBlock = ConstU32<2048>;
     type MaxOpenedMinerAccounts = ConstU32<4096>;
     type MaxTaskEpochs = ConstU32<50>;
+    type MaxSessionValidators = ConstU32<32>;
+    type SessionKeyOwner = ();
     type WeightInfo = ();
 }
 

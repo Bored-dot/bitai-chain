@@ -1,8 +1,9 @@
 use crate::{
-    mock::*, BondRequired, Canary, Difficulty, Error, Event, FallbackActive, GenesisMessage,
-    ImmatureBalance, Miners, Reveals, SlashedValidators, Tasks, Validators, VramTier,
-    DEFAULT_GENESIS_MESSAGE,
+    mock::*, ActiveSessionValidators, BondRequired, Canary, Difficulty, Error, Event,
+    FallbackActive, GenesisAuthorities, GenesisMessage, ImmatureBalance, JailedValidators, Miners,
+    Reveals, SlashedValidators, Tasks, Validators, VramTier, DEFAULT_GENESIS_MESSAGE,
 };
+use pallet_session::SessionManager;
 use frame_support::{
     assert_noop, assert_ok,
     traits::{ConstU32, Hooks},
@@ -94,7 +95,7 @@ fn genesis_inscribes_immutable_nyt_timestamp_proof() {
         assert_eq!(GenesisMessage::<Test>::get().as_slice(), DEFAULT_GENESIS_MESSAGE);
         assert_eq!(
             core::str::from_utf8(DEFAULT_GENESIS_MESSAGE).unwrap(),
-            "NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis"
+            "NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis"
         );
     });
 }
@@ -498,6 +499,218 @@ fn unfulfilled_paid_task_refunds_owner_after_epochs() {
             }
             .into(),
         );
+    });
+}
+
+#[test]
+fn session_manager_selects_registered_bonded_validators() {
+    new_test_ext().execute_with(|| {
+        register_validator(1);
+        register_validator(2);
+        let selected = Pouw::session_validators();
+        assert_eq!(selected, vec![1, 2]);
+        assert_eq!(
+            <Pouw as SessionManager<u64>>::new_session(1),
+            Some(vec![1, 2])
+        );
+    });
+}
+
+#[test]
+fn session_manager_falls_back_to_genesis_when_live_set_is_empty() {
+    new_test_ext().execute_with(|| {
+        GenesisAuthorities::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![42]).unwrap(),
+        );
+        assert!(Validators::<Test>::iter().next().is_none());
+        assert_eq!(Pouw::session_validators(), vec![42]);
+        assert_eq!(
+            <Pouw as SessionManager<u64>>::new_session(1),
+            Some(vec![42])
+        );
+    });
+}
+
+#[test]
+fn session_manager_excludes_unbonded_validators_after_bootstrap() {
+    new_test_ext().execute_with(|| {
+        register_validator(1);
+        register_validator(2);
+        BondRequired::<Test>::put(true);
+        // Account 1 posts the bond by becoming ready; account 2 stays unbonded.
+        assert_ok!(Pouw::verify_canary(
+            RuntimeOrigin::signed(1),
+            honest_canary_gradient()
+        ));
+        assert_eq!(Validators::<Test>::get(1).unwrap().bonded, 500 * UNIT);
+        assert_eq!(Validators::<Test>::get(2).unwrap().bonded, 0);
+        assert_eq!(Pouw::session_validators(), vec![1]);
+    });
+}
+
+#[test]
+fn equivocation_slash_jails_and_removes_validator_from_rotation() {
+    new_test_ext().execute_with(|| {
+        register_validator(1);
+        register_validator(2);
+        let slashed = Pouw::slash_equivocating_validator(&1);
+        assert!(slashed > 0 || Balances::free_balance(1) < 10_000 * UNIT);
+        assert!(SlashedValidators::<Test>::get(1));
+        assert!(JailedValidators::<Test>::get(1));
+        assert!(!Validators::<Test>::get(1).unwrap().active);
+        assert_eq!(Pouw::session_validators(), vec![2]);
+        assert_noop!(
+            Pouw::verify_canary(RuntimeOrigin::signed(1), honest_canary_gradient()),
+            Error::<Test>::ValidatorSlashed
+        );
+    });
+}
+
+#[test]
+fn canary_liveness_jails_session_validators_that_skip_the_honeypot() {
+    new_test_ext().execute_with(|| {
+        register_validator(1);
+        register_validator(2);
+        ActiveSessionValidators::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![1, 2]).unwrap(),
+        );
+        assert_ok!(Pouw::verify_canary(
+            RuntimeOrigin::signed(1),
+            honest_canary_gradient()
+        ));
+        settle_round();
+        assert!(!JailedValidators::<Test>::get(1));
+        assert!(JailedValidators::<Test>::get(2));
+        assert_eq!(Pouw::session_validators(), vec![1]);
+    });
+}
+
+fn assert_non_empty_session_plan(session: u32) {
+    match <Pouw as SessionManager<u64>>::new_session(session) {
+        Some(validators) => assert!(
+            !validators.is_empty(),
+            "new_session must never return an empty validator set"
+        ),
+        None => {}
+    }
+    match <Pouw as SessionManager<u64>>::new_session_genesis(session) {
+        Some(validators) => assert!(
+            !validators.is_empty(),
+            "new_session_genesis must never return an empty validator set"
+        ),
+        None => {}
+    }
+}
+
+#[test]
+fn session_manager_never_returns_empty_when_all_validators_are_jailed() {
+    new_test_ext().execute_with(|| {
+        register_validator(1);
+        register_validator(2);
+        GenesisAuthorities::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![1]).unwrap(),
+        );
+        Pouw::slash_equivocating_validator(&1);
+        Pouw::slash_equivocating_validator(&2);
+        assert_eq!(Pouw::session_validators(), vec![1]);
+        assert_eq!(
+            <Pouw as SessionManager<u64>>::new_session(1),
+            Some(vec![1])
+        );
+        assert_non_empty_session_plan(1);
+    });
+}
+
+#[test]
+fn session_manager_never_returns_empty_when_all_validators_unbond() {
+    new_test_ext().execute_with(|| {
+        register_validator(1);
+        register_validator(2);
+        GenesisAuthorities::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![1]).unwrap(),
+        );
+        BondRequired::<Test>::put(true);
+        assert_eq!(Validators::<Test>::get(1).unwrap().bonded, 0);
+        assert_eq!(Validators::<Test>::get(2).unwrap().bonded, 0);
+        assert_eq!(Pouw::session_validators(), vec![1]);
+        assert_eq!(
+            <Pouw as SessionManager<u64>>::new_session(2),
+            Some(vec![1])
+        );
+        assert_non_empty_session_plan(2);
+    });
+}
+
+#[test]
+fn session_manager_retains_remaining_authority_when_fallback_is_unavailable() {
+    new_test_ext().execute_with(|| {
+        register_validator(1);
+        register_validator(2);
+        ActiveSessionValidators::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![2]).unwrap(),
+        );
+        Pouw::slash_equivocating_validator(&1);
+        Pouw::slash_equivocating_validator(&2);
+        assert!(GenesisAuthorities::<Test>::get().is_empty());
+        assert_eq!(Pouw::session_validators(), vec![2]);
+        assert_eq!(
+            <Pouw as SessionManager<u64>>::new_session(3),
+            Some(vec![2])
+        );
+        assert_non_empty_session_plan(3);
+    });
+}
+
+#[test]
+fn session_manager_returns_none_instead_of_empty_vec_when_no_authority_remains() {
+    new_test_ext().execute_with(|| {
+        assert!(Pouw::session_validators().is_empty());
+        assert_eq!(<Pouw as SessionManager<u64>>::new_session(1), None);
+        assert_ne!(
+            <Pouw as SessionManager<u64>>::new_session(1),
+            Some(vec![])
+        );
+        assert_non_empty_session_plan(1);
+    });
+}
+
+#[test]
+fn jailed_validator_is_removed_on_the_next_session_plan() {
+    new_test_ext().execute_with(|| {
+        register_validator(1);
+        register_validator(2);
+        assert_eq!(Pouw::session_validators(), vec![1, 2]);
+        Pouw::slash_equivocating_validator(&1);
+        assert_eq!(
+            <Pouw as SessionManager<u64>>::new_session(4),
+            Some(vec![2])
+        );
+        let canary = Canary::<Test>::get().expect("canary");
+        register_validator(3);
+        assert_ok!(Pouw::verify_canary(
+            RuntimeOrigin::signed(3),
+            canary.gradient
+        ));
+        assert_eq!(
+            <Pouw as SessionManager<u64>>::new_session(5),
+            Some(vec![2])
+        );
+        assert_non_empty_session_plan(5);
+    });
+}
+
+#[test]
+fn lazy_canary_accept_is_removed_from_the_next_session() {
+    new_test_ext().execute_with(|| {
+        register_validator(2);
+        let canary = Canary::<Test>::get().expect("canary");
+        assert_ok!(Pouw::verify_canary(
+            RuntimeOrigin::signed(2),
+            canary.gradient
+        ));
+        assert!(SlashedValidators::<Test>::get(2));
+        assert!(JailedValidators::<Test>::get(2));
+        assert!(Pouw::session_validators().is_empty());
     });
 }
 

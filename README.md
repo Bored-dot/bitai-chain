@@ -27,7 +27,7 @@ cd bitai-chain
 - Initial reward: 100 BTAI per round, then a halving every 210,000 rounds.
 - Mainnet genesis has no `sudo` key.
 - Genesis block #0 inscribes the immutable NYT timestamp proof:
-  `NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis`
+  `NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis`
 - For the first 10,000 blocks, miners do not need a bond. After that, `MinerBond` is 1,000 BTAI.
 - New tokens mature for 100 blocks before they can be spent.
 
@@ -141,7 +141,7 @@ Second node:
 
 The mainnet chain spec is Fair Launch (0 pre-mine, no sudo). `--chain mainnet` loads Chain ID `bitai_mainnet`. The public bootnode is `/dns/bitai-node.duckdns.org/tcp/30333/p2p/12D3KooWNDMTaf4Jw2prHVA4yugYu6m7A82pFHEdFxPkhWCqvnAZ`.
 
-A validator still needs `--validator` and session keys. Running a verifying full node does not.
+A validator still needs `--validator` and session keys. Running a verifying full node does not. Block production is permissionless: after you register, set session keys, and satisfy the protocol rules, `pallet_session` rotates the Aura + GRANDPA set every 50 blocks with no founder approval.
 
 ```sh
 ./target/release/bitai-node \
@@ -149,8 +149,26 @@ A validator still needs `--validator` and session keys. Running a verifying full
   --base-path /var/lib/bitai \
   --name bitai-validator-1 \
   --validator \
+  --rpc-methods unsafe \
   --rpc-cors all
 ```
+
+Keep `--rpc-methods unsafe` bound to localhost. Then:
+
+1. Create or unlock a BTAI account and keep a little BTAI for fees. After the 10,000-block bootstrap window, `register_validator` also reserves the 500 BTAI `ValidatorBond`.
+2. Register the account with `bitaiPouw.registerValidator`.
+3. Generate Aura and GRANDPA session keys on the running node:
+
+```sh
+curl -H "Content-Type: application/json" \
+  -d '{"id":1,"jsonrpc":"2.0","method":"author_rotateKeys","params":[]}' \
+  http://127.0.0.1:9944
+```
+
+4. Submit `session.setKeys` with the returned public keys and a proof from `author_hasSessionKeys` / Polkadot.js Apps (`Developer → Extrinsics → session → setKeys`).
+5. Wait for the session delay. `pallet_session` queues new keys for one session and activates them on the following 50-block boundary. The runtime rebuilds the validator set from every registered, bonded, non-jailed operator that has session keys. Equivocation, canary failure, and skipped canary liveness checks slash and jail the offender.
+
+The initial mainnet Pi 5 session keys are Aura `5DSLbBQPxFFyDKwKqwXQsd7egwtXGpyKKEihjf6demKVXg4L` and GRANDPA `5HnMw77M83Rwq3zoTfrggW8QCddGtCg5x3QsD5nUY3N7GTyb`. Genesis authorities remain only as a fallback if the live validator set would otherwise be empty.
 
 For the explorer and website, the node must listen on WebSocket. Do not expose `--rpc-methods unsafe` on the public internet.
 

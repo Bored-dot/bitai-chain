@@ -68,7 +68,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 104,
+	spec_version: 105,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
 	transaction_version: 3,
@@ -130,8 +130,7 @@ pub const MICRO_UNIT: Balance = 1_000_000;
 pub const EXISTENTIAL_DEPOSIT: Balance = MILLI_UNIT;
 
 /// Genesis launch message inscribed for block #0.
-pub const GENESIS_MESSAGE: &str =
-	"NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis";
+pub const GENESIS_MESSAGE: &str = "NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis";
 
 /// Hard cap on total BTAI issuance: 100,000,000 BTAI.
 pub const MAX_SUPPLY: Balance = 100_000_000 * UNIT;
@@ -270,6 +269,22 @@ mod runtime {
 	/// Proof of Useful Work: AI rounds, DAA, Commit-Reveal and reward settlement.
 	#[runtime::pallet_index(7)]
 	pub type BitaiPouw = pallet_bitai_pouw;
+
+	/// Session keys and 50-block validator rotation for Aura + GRANDPA.
+	#[runtime::pallet_index(8)]
+	pub type Session = pallet_session;
+
+	/// Historical session roots used by GRANDPA equivocation proofs.
+	#[runtime::pallet_index(9)]
+	pub type Historical = pallet_session::historical;
+
+	/// Offence reports that slash and jail equivocating validators.
+	#[runtime::pallet_index(10)]
+	pub type Offences = pallet_offences;
+
+	/// Block author tracking used by GRANDPA equivocation reports.
+	#[runtime::pallet_index(11)]
+	pub type Authorship = pallet_authorship;
 }
 
 #[cfg(test)]
@@ -297,8 +312,9 @@ mod tests {
 		assert_eq!(TOKEN_DECIMALS, 12);
 		assert_eq!(
 			GENESIS_MESSAGE,
-			"NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis"
+			"NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis"
 		);
+		assert_eq!(BLOCKS_PER_ROUND, 50);
 	}
 
 	#[test]
@@ -307,8 +323,15 @@ mod tests {
 		assert!(preset.get("sudo").is_some());
 		assert_eq!(preset["sudo"]["key"], serde_json::Value::Null);
 		assert_eq!(preset["balances"]["balances"], serde_json::json!([]));
-		assert_eq!(preset["aura"]["authorities"].as_array().map(|v| v.len()), Some(1));
-		assert_eq!(preset["grandpa"]["authorities"].as_array().map(|v| v.len()), Some(1));
+		assert_eq!(preset["aura"]["authorities"].as_array().map(|v| v.len()), Some(0));
+		assert_eq!(preset["session"]["keys"].as_array().map(|v| v.len()), Some(1));
+		assert!(preset.get("session").is_some());
+	}
+
+	#[test]
+	fn session_period_matches_ai_round_length() {
+		assert_eq!(configs::SessionPeriod::get(), BLOCKS_PER_ROUND);
+		assert_eq!(configs::SessionPeriod::get(), 50);
 	}
 
 	#[test]
@@ -317,5 +340,186 @@ mod tests {
 		let decoded = AccountId::from_ss58check("5HW4bZgvQk5ZVBbyF5iXJgyiQoNqdLcQfL1HmeHu9LorE12p")
 			.expect("mainnet founder SS58");
 		assert_eq!(FOUNDER_ACCOUNT, decoded);
+	}
+
+	fn development_ext() -> sp_io::TestExternalities {
+		let alice = sp_keyring::Sr25519Keyring::Alice.to_account_id();
+		let storage = RuntimeGenesisConfig {
+			balances: BalancesConfig {
+				balances: vec![
+					(alice.clone(), 1u128 << 60),
+					(sp_keyring::Sr25519Keyring::Bob.to_account_id(), 1u128 << 60),
+				],
+				..Default::default()
+			},
+			aura: pallet_aura::GenesisConfig {
+				authorities: vec![],
+				..Default::default()
+			},
+			grandpa: pallet_grandpa::GenesisConfig {
+				authorities: vec![],
+				..Default::default()
+			},
+			session: SessionConfig {
+				keys: vec![(
+					alice.clone(),
+					alice.clone(),
+					SessionKeys {
+						aura: sp_keyring::Sr25519Keyring::Alice.public().into(),
+						grandpa: sp_keyring::Ed25519Keyring::Alice.public().into(),
+					},
+				)],
+				..Default::default()
+			},
+			sudo: SudoConfig { key: Some(alice.clone()) },
+			bitai_pouw: pallet_bitai_pouw::GenesisConfig {
+				validators: vec![alice.clone()],
+				genesis_authorities: vec![alice],
+				..Default::default()
+			},
+			..Default::default()
+		}
+		.build_storage()
+		.expect("development genesis storage");
+		sp_io::TestExternalities::new(storage)
+	}
+
+	fn run_to_block(n: BlockNumber) {
+		use frame_support::traits::{OnFinalize, OnInitialize};
+		while System::block_number() < n {
+			let current = System::block_number();
+			let next_slot = u64::from(current) + 1;
+			pallet_aura::CurrentSlot::<Runtime>::put(sp_consensus_aura::Slot::from(next_slot));
+			let now = next_slot.saturating_mul(SLOT_DURATION);
+			Timestamp::set(RuntimeOrigin::none(), now).expect("timestamp inherent");
+			AllPalletsWithSystem::on_finalize(current);
+			System::reset_events();
+			System::set_block_number(current + 1);
+			AllPalletsWithSystem::on_initialize(current + 1);
+		}
+	}
+
+	#[test]
+	fn session_keys_use_aura_sr25519_and_grandpa_ed25519() {
+		fn assert_aura(_: &sp_consensus_aura::sr25519::AuthorityId) {}
+		fn assert_grandpa(_: &sp_consensus_grandpa::AuthorityId) {}
+		let keys = SessionKeys {
+			aura: sp_keyring::Sr25519Keyring::Alice.public().into(),
+			grandpa: sp_keyring::Ed25519Keyring::Alice.public().into(),
+		};
+		assert_aura(&keys.aura);
+		assert_grandpa(&keys.grandpa);
+		assert_eq!(configs::SessionPeriod::get(), 50);
+		assert_eq!(BLOCKS_PER_ROUND, 50);
+	}
+
+	#[test]
+	fn session_rotation_keeps_aura_and_grandpa_aligned_every_50_blocks() {
+		development_ext().execute_with(|| {
+			assert_eq!(System::block_number(), 0);
+			assert_eq!(Session::current_index(), 0);
+			assert!(!pallet_aura::Authorities::<Runtime>::get().is_empty());
+			assert!(!Grandpa::grandpa_authorities().is_empty());
+			assert_eq!(
+				pallet_aura::Authorities::<Runtime>::get().len(),
+				Grandpa::grandpa_authorities().len()
+			);
+
+			run_to_block(49);
+			assert_eq!(Session::current_index(), 0);
+			assert_eq!(pallet_bitai_pouw::CurrentRound::<Runtime>::get(), 0);
+			assert_eq!(System::block_number() % BLOCKS_PER_ROUND, 49);
+
+			run_to_block(50);
+			assert_eq!(Session::current_index(), 1);
+			assert_eq!(pallet_bitai_pouw::CurrentRound::<Runtime>::get(), 1);
+			assert!(!pallet_aura::Authorities::<Runtime>::get().is_empty());
+			assert!(!Grandpa::grandpa_authorities().is_empty());
+
+			run_to_block(51);
+			assert_eq!(Session::current_index(), 1);
+			assert!(!pallet_aura::Authorities::<Runtime>::get().is_empty());
+
+			run_to_block(100);
+			assert_eq!(Session::current_index(), 2);
+			assert!(!pallet_aura::Authorities::<Runtime>::get().is_empty());
+			assert!(!Grandpa::grandpa_authorities().is_empty());
+			assert_eq!(MAX_BLOCK_LENGTH, 512 * 1024);
+			assert_eq!(MAX_SUPPLY, 100_000_000 * UNIT);
+			assert_eq!(
+				MINER_REWARD_PERCENT + VALIDATOR_REWARD_PERCENT + FOUNDER_REWARD_PERCENT,
+				100
+			);
+		});
+	}
+
+	#[test]
+	fn mainnet_genesis_builds_with_session_installed_authorities() {
+		use sp_core::crypto::Ss58Codec;
+		let preset = genesis_config_presets::mainnet_config_genesis();
+		assert_eq!(preset["aura"]["authorities"].as_array().map(|v| v.len()), Some(0));
+		assert_eq!(preset["grandpa"]["authorities"].as_array().map(|v| v.len()), Some(0));
+		let validator =
+			AccountId::from_ss58check("5DSLbBQPxFFyDKwKqwXQsd7egwtXGpyKKEihjf6demKVXg4L")
+				.expect("mainnet aura account");
+		let storage = RuntimeGenesisConfig {
+			aura: pallet_aura::GenesisConfig {
+				authorities: vec![],
+				..Default::default()
+			},
+			grandpa: pallet_grandpa::GenesisConfig {
+				authorities: vec![],
+				..Default::default()
+			},
+			session: SessionConfig {
+				keys: vec![(
+					validator.clone(),
+					validator.clone(),
+					SessionKeys {
+						aura: sp_consensus_aura::sr25519::AuthorityId::from_ss58check(
+							"5DSLbBQPxFFyDKwKqwXQsd7egwtXGpyKKEihjf6demKVXg4L",
+						)
+						.expect("mainnet aura key"),
+						grandpa: sp_consensus_grandpa::AuthorityId::from_ss58check(
+							"5HnMw77M83Rwq3zoTfrggW8QCddGtCg5x3QsD5nUY3N7GTyb",
+						)
+						.expect("mainnet grandpa key"),
+					},
+				)],
+				..Default::default()
+			},
+			sudo: SudoConfig { key: None },
+			bitai_pouw: pallet_bitai_pouw::GenesisConfig {
+				genesis_message: frame_support::BoundedVec::truncate_from(
+					GENESIS_MESSAGE.as_bytes().to_vec(),
+				),
+				validators: vec![validator.clone()],
+				genesis_authorities: vec![validator],
+				..Default::default()
+			},
+			..Default::default()
+		}
+		.build_storage()
+		.expect("mainnet genesis storage");
+		sp_io::TestExternalities::new(storage).execute_with(|| {
+			assert_eq!(pallet_aura::Authorities::<Runtime>::get().len(), 1);
+			assert_eq!(Grandpa::grandpa_authorities().len(), 1);
+			assert_eq!(Session::validators().len(), 1);
+		});
+	}
+
+	#[test]
+	fn jailing_the_only_validator_does_not_empty_aura_or_grandpa() {
+		development_ext().execute_with(|| {
+			let alice = sp_keyring::Sr25519Keyring::Alice.to_account_id();
+			BitaiPouw::slash_equivocating_validator(&alice);
+			run_to_block(50);
+			assert!(!pallet_aura::Authorities::<Runtime>::get().is_empty());
+			assert!(!Grandpa::grandpa_authorities().is_empty());
+			run_to_block(100);
+			assert!(!pallet_aura::Authorities::<Runtime>::get().is_empty());
+			assert!(!Grandpa::grandpa_authorities().is_empty());
+			assert!(!Session::validators().is_empty());
+		});
 	}
 }

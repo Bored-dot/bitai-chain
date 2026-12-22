@@ -61,6 +61,15 @@ pub fn local_chain_spec() -> Result<ChainSpec, String> {
 }
 
 /// bitAI Mainnet chain spec: Fair Launch genesis with 0 pre-mine and no sudo key.
+///
+/// Session keys for the initial Pi 5 validator are inscribed in the runtime
+/// `mainnet` preset:
+/// - Aura: `5DSLbBQPxFFyDKwKqwXQsd7egwtXGpyKKEihjf6demKVXg4L`
+/// - GRANDPA: `5HnMw77M83Rwq3zoTfrggW8QCddGtCg5x3QsD5nUY3N7GTyb`
+///
+/// After genesis, any operator can register as a validator, call
+/// `author_rotateKeys` + `session.setKeys`, and enter Aura/GRANDPA rotation
+/// at the next 50-block session without founder intervention.
 pub fn mainnet_chain_spec() -> Result<ChainSpec, String> {
 	Ok(ChainSpec::builder(
 		WASM_BINARY.ok_or_else(|| "Development wasm not available".to_string())?,

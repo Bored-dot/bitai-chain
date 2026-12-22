@@ -34,15 +34,20 @@ use frame_support::{
 use frame_system::limits::{BlockLength, BlockWeights};
 use pallet_transaction_payment::{ConstFeeMultiplier, FungibleAdapter, Multiplier};
 use sp_consensus_aura::sr25519::AuthorityId as AuraId;
-use sp_runtime::{traits::One, Perbill};
+use sp_runtime::traits::One;
 use sp_version::RuntimeVersion;
 
 // Local module imports
 use super::{
-    AccountId, Aura, Balance, Balances, Block, BlockNumber, Hash, Nonce, PalletInfo, Runtime,
-    RuntimeCall, RuntimeEvent, RuntimeFreezeReason, RuntimeHoldReason, RuntimeOrigin, RuntimeTask,
-    System, EXISTENTIAL_DEPOSIT, FOUNDER_ACCOUNT, MAXIMUM_BLOCK_WEIGHT, MAX_BLOCK_LENGTH,
-    SLOT_DURATION, VERSION,
+    AccountId, Aura, Balance, Balances, BitaiPouw, Block, BlockNumber, Hash, Nonce, PalletInfo,
+    Runtime, RuntimeCall, RuntimeEvent, RuntimeFreezeReason, RuntimeHoldReason, RuntimeOrigin,
+    RuntimeTask, Historical, Offences, SessionKeys, System, UncheckedExtrinsic, EXISTENTIAL_DEPOSIT,
+    FOUNDER_ACCOUNT,
+    MAXIMUM_BLOCK_WEIGHT, MAX_BLOCK_LENGTH, SLOT_DURATION, VERSION,
+};
+use sp_runtime::{
+    traits::{Convert, OpaqueKeys},
+    Perbill,
 };
 
 const NORMAL_DISPATCH_RATIO: Perbill = Perbill::from_percent(75);
@@ -108,16 +113,119 @@ impl pallet_aura::Config for Runtime {
     type SlotDuration = pallet_aura::MinimumPeriodTimesTwo<Runtime>;
 }
 
+parameter_types! {
+    pub const MaxSetIdSessionEntries: u64 = 1_000;
+    pub const ReportLongevity: u64 = 1_000;
+}
+
 impl pallet_grandpa::Config for Runtime {
     type RuntimeEvent = RuntimeEvent;
 
     type WeightInfo = ();
     type MaxAuthorities = ConstU32<32>;
     type MaxNominators = ConstU32<0>;
-    type MaxSetIdSessionEntries = ConstU64<0>;
+    type MaxSetIdSessionEntries = MaxSetIdSessionEntries;
 
-    type KeyOwnerProof = sp_core::Void;
-    type EquivocationReportSystem = ();
+    type KeyOwnerProof = sp_session::MembershipProof;
+    type EquivocationReportSystem = pallet_grandpa::EquivocationReportSystem<
+        Self,
+        Offences,
+        Historical,
+        ReportLongevity,
+    >;
+}
+
+parameter_types! {
+    pub const SessionPeriod: BlockNumber = super::BLOCKS_PER_ROUND;
+    pub const SessionOffset: BlockNumber = 0;
+}
+
+/// Maps every validator account to a unit identification for historical session proofs.
+pub struct UnitIdentification;
+impl Convert<AccountId, Option<()>> for UnitIdentification {
+    fn convert(_validator: AccountId) -> Option<()> {
+        Some(())
+    }
+}
+
+/// Local session-key lookup used by `BitaiPouw` when planning the next validator set.
+pub struct RuntimeSessionKeys;
+impl pallet_bitai_pouw::SessionKeyOwner<AccountId> for RuntimeSessionKeys {
+    fn has_session_keys(who: &AccountId) -> bool {
+        pallet_session::Pallet::<Runtime>::load_keys(who).is_some()
+    }
+}
+
+impl pallet_authorship::Config for Runtime {
+    type FindAuthor = pallet_session::FindAccountFromAuthorIndex<Self, Aura>;
+    type EventHandler = ();
+}
+
+impl pallet_session::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type ValidatorId = AccountId;
+    type ValidatorIdOf = sp_runtime::traits::ConvertInto;
+    type ShouldEndSession = pallet_session::PeriodicSessions<SessionPeriod, SessionOffset>;
+    type NextSessionRotation = pallet_session::PeriodicSessions<SessionPeriod, SessionOffset>;
+    type SessionManager = pallet_session::historical::NoteHistoricalRoot<Self, BitaiPouw>;
+    type SessionHandler = <SessionKeys as OpaqueKeys>::KeyTypeIdProviders;
+    type Keys = SessionKeys;
+    type DisablingStrategy = ();
+    type WeightInfo = pallet_session::weights::SubstrateWeight<Runtime>;
+    type Currency = Balances;
+    type KeyDeposit = ();
+}
+
+impl pallet_session::historical::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type FullIdentification = ();
+    type FullIdentificationOf = UnitIdentification;
+}
+
+impl pallet_offences::Config for Runtime {
+    type RuntimeEvent = RuntimeEvent;
+    type IdentificationTuple = pallet_session::historical::IdentificationTuple<Self>;
+    type OnOffenceHandler = BitaiOffenceHandler;
+}
+
+/// Local offence handler that slashes and jails equivocating validators.
+pub struct BitaiOffenceHandler;
+impl sp_staking::offence::OnOffenceHandler<
+    AccountId,
+    pallet_session::historical::IdentificationTuple<Runtime>,
+    frame_support::weights::Weight,
+> for BitaiOffenceHandler
+{
+    fn on_offence(
+        offenders: &[sp_staking::offence::OffenceDetails<
+            AccountId,
+            pallet_session::historical::IdentificationTuple<Runtime>,
+        >],
+        _slash_fraction: &[Perbill],
+        _session: sp_staking::SessionIndex,
+    ) -> frame_support::weights::Weight {
+        for offender in offenders {
+            pallet_bitai_pouw::Pallet::<Runtime>::slash_equivocating_validator(&offender.offender.0);
+        }
+        frame_support::weights::Weight::zero()
+    }
+}
+
+impl<LocalCall> frame_system::offchain::CreateTransactionBase<LocalCall> for Runtime
+where
+    RuntimeCall: From<LocalCall>,
+{
+    type Extrinsic = UncheckedExtrinsic;
+    type RuntimeCall = RuntimeCall;
+}
+
+impl<LocalCall> frame_system::offchain::CreateBare<LocalCall> for Runtime
+where
+    RuntimeCall: From<LocalCall>,
+{
+    fn create_bare(call: Self::RuntimeCall) -> Self::Extrinsic {
+        UncheckedExtrinsic::new_bare(call)
+    }
 }
 
 impl pallet_timestamp::Config for Runtime {
@@ -214,5 +322,7 @@ impl pallet_bitai_pouw::Config for Runtime {
     type MaxFreeProofsPerBlock = MaxFreeProofsPerBlock;
     type MaxOpenedMinerAccounts = MaxOpenedMinerAccounts;
     type MaxTaskEpochs = MaxTaskEpochs;
+    type MaxSessionValidators = ConstU32<32>;
+    type SessionKeyOwner = RuntimeSessionKeys;
     type WeightInfo = pallet_bitai_pouw::weights::SubstrateWeight<Runtime>;
 }

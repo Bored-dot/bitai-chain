@@ -101,10 +101,14 @@ frame-system-benchmarking = { version = "51.0.0", default-features = false }
 frame-system-rpc-runtime-api = { version = "45.0.0", default-features = false }
 frame-try-runtime = { version = "0.56.0", default-features = false }
 pallet-aura = { version = "50.0.0", default-features = false }
+pallet-authorship = { version = "=50.0.0", default-features = false }
 pallet-balances = { version = "52.0.0", default-features = false }
 pallet-grandpa = { version = "51.0.0", default-features = false }
+pallet-offences = { version = "=49.0.0", default-features = false }
+pallet-session = { version = "=51.0.0", default-features = false }
 pallet-sudo = { version = "51.0.0", default-features = false }
 pallet-timestamp = { version = "50.0.0", default-features = false }
+sp-staking = { version = "47.0.0", default-features = false }
 pallet-transaction-payment-rpc-runtime-api = { version = "51.0.0", default-features = false }
 scale-info = { version = "2.11.6", default-features = false }
 serde_json = { version = "1.0.132", default-features = false }

@@ -272,6 +272,7 @@
           <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="github">2. GitHub quick start</button>
           <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="docker">3. Docker</button>
           <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="node">4. Verifying node</button>
+          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="validator">5. Become a validator</button>
         </div>
 
         <div class="mt-8" data-panel="prereq">
@@ -449,6 +450,46 @@ cargo build --release</pre>
             </li>
           </ol>
         </div>
+
+        <div class="mt-8 hidden" data-panel="validator">
+          <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">Option D · Permissionless</p>
+          <h3 class="mt-2 font-display text-2xl">Join Aura + GRANDPA block production</h3>
+          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">Any node operator can enter validator rotation. There is no founder allow-list. Every 50 blocks, <span class="font-mono text-slate-200">pallet_session</span> rebuilds the Aura and GRANDPA set from registered, bonded, non-jailed validators that have published session keys. Equivocation, canary failure, and skipped liveness checks slash and jail the offender. Block producers still enforce the 512 KB block limit, 100M BTAI cap, 84/15/1 split, and valid extrinsic execution.</p>
+
+          <ol class="mt-6 space-y-6">
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 1</p>
+              <h4 class="mt-1 font-display text-xl">Run the node as a validator</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">Sync mainnet, then restart with <span class="font-mono text-slate-200">--validator</span>. Keep unsafe RPC on localhost only.</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">./target/release/bitai-node --chain mainnet --validator --rpc-methods unsafe --rpc-cors all</pre>
+              </div>
+            </li>
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 2</p>
+              <h4 class="mt-1 font-display text-xl">Register and bond the validator account</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">Submit <span class="font-mono text-slate-200">bitaiPouw.registerValidator</span> from the account that will own the node. After the first 10,000 blocks the call reserves the 500 BTAI <span class="font-mono text-slate-200">ValidatorBond</span>. The account also needs a little BTAI for transaction fees.</p>
+            </li>
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 3</p>
+              <h4 class="mt-1 font-display text-xl">Rotate and set session keys</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">Ask the local node to generate Aura and GRANDPA keys, then publish them on-chain with <span class="font-mono text-slate-200">session.setKeys</span>.</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">curl -H "Content-Type: application/json" \
+  -d '{"id":1,"jsonrpc":"2.0","method":"author_rotateKeys","params":[]}' \
+  http://127.0.0.1:9944</pre>
+              </div>
+              <p class="mt-3 text-sm leading-relaxed text-mist">Copy the returned public keys into Polkadot.js Apps: Developer → Extrinsics → session → setKeys. Sign with the same validator account. The proof field is the ownership proof for those keys.</p>
+            </li>
+            <li class="rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 4</p>
+              <h4 class="mt-1 font-display text-xl">Wait for the session delay</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist"><span class="font-mono text-slate-200">pallet_session</span> queues new keys for one 50-block session and activates them on the following boundary. The chain then inserts every eligible operator into Aura + GRANDPA rotation. Answer each round canary with <span class="font-mono text-slate-200">verify_canary</span>. Skipping the canary, accepting the honeypot, or signing conflicting blocks removes the node from rotation and slashes the bond. Genesis authorities stay in the set only if the live validator set would otherwise be empty.</p>
+            </li>
+          </ol>
+        </div>
       </div>
     </section>
 
@@ -564,7 +605,7 @@ cargo build --release</pre>
           <p class="font-mono text-xs uppercase tracking-[0.18em] text-gold">Genesis / Network Proof</p>
           <h3 class="mt-2 font-display text-2xl text-white">Satoshi-style launch timestamp</h3>
           <p class="mt-2 max-w-3xl text-sm leading-relaxed text-mist">This immutable headline is inscribed in <span class="font-mono text-slate-200">pallet-bitai-pouw</span> storage <span class="font-mono text-slate-200">GenesisMessage</span> at block #0. Anyone can read it from chain state and confirm the Fair Launch date and zero pre-mine.</p>
-          <blockquote id="bitpool-genesis-message" class="mt-4 rounded-2xl border border-line bg-panel px-4 py-4 font-mono text-sm leading-relaxed text-mint">NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis</blockquote>
+          <blockquote id="bitpool-genesis-message" class="mt-4 rounded-2xl border border-line bg-panel px-4 py-4 font-mono text-sm leading-relaxed text-mint">NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis</blockquote>
           <dl class="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4 text-sm">
             <div class="rounded-2xl border border-line bg-panel/80 p-3"><dt class="text-xs uppercase tracking-widest text-mist">On-chain proof</dt><dd id="bitpool-genesis-onchain" class="mt-1 font-mono text-xs text-slate-200">Connect to verify</dd></div>
             <div class="rounded-2xl border border-line bg-panel/80 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Match</dt><dd id="bitpool-genesis-match" class="mt-1 font-semibold text-mist">Waiting for RPC</dd></div>
@@ -940,7 +981,7 @@ cargo build --release</pre>
     const MAX_SUPPLY = 100_000_000n * UNIT;
     const BLOCKS_PER_ROUND = 50;
     const MAX_MINER_SLOTS = 1024;
-    const GENESIS_PROOF = "NYT 21/Dec/2026: Cancer Research Has Been Disrupted Under Trump — bitAI Fair Launch Genesis";
+    const GENESIS_PROOF = "NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis";
     const MINER_REWARD_PERCENT = 84n;
     const INITIAL_ROUND_REWARD = 100n * UNIT;
     const HALVING_INTERVAL = 210_000n;
