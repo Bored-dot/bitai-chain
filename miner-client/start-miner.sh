@@ -315,9 +315,55 @@ if [[ "${BITAI_DEBUG:-}" == "1" ]]; then
   DEBUG_ARGS+=(--debug)
 fi
 
+if [[ -z "${PINATA_JWT:-}" && -f "$WALLET_FILE" ]]; then
+  PINATA_JWT="$(python - "$WALLET_FILE" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+jwt = ""
+for raw_line in path.read_text(encoding="utf-8").splitlines():
+    line = raw_line.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    key, value = line.split("=", 1)
+    if key.strip() == "PINATA_JWT":
+        jwt = value.strip().strip('"').strip("'")
+        break
+print(jwt)
+PY
+)"
+  if [[ -n "${PINATA_JWT:-}" ]]; then
+    export PINATA_JWT
+  fi
+fi
+
+ipfs_publish_status() {
+  if python - <<'PY'
+import sys
+try:
+    import requests
+except ImportError:
+    sys.exit(1)
+try:
+    response = requests.post("http://127.0.0.1:5001/api/v0/id", timeout=1.5)
+except requests.RequestException:
+    sys.exit(1)
+sys.exit(0 if response.status_code == 200 else 1)
+PY
+  then
+    echo "IPFS  local daemon reachable; trained .safetensors checkpoints can be published"
+  elif [[ -n "${PINATA_JWT:-}" ]]; then
+    echo "IPFS  PINATA_JWT is set; trained .safetensors checkpoints can be published"
+  else
+    echo "IPFS  no local daemon or PINATA_JWT; output CIDs stay deterministic content hashes"
+  fi
+}
+
 ensure_local_node
 
 echo "RPC   $URL"
 echo "Role  $ROLE"
+ipfs_publish_status
 
 exec python "$ROOT/miner.py" "${MINER_ARGS[@]}" "${DEBUG_ARGS[@]}" "${PASSTHROUGH[@]}"

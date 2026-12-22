@@ -86,9 +86,11 @@ DEFAULT_IPFS_GATEWAYS = (
     "https://dweb.link/ipfs",
 )
 DEFAULT_IPFS_API = "http://127.0.0.1:5001"
+PINATA_PIN_URL = "https://api.pinata.cloud/pinning/pinFileToIPFS"
 DEFAULT_IPFS_MAX_BYTES = 500 * 1024 * 1024
 DEFAULT_IPFS_TIMEOUT_S = 30.0
 LOCAL_IPFS_TIMEOUT_S = 3.0
+PINATA_UPLOAD_TIMEOUT_S = 120.0
 IPFS_CHUNK_BYTES = 64 * 1024
 IPFS_USER_AGENT = (
     "Mozilla/5.0 (compatible; bitAI-miner/1.0; +https://github.com/Bored-dot/bitai-chain)"
@@ -1234,6 +1236,44 @@ def ipfs_cache_dir() -> Path:
     return Path.home() / ".cache" / "bitai-ipfs"
 
 
+def pinata_jwt() -> str:
+    return (os.environ.get("PINATA_JWT") or "").strip()
+
+
+def apply_wallet_env_overrides() -> None:
+    """Load optional miner settings such as PINATA_JWT from .wallet.env."""
+    path = wallet_env_path()
+    if not path.is_file():
+        return
+    try:
+        values = parse_wallet_env(path)
+    except OSError:
+        return
+    jwt = (values.get("PINATA_JWT") or "").strip()
+    if jwt and not os.environ.get("PINATA_JWT"):
+        os.environ["PINATA_JWT"] = jwt
+
+
+def trained_output_path(round_index: int, account: str) -> Path:
+    safe_account = re.sub(r"[^A-Za-z0-9]", "", account or "") or "unknown"
+    return ipfs_cache_dir() / "outputs" / f"round_{int(round_index)}_{safe_account}.safetensors"
+
+
+def export_round_output_safetensors(model_path: Path, *, round_index: int, account: str) -> Path:
+    """Copy trained weights to ~/.cache/bitai-ipfs/outputs/round_<round>_<account>.safetensors."""
+    assert_safe_model_path(model_path, must_exist=True)
+    dest = trained_output_path(round_index, account)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    payload = model_path.read_bytes()
+    assert_safe_safetensors_bytes(payload, name=dest.name)
+    tmp_path = dest.with_name(dest.name + ".tmp")
+    tmp_path.write_bytes(payload)
+    tmp_path.replace(dest)
+    assert_safe_model_path(dest, must_exist=True)
+    LOG.info("exported trained weights to %s", dest)
+    return dest
+
+
 def ipfs_cache_path(cid: str) -> Path:
     return ipfs_cache_dir() / f"{cid}.safetensors"
 
@@ -1503,6 +1543,13 @@ def local_ipfs_reachable() -> bool:
         return False
 
 
+def _remember_uploaded_checkpoint(path: Path, cid: str) -> None:
+    try:
+        write_ipfs_cache(cid, path.read_bytes())
+    except OSError as exc:
+        LOG.warning("cannot cache uploaded checkpoint %s: %s", cid, exc)
+
+
 def upload_to_local_ipfs(path: Path) -> Optional[str]:
     """Pin a local `.safetensors` checkpoint and return the daemon CID."""
     assert_safe_model_path(path, must_exist=True)
@@ -1513,7 +1560,7 @@ def upload_to_local_ipfs(path: Path) -> Optional[str]:
                 f"{api}/api/v0/add",
                 params={"pin": "true", "cid-version": "1"},
                 files={"file": (path.name, handle, "application/octet-stream")},
-                timeout=ipfs_timeout_s(),
+                timeout=max(ipfs_timeout_s(), 60.0),
             )
         response.raise_for_status()
     except (OSError, requests.RequestException) as exc:
@@ -1527,17 +1574,52 @@ def upload_to_local_ipfs(path: Path) -> Optional[str]:
     except json.JSONDecodeError:
         return None
     cid = str(payload.get("Hash") or payload.get("Cid") or "").strip()
-    if cid and is_safe_cid(cid):
+    if cid and is_safe_cid(cid) and len(cid.encode("utf-8")) <= 128:
+        _remember_uploaded_checkpoint(path, cid)
         return cid
     return None
 
 
+def upload_to_pinata(path: Path) -> Optional[str]:
+    """Pin a `.safetensors` checkpoint through Pinata and return the IPFS CID."""
+    jwt = pinata_jwt()
+    if not jwt:
+        return None
+    assert_safe_model_path(path, must_exist=True)
+    headers = {"Authorization": f"Bearer {jwt}"}
+    metadata = json.dumps({"name": path.name})
+    try:
+        with path.open("rb") as handle:
+            response = requests.post(
+                PINATA_PIN_URL,
+                headers=headers,
+                files={"file": (path.name, handle, "application/octet-stream")},
+                data={"pinataMetadata": metadata},
+                timeout=max(ipfs_timeout_s(), PINATA_UPLOAD_TIMEOUT_S),
+            )
+        response.raise_for_status()
+        payload = response.json()
+    except (OSError, ValueError, requests.RequestException) as exc:
+        LOG.warning("Pinata IPFS upload failed: %s", exc)
+        return None
+    cid = str(payload.get("IpfsHash") or payload.get("cid") or payload.get("Hash") or "").strip()
+    if cid and is_safe_cid(cid) and len(cid.encode("utf-8")) <= 128:
+        _remember_uploaded_checkpoint(path, cid)
+        return cid
+    LOG.warning("Pinata IPFS upload returned an unusable CID")
+    return None
+
+
 def publish_model_cid(path: Path) -> str:
-    """Return a real IPFS CID when a local daemon is reachable, else a content hash."""
-    if local_ipfs_reachable():
-        uploaded = upload_to_local_ipfs(path)
+    """Upload trained weights to IPFS when possible, else return a content-hash CID."""
+    if not ipfs_offline_mode():
+        uploaded = None
+        if local_ipfs_reachable():
+            uploaded = upload_to_local_ipfs(path)
+        if not uploaded and pinata_jwt():
+            uploaded = upload_to_pinata(path)
         if uploaded:
-            LOG.info("pinned updated checkpoint to local IPFS as %s", uploaded)
+            LOG.info("uploaded trained model to IPFS: %s", uploaded)
             return uploaded
     return model_cid_from_file(path)
 
@@ -2115,10 +2197,23 @@ def load_saved_wallet(path: Optional[Path] = None) -> Optional[str]:
 def write_wallet_env(path: Path, suri: str, address: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(path.name + ".tmp")
+    extras: dict[str, str] = {}
+    if path.is_file():
+        try:
+            extras = parse_wallet_env(path)
+        except OSError:
+            extras = {}
+    extras.pop("BITAI_SURI", None)
+    extras.pop("SURI", None)
+    extras.pop("BITAI_ADDRESS", None)
+    extra_lines = "".join(
+        f'{key}="{value}"\n' for key, value in extras.items() if key and value
+    )
     content = (
         "# bitAI miner wallet. Keep this file private. Never commit it to Git.\n"
         f'BITAI_SURI="{suri}"\n'
         f'BITAI_ADDRESS="{address}"\n'
+        f"{extra_lines}"
     )
     old_umask = os.umask(0o077)
     try:
@@ -2468,7 +2563,14 @@ def mine_one_round(
         gradient = result.gradient
         iterations_done = result.iterations
         nonce = secrets.randbits(64)
-        model_cid = publish_model_cid(result.model_path)
+        output_path = result.model_path
+        if (not state.get("fallback")) or int(state.get("task_id") or 0) != 0:
+            output_path = export_round_output_safetensors(
+                result.model_path,
+                round_index=int(state["round"]),
+                account=keypair.ss58_address,
+            )
+        model_cid = publish_model_cid(output_path)
         commitment = proof_commitment(
             bytes(keypair.public_key),
             state["round"],
@@ -2493,6 +2595,7 @@ def mine_one_round(
                     "nonce": nonce,
                     "commitment": hex_of(commitment),
                     "model": str(result.model_path),
+                    "output_path": str(output_path),
                     "model_cid": model_cid,
                     "seed": hex_of(state["seed"]),
                     "account": keypair.ss58_address,
@@ -2800,6 +2903,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
     if args.ensure_wallet:
         return ensure_wallet_cli()
+    apply_wallet_env_overrides()
     if args.dev:
         os.environ["BITAI_DEV"] = "1"
     DEBUG_MODE = bool(args.debug or args.log_level.upper() == "DEBUG" or os.environ.get("BITAI_DEBUG") == "1")

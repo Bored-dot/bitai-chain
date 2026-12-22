@@ -1000,6 +1000,9 @@ cargo build --release</pre>
     const RPC_STORAGE_KEY = "bitai.rpc";
     const RPC_MODE_KEY = "bitai.rpcMode";
     const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
+    const PINATA_GATEWAY = "https://gateway.pinata.cloud/ipfs/";
+    const DIGEST_CID_RE = /^bafy[0-9a-f]{56}$/i;
+    const SAFE_CID_RE = /^[A-Za-z0-9]{10,128}$/;
     const DECIMALS = 12;
     const UNIT = 10n ** 12n;
     const MAX_SUPPLY = 100_000_000n * UNIT;
@@ -1102,6 +1105,43 @@ cargo build --release</pre>
       if (!cid) return "—";
       const href = `${IPFS_GATEWAY}${encodeURIComponent(cid)}`;
       return `<a class="break-all font-mono text-mint underline" href="${href}" target="_blank" rel="noreferrer">${cid}</a>`;
+    }
+
+    function isDigestCid(cid) {
+      return DIGEST_CID_RE.test(String(cid || "").trim());
+    }
+
+    function isRealIpfsCid(cid) {
+      const value = String(cid || "").trim();
+      if (!SAFE_CID_RE.test(value) || isDigestCid(value)) return false;
+      return value.startsWith("Qm") || value.startsWith("bafy") || value.startsWith("bafk") || value.startsWith("ba");
+    }
+
+    function copyCidButton(cid) {
+      return `<button type="button" data-copy="${escapeHtml(cid)}" data-copy-label="Copy CID" class="rounded-full border border-line px-2 py-0.5 text-[11px] font-semibold text-mist hover:border-mint/50 hover:text-white">Copy CID</button>`;
+    }
+
+    function outputModelActions(cid) {
+      if (!cid) return "—";
+      const safe = escapeHtml(cid);
+      const pinata = `${PINATA_GATEWAY}${encodeURIComponent(cid)}`;
+      const ipfsio = `${IPFS_GATEWAY}${encodeURIComponent(cid)}`;
+      const real = isRealIpfsCid(cid);
+      const badge = real
+        ? `<span class="rounded-full border border-mint/40 bg-mint/10 px-2 py-0.5 text-[11px] font-semibold text-mint">real IPFS CID</span>`
+        : `<span class="rounded-full border border-line px-2 py-0.5 text-[11px] font-semibold text-mist">content hash</span>`;
+      return `
+        <div class="mt-2 space-y-2">
+          <div class="flex flex-wrap items-center gap-2">
+            ${badge}
+            <a class="break-all font-mono text-mint underline" href="${pinata}" target="_blank" rel="noreferrer">${safe}</a>
+            ${copyCidButton(cid)}
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <a class="inline-flex rounded-full bg-mint px-3 py-1.5 text-xs font-semibold text-ink hover:bg-emerald-300" href="${pinata}" target="_blank" rel="noreferrer" download="trained-model.safetensors">Download Trained Model (.safetensors)</a>
+            <a class="text-xs text-mist underline" href="${ipfsio}" target="_blank" rel="noreferrer">ipfs.io fallback</a>
+          </div>
+        </div>`;
     }
 
     function toPlanck(amount) {
@@ -1274,6 +1314,17 @@ cargo build --release</pre>
         for (let id = Math.max(0, nextId - 8); id < nextId; id++) ids.push(id);
         if (!ids.includes(0)) ids.unshift(0);
 
+        const roundOutputs = {};
+        const startRound = Math.max(0, currentRound - 5);
+        for (let round = currentRound; round >= startRound; round--) {
+          const best = await api.query.bitaiPouw.bestModelCid(round);
+          if (best.isNone) continue;
+          const cid = cidToString(best.unwrap());
+          if (!cid) continue;
+          roundOutputs[round] = cid;
+        }
+        const currentOutputCid = roundOutputs[currentRound] || "";
+
         const cards = [];
         for (const id of ids.reverse()) {
           const task = await api.query.bitaiPouw.tasks(id);
@@ -1288,6 +1339,9 @@ cargo build --release</pre>
           const remaining = info.remainingBounty ? formatBtai(info.remainingBounty) : bounty;
           const epochs = info.epochs ? info.epochs.toString() : "0";
           const remainingEpochs = info.remainingEpochs ? info.remainingEpochs.toString() : epochs;
+          const taskOutput = id === currentTaskId && currentOutputCid
+            ? `<div class="mt-3"><p class="text-xs uppercase tracking-widest text-mist">Round ${currentRound} trained output</p>${outputModelActions(currentOutputCid)}</div>`
+            : "";
           cards.push(`
             <article class="rounded-2xl border border-line bg-ink/70 p-4">
               <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1296,21 +1350,17 @@ cargo build --release</pre>
               </div>
               <p class="mt-2 text-xs text-mist">Owner: <span class="font-mono text-slate-300">${owner}</span></p>
               <p class="mt-2 text-xs text-mist">Bounty: <span class="text-slate-200">${bounty}</span> · remaining ${remaining} · epochs ${remainingEpochs}/${epochs}</p>
-              <p class="mt-2">Model: ${ipfsLink(modelCid)}</p>
-              <p class="mt-1">Dataset: ${ipfsLink(dataCid)}</p>
+              <p class="mt-2">Model: ${ipfsLink(modelCid)} ${modelCid ? copyCidButton(modelCid) : ""}</p>
+              <p class="mt-1">Dataset: ${ipfsLink(dataCid)} ${dataCid ? copyCidButton(dataCid) : ""}</p>
+              ${taskOutput}
             </article>
           `);
         }
 
-        const outputs = [];
-        const startRound = Math.max(0, currentRound - 5);
-        for (let round = currentRound; round >= startRound; round--) {
-          const best = await api.query.bitaiPouw.bestModelCid(round);
-          if (best.isNone) continue;
-          const cid = cidToString(best.unwrap());
-          if (!cid) continue;
-          outputs.push(`<p class="mt-1">Round ${round} output: ${ipfsLink(cid)}</p>`);
-        }
+        const outputs = Object.keys(roundOutputs)
+          .map((round) => Number(round))
+          .sort((a, b) => b - a)
+          .map((round) => `<div class="mt-3"><p class="text-xs uppercase tracking-widest text-mist">Round ${round} output</p>${outputModelActions(roundOutputs[round])}</div>`);
 
         ui.tasks.innerHTML = (cards.join("") || `<p>No tasks published yet.</p>`) +
           (outputs.length
@@ -1930,6 +1980,18 @@ cargo build --release</pre>
         await selectInjectedAccount(ui.picker.value);
       } catch (err) {
         setWalletStatus(err.message);
+      }
+    });
+
+    ui.tasks.addEventListener("click", async (event) => {
+      const copy = event.target.closest("[data-copy]");
+      if (!copy) return;
+      try {
+        await navigator.clipboard.writeText(copy.dataset.copy);
+        copy.textContent = "Copied";
+        setTimeout(() => { copy.textContent = copy.dataset.copyLabel || "Copy CID"; }, 1200);
+      } catch {
+        copy.textContent = "Failed";
       }
     });
 
