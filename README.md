@@ -27,7 +27,7 @@ cd bitai-chain
 - Initial reward: 100 BTAI per round, then a halving every 210,000 rounds.
 - Mainnet genesis has no `sudo` key.
 - Genesis block #0 inscribes the immutable NYT timestamp proof:
-  `NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis`
+  `NYT 22/Dec/2026: U.S. Seizes Second Oil Tanker Off Venezuela`
 - For the first 10,000 blocks, miners do not need a bond. After that, `MinerBond` is 1,000 BTAI.
 - New tokens mature for 100 blocks before they can be spent.
 

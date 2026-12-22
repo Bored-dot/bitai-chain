@@ -130,7 +130,7 @@ pub const MICRO_UNIT: Balance = 1_000_000;
 pub const EXISTENTIAL_DEPOSIT: Balance = MILLI_UNIT;
 
 /// Genesis launch message inscribed for block #0.
-pub const GENESIS_MESSAGE: &str = "NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis";
+pub const GENESIS_MESSAGE: &str = "NYT 22/Dec/2026: U.S. Seizes Second Oil Tanker Off Venezuela";
 
 /// Hard cap on total BTAI issuance: 100,000,000 BTAI.
 pub const MAX_SUPPLY: Balance = 100_000_000 * UNIT;
@@ -312,7 +312,7 @@ mod tests {
 		assert_eq!(TOKEN_DECIMALS, 12);
 		assert_eq!(
 			GENESIS_MESSAGE,
-			"NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis"
+			"NYT 22/Dec/2026: U.S. Seizes Second Oil Tanker Off Venezuela"
 		);
 		assert_eq!(BLOCKS_PER_ROUND, 50);
 	}

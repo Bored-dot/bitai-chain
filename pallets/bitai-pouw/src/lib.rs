@@ -68,7 +68,7 @@ impl<AccountId> SessionKeyOwner<AccountId> for () {
 
 /// Satoshi-style NYT genesis timestamp proof inscribed at Fair Launch.
 pub const DEFAULT_GENESIS_MESSAGE: &[u8] =
-    "NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis".as_bytes();
+    "NYT 22/Dec/2026: U.S. Seizes Second Oil Tanker Off Venezuela".as_bytes();
 
 /// VRAM hardware class advertised by a miner or required by a task.
 #[derive(

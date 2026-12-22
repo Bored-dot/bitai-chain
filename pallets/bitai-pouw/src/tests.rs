@@ -95,7 +95,7 @@ fn genesis_inscribes_immutable_nyt_timestamp_proof() {
         assert_eq!(GenesisMessage::<Test>::get().as_slice(), DEFAULT_GENESIS_MESSAGE);
         assert_eq!(
             core::str::from_utf8(DEFAULT_GENESIS_MESSAGE).unwrap(),
-            "NYT 22/Dec/2026: bitAI Permissionless PoUW Mainnet Genesis"
+            "NYT 22/Dec/2026: U.S. Seizes Second Oil Tanker Off Venezuela"
         );
     });
 }
