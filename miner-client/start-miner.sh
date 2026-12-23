@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Create a local venv, install miner dependencies, onboard a wallet, connect to
-# the public mainnet RPC by default, and launch the bitAI client. A local node
-# is started only when --url points at ws://127.0.0.1:9944.
+# Create a local venv, install miner dependencies, onboard a wallet, and launch
+# the bitAI client. Interactive runs choose Fast Start (public RPC) or Full Node
+# + Miner (local P2P node). Non-interactive runs and Enter default to Fast Start.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,10 +29,16 @@ if [[ -n "${BITAI_INTENSITY:-}" ]]; then
 fi
 LOG_LEVEL="${BITAI_LOG_LEVEL:-INFO}"
 WALLET_FILE="${BITAI_WALLET_FILE:-$ROOT/.wallet.env}"
+NODE_CACHE_DIR="${BITAI_NODE_CACHE:-$HOME/.cache/bitai-node}"
+NODE_DATA_DIR="${BITAI_NODE_DATA:-$HOME/.local/share/bitai-node}"
+NODE_RELEASE_URL="${BITAI_NODE_RELEASE_URL:-https://github.com/Bored-dot/bitai-chain/releases/download/latest/bitai-node-linux-x86_64.tar.gz}"
+NODE_RELEASE_SHA_URL="${BITAI_NODE_RELEASE_SHA_URL:-${NODE_RELEASE_URL}.sha256}"
+NODE_PREBUILT_BIN="$NODE_CACHE_DIR/solochain-template-node"
 NODE_LOG="${BITAI_NODE_LOG:-$ROOT/.node.log}"
 NODE_PID_FILE="${BITAI_NODE_PID_FILE:-$ROOT/.node.pid}"
 NODE_WAIT_SECONDS="${BITAI_NODE_WAIT_SECONDS:-90}"
 DEV_MODE=0
+FULL_NODE_MODE=0
 EXPLICIT_WALLET=""
 PASSTHROUGH=()
 
@@ -92,7 +98,8 @@ while [[ $# -gt 0 ]]; do
       echo "  wallet         Optional development account such as //Alice"
       echo
       echo "Default RPC: $PUBLIC_URL"
-      echo "Local node:  ./start-miner.sh --url $LOCAL_URL"
+      echo "Fast Start:  ./start-miner.sh          # [1], also the Enter / non-interactive default"
+      echo "Full Node:   choose [2] at the prompt, or ./start-miner.sh --url $LOCAL_URL"
       echo "The default role is miner so a new account with 0 BTAI does not pay the validator registration fee."
       echo
       echo "Examples:"
@@ -132,6 +139,57 @@ case "$ROLE" in
     exit 1
     ;;
 esac
+
+choose_start_mode() {
+  local choice=""
+  echo
+  echo "Connection mode:"
+  echo "  [1] Fast Start (Recommended — Connect to Public Mainnet RPC)"
+  echo "      Uses the public wss:// endpoint immediately (zero chain sync wait)."
+  echo "  [2] Full Node + Miner (Decentralized P2P Node)"
+  echo "      Downloads the prebuilt node, starts it locally, and mines against $LOCAL_URL."
+  if [[ -t 0 ]]; then
+    read -r -p "Choice [1]: " choice || true
+  fi
+  case "${choice:-1}" in
+    1|"")
+      URL="$PUBLIC_URL"
+      FULL_NODE_MODE=0
+      ;;
+    2)
+      URL="$LOCAL_URL"
+      URL_EXPLICIT=1
+      FULL_NODE_MODE=1
+      ;;
+    *)
+      echo "Unknown choice '$choice'. Using Fast Start."
+      URL="$PUBLIC_URL"
+      FULL_NODE_MODE=0
+      ;;
+  esac
+}
+
+if [[ "$DEV_MODE" != "1" && "$URL_EXPLICIT" != "1" ]]; then
+  if [[ -t 0 ]]; then
+    choose_start_mode
+  else
+    URL="$PUBLIC_URL"
+    FULL_NODE_MODE=0
+  fi
+fi
+
+if [[ "$FULL_NODE_MODE" == "1" ]]; then
+  mkdir -p "$NODE_CACHE_DIR" "$NODE_DATA_DIR"
+  if [[ -z "${BITAI_NODE_LOG:-}" ]]; then
+    NODE_LOG="$NODE_CACHE_DIR/node.log"
+  fi
+  if [[ -z "${BITAI_NODE_PID_FILE:-}" ]]; then
+    NODE_PID_FILE="$NODE_CACHE_DIR/node.pid"
+  fi
+  if [[ -z "${BITAI_NODE_WAIT_SECONDS:-}" ]]; then
+    NODE_WAIT_SECONDS=180
+  fi
+fi
 
 choose_intensity() {
   local choice=""
@@ -255,6 +313,7 @@ find_node_binary() {
   local candidate
   for candidate in \
     "${BITAI_NODE_BIN:-}" \
+    "$NODE_PREBUILT_BIN" \
     "$REPO_ROOT/target/release/bitai-node" \
     "$REPO_ROOT/target/debug/bitai-node" \
     "$REPO_ROOT/target/release/solochain-template-node" \
@@ -265,6 +324,103 @@ find_node_binary() {
       return 0
     fi
   done
+  return 1
+}
+
+host_is_linux_x86_64() {
+  local os arch
+  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  arch="$(uname -m)"
+  [[ "$os" == "linux" && ( "$arch" == "x86_64" || "$arch" == "amd64" ) ]]
+}
+
+download_prebuilt_node() {
+  local archive checksum_file expected actual extract_dir
+  if ! host_is_linux_x86_64; then
+    echo "Prebuilt bitAI node is published for Linux x86_64 only ($(uname -s) $(uname -m))." >&2
+    return 1
+  fi
+
+  mkdir -p "$NODE_CACHE_DIR"
+  archive="$NODE_CACHE_DIR/bitai-node-linux-x86_64.tar.gz"
+  checksum_file="$NODE_CACHE_DIR/bitai-node-linux-x86_64.tar.gz.sha256"
+  extract_dir="$NODE_CACHE_DIR/extract"
+  echo "Downloading prebuilt bitAI node from GitHub Releases" >&2
+  echo "  $NODE_RELEASE_URL" >&2
+  if ! download_file "$NODE_RELEASE_URL" "$archive"; then
+    echo "Could not download the prebuilt node archive." >&2
+    rm -f "$archive"
+    return 1
+  fi
+
+  if download_file "$NODE_RELEASE_SHA_URL" "$checksum_file"; then
+    expected="$(awk '{print $1}' "$checksum_file" | tr -d '[:space:]')"
+    actual="$(sha256_file "$archive")"
+    if [[ -z "$expected" || "$actual" != "$expected" ]]; then
+      echo "Prebuilt node checksum mismatch." >&2
+      echo "  expected  $expected" >&2
+      echo "  actual    $actual" >&2
+      rm -f "$archive" "$checksum_file"
+      return 1
+    fi
+    echo "SHA256     $actual" >&2
+  else
+    echo "Checksum file was unavailable; continuing with the downloaded archive." >&2
+    rm -f "$checksum_file"
+  fi
+
+  rm -rf "$extract_dir"
+  mkdir -p "$extract_dir"
+  if ! tar -xzf "$archive" -C "$extract_dir"; then
+    echo "Could not extract $archive" >&2
+    rm -rf "$extract_dir" "$archive"
+    return 1
+  fi
+  if [[ ! -f "$extract_dir/solochain-template-node" ]]; then
+    echo "The release archive did not contain solochain-template-node." >&2
+    rm -rf "$extract_dir" "$archive"
+    return 1
+  fi
+  mv "$extract_dir/solochain-template-node" "$NODE_PREBUILT_BIN"
+  chmod 755 "$NODE_PREBUILT_BIN"
+  rm -rf "$extract_dir" "$archive"
+  echo "Installed prebuilt node at $NODE_PREBUILT_BIN" >&2
+  return 0
+}
+
+build_node_from_source() {
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "cargo was not found, so the node cannot be built from source." >&2
+    echo "Install Rust from https://rustup.rs, then run: cargo build --release" >&2
+    return 1
+  fi
+  echo "Building the bitAI node from source with cargo build --release" >&2
+  echo "This fallback is used when the prebuilt binary is unavailable or this machine is ARM64." >&2
+  (cd "$REPO_ROOT" && cargo build --release) >&2
+}
+
+ensure_node_binary() {
+  local node_bin=""
+  if [[ -n "${BITAI_NODE_BIN:-}" && -x "${BITAI_NODE_BIN}" ]]; then
+    printf '%s\n' "$BITAI_NODE_BIN"
+    return 0
+  fi
+  if [[ -x "$NODE_PREBUILT_BIN" ]]; then
+    printf '%s\n' "$NODE_PREBUILT_BIN"
+    return 0
+  fi
+  if download_prebuilt_node; then
+    printf '%s\n' "$NODE_PREBUILT_BIN"
+    return 0
+  fi
+  if node_bin="$(find_node_binary)"; then
+    printf '%s\n' "$node_bin"
+    return 0
+  fi
+  if build_node_from_source && node_bin="$(find_node_binary)"; then
+    printf '%s\n' "$node_bin"
+    return 0
+  fi
   return 1
 }
 
@@ -300,19 +456,6 @@ wait_for_rpc() {
   return 1
 }
 
-prompt_to_build_node() {
-  echo
-  echo "Local bitAI node is not reachable at $URL"
-  echo "The node binary is not built yet."
-  echo
-  echo "From the repository root, build it with:"
-  echo "  cargo build --release"
-  echo
-  if [[ -t 0 ]]; then
-    read -r -p "Press Enter after the build finishes, or Ctrl+C to cancel: "
-  fi
-}
-
 ensure_local_node() {
   if ! is_local_rpc; then
     echo "RPC   $URL"
@@ -325,13 +468,12 @@ ensure_local_node() {
   fi
 
   local node_bin=""
-  if ! node_bin="$(find_node_binary)"; then
-    prompt_to_build_node
-    if ! node_bin="$(find_node_binary)"; then
-      echo "Still cannot find target/release/bitai-node."
-      echo "Build the node, then run ./start-miner.sh again."
-      exit 1
-    fi
+  if ! node_bin="$(ensure_node_binary)"; then
+    echo "Could not download or build a local bitAI node binary."
+    echo "On Linux x86_64 the launcher uses:"
+    echo "  $NODE_RELEASE_URL"
+    echo "Otherwise install Rust and run cargo build --release from the repository root."
+    exit 1
   fi
 
   if node_pid_running; then
@@ -341,12 +483,25 @@ ensure_local_node() {
     return 0
   fi
 
+  mkdir -p "$(dirname "$NODE_LOG")" "$(dirname "$NODE_PID_FILE")"
   echo "Starting local bitAI node in the background"
   echo "Node binary  $node_bin"
   echo "Node log     $NODE_LOG"
   if [[ "$DEV_MODE" == "1" ]]; then
     echo "Chain        --dev"
     nohup "$node_bin" --dev --rpc-cors all >"$NODE_LOG" 2>&1 &
+  elif [[ "$FULL_NODE_MODE" == "1" ]]; then
+    mkdir -p "$NODE_DATA_DIR"
+    echo "Chain        --chain mainnet"
+    echo "Base path    $NODE_DATA_DIR"
+    echo "P2P port     30333"
+    echo "RPC port     9944"
+    nohup "$node_bin" \
+      --base-path "$NODE_DATA_DIR" \
+      --chain mainnet \
+      --port 30333 \
+      --rpc-port 9944 \
+      >"$NODE_LOG" 2>&1 &
   else
     echo "Chain        --chain mainnet"
     nohup "$node_bin" --chain mainnet --rpc-cors all >"$NODE_LOG" 2>&1 &

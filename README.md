@@ -73,9 +73,20 @@ cd bitai-chain/miner-client
 ./start-miner.sh
 ```
 
-That is enough for a first mining session. `./start-miner.sh` creates a Python virtual environment, installs the miner, and connects to:
+That is enough for a first mining session. `./start-miner.sh` creates a Python virtual environment, installs the miner, and asks how you want to connect:
+
+```
+[1] Fast Start (Recommended — Connect to Public Mainnet RPC)
+[2] Full Node + Miner (Decentralized P2P Node)
+```
+
+Press **Enter** or choose `[1]` to mine immediately against the public RPC:
 
 `wss://compete-goals-lodge-suits.trycloudflare.com`
+
+Non-interactive runs (`nohup`, pipes, CI) also default to `[1] Fast Start`.
+
+Choose `[2] Full Node + Miner` to download the prebuilt Linux x86_64 node from GitHub Releases, start a local P2P node, and mine against `ws://127.0.0.1:9944`. On Linux x86_64 this needs **no Rust compilation**. ARM64 machines such as a Raspberry Pi fall back to `cargo build --release` only if you pick `[2]` on that host.
 
 If you already run a local node, keep using the same script with a local RPC:
 
@@ -187,11 +198,37 @@ Local node RPC, if you run one yourself: `ws://127.0.0.1:9944`.
 
 ## Optional: Running a Full Node & Permissionless Validator Rotation
 
-This section is for advanced users. Mining from the Quick Start above does **not** require it.
+This section is for node operators. Mining from the Quick Start above does **not** require it.
 
 Anyone can run a verifying **Full Node**. No BTAI stake and no permission are required to download, sync, and verify blocks.
 
-### Build the node
+### One-command Full Node + Miner
+
+On Linux x86_64 you do **not** need to compile Rust. GitHub Actions publishes `bitai-node-linux-x86_64.tar.gz` to the [`latest` release](https://github.com/Bored-dot/bitai-chain/releases/tag/latest) whenever `main` changes `node/`, `runtime/`, `pallets/`, or `Cargo.*`.
+
+```sh
+cd bitai-chain/miner-client
+./start-miner.sh
+```
+
+Then choose:
+
+```
+[2] Full Node + Miner (Decentralized P2P Node)
+```
+
+The launcher:
+
+1. Downloads `https://github.com/Bored-dot/bitai-chain/releases/download/latest/bitai-node-linux-x86_64.tar.gz` into `~/.cache/bitai-node/` and checks the published SHA256 file.
+2. Starts `solochain-template-node` in the background with `--base-path ~/.local/share/bitai-node --chain mainnet --port 30333 --rpc-port 9944`.
+3. Writes node logs to `~/.cache/bitai-node/node.log`.
+4. Points `miner.py` at `ws://127.0.0.1:9944`.
+
+The first `[2]` start still has to sync the chain over P2P. Fast Start `[1]` skips that wait and uses the public RPC.
+
+If the prebuilt archive is missing, or the machine is ARM64, the launcher falls back to `cargo build --release`.
+
+### Build the node from source
 
 Ubuntu/Debian build packages:
 
@@ -224,14 +261,18 @@ To let the explorer read a local node:
 
 Block production is permissionless. After you register, set session keys, and satisfy the protocol rules, `pallet_session` rotates the Aura + GRANDPA set every 50 blocks with no founder approval.
 
+`[2] Full Node + Miner` is enough to sync, verify, and mine. Joining Aura + GRANDPA block production is optional and needs a local validator node plus session keys.
+
 Keep `--rpc-methods unsafe` bound to localhost. Do not expose it on the public internet.
 
 ```sh
-./target/release/bitai-node \
+./target/release/solochain-template-node \
   --chain mainnet \
-  --base-path /var/lib/bitai \
+  --base-path ~/.local/share/bitai-node \
   --name bitai-validator-1 \
   --validator \
+  --port 30333 \
+  --rpc-port 9944 \
   --rpc-methods unsafe \
   --rpc-cors all
 ```

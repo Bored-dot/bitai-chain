@@ -15,7 +15,7 @@ cd bitai-chain/miner-client
 - `git`
 - For GPU: NVIDIA driver + CUDA, or AMD ROCm. If no GPU is available, the client runs on CPU.
 
-The default RPC is the public mainnet endpoint `wss://compete-goals-lodge-suits.trycloudflare.com`. To mine against a local node instead:
+The default RPC is the public mainnet endpoint `wss://compete-goals-lodge-suits.trycloudflare.com`. Interactive `./start-miner.sh` offers `[1] Fast Start` (public RPC, also the Enter / non-interactive default) and `[2] Full Node + Miner` (downloads the prebuilt Linux x86_64 node from GitHub Releases and mines against `ws://127.0.0.1:9944`). To mine against a local node instead:
 
 ```sh
 ./start-miner.sh --url ws://127.0.0.1:9944
@@ -54,8 +54,8 @@ The script:
 1. creates a Python `venv` in `.venv`
 2. installs packages from `requirements.txt` (`substrate-interface`, `torch`, `safetensors`, `numpy`, `requests`)
 3. on the first run, creates a new BTAI wallet and walks you through saving the recovery phrase
-4. connects to the public mainnet RPC `wss://compete-goals-lodge-suits.trycloudflare.com` by default
-5. starts a local node only when you pass `--url ws://127.0.0.1:9944` and that node is not already reachable (`--dev` starts a development chain instead)
+4. on an interactive terminal, asks for `[1] Fast Start` or `[2] Full Node + Miner` (Enter and non-interactive runs default to Fast Start / the public mainnet RPC)
+5. for `[2]`, downloads the prebuilt node into `~/.cache/bitai-node/` when needed, starts it with chain data in `~/.local/share/bitai-node`, and mines against `ws://127.0.0.1:9944` (`--dev` starts a development chain instead)
 6. if Kubo IPFS is missing, downloads the official binary into `~/.cache/bitai-ipfs/bin/ipfs`, initializes a repo if needed, and starts `ipfs daemon` on `127.0.0.1:5001`
 7. launches `miner.py` with the saved wallet
 

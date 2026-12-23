@@ -1,0 +1,78 @@
+name: Release Node Binary
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "node/**"
+      - "runtime/**"
+      - "pallets/**"
+      - "Cargo.*"
+      - ".github/workflows/release-node.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-node-latest
+  cancel-in-progress: false
+
+jobs:
+  release-node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: ./.github/actions/free-disk-space
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            protobuf-compiler \
+            clang \
+            llvm \
+            libclang-dev \
+            pkg-config
+          rustup target add wasm32-unknown-unknown
+          rustup component add rust-src
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package Linux x86_64 binary
+        run: |
+          set -euo pipefail
+          test -x target/release/solochain-template-node
+          mkdir -p dist
+          cp target/release/solochain-template-node dist/solochain-template-node
+          chmod 755 dist/solochain-template-node
+          tar -C dist -czf bitai-node-linux-x86_64.tar.gz solochain-template-node
+          sha256sum bitai-node-linux-x86_64.tar.gz | tee bitai-node-linux-x86_64.tar.gz.sha256
+          ls -lh bitai-node-linux-x86_64.tar.gz bitai-node-linux-x86_64.tar.gz.sha256
+
+      - name: Publish latest GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: latest
+          body: |
+            Automated prebuilt bitAI node binary for Linux x86_64.
+
+            Download: `bitai-node-linux-x86_64.tar.gz`
+            Checksum: `bitai-node-linux-x86_64.tar.gz.sha256`
+
+            `./miner-client/start-miner.sh` option `[2] Full Node + Miner` downloads this archive automatically.
+          files: |
+            bitai-node-linux-x86_64.tar.gz
+            bitai-node-linux-x86_64.tar.gz.sha256
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
