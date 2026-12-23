@@ -71,6 +71,10 @@ DEBUG_MODE = False
 
 DEFAULT_URL = "wss://rpc.bitaichain.org"
 PALLET = "BitaiPouw"
+MINERS_STORAGE = "Miners"
+ZERO_BALANCE_REGISTER_HINT = (
+    "Account has 0 BTAI to pay registration gas fee — fund this wallet with at least 1 BTAI or use your funded wallet"
+)
 BLOCKS_PER_ROUND = 50
 MAX_GRADIENT_LEN = 64
 LOSS_SCALE = 1_000_000_000
@@ -3000,7 +3004,8 @@ class ChainClient:
         }
 
     def miner_info(self, address: str) -> Optional[dict[str, Any]]:
-        info = self.query("Miners", [address])
+        # commit_proof reads BitaiPouw.Miners (MinerInfo). OpenedMinerAccounts is not registration.
+        info = unwrap(self.api.query(self.pallet, MINERS_STORAGE, [address]))
         return info if isinstance(info, dict) else None
 
     def remaining_blocks(self, block: int) -> int:
@@ -3291,9 +3296,86 @@ def ensure_validator_session_keys(chain: ChainClient, keypair: Keypair) -> None:
 
 
 def miner_record_present(info: Optional[dict[str, Any]]) -> bool:
+    """True only when Miners holds a MinerInfo record ({tier, bonded, active})."""
     if not isinstance(info, dict) or not info:
         return False
-    return any(key in info for key in ("tier", "active", "bonded"))
+    return all(key in info for key in ("tier", "bonded", "active"))
+
+
+def extrinsic_error_message(receipt: Any = None, exc: Optional[BaseException] = None) -> str:
+    if receipt is not None:
+        message = getattr(receipt, "error_message", None)
+        if message:
+            return str(message)
+    if exc is not None:
+        return str(exc)
+    return "unknown error"
+
+
+def account_balance_is_zero(chain: ChainClient, address: str) -> bool:
+    try:
+        balance = chain.account_balance(address)
+    except Exception:
+        return False
+    free = int(balance.get("free") or 0)
+    total = int(balance.get("total") or 0)
+    return free == 0 and total == 0
+
+
+def log_register_miner_failure(chain: ChainClient, address: str, error_message: str) -> None:
+    LOG.error("register_miner failed: %s", error_message)
+    lowered = error_message.lower()
+    if any(
+        token in error_message or token.lower() in lowered
+        for token in ("Inability to pay some fees", "BadOrigin", "Module")
+    ):
+        LOG.error("register_miner extrinsic error: %s", error_message)
+    if account_balance_is_zero(chain, address):
+        LOG.error("%s", ZERO_BALANCE_REGISTER_HINT)
+
+
+def submit_register_miner(chain: ChainClient, keypair: Keypair, tier: str) -> Any:
+    """Submit register_miner and wait until the extrinsic is included in a block."""
+    variants: list[dict[str, Any]] = [{"tier": tier}, {"tier": {tier: None}}]
+    last_error: Optional[BaseException] = None
+    last_message = "unknown error"
+    address = keypair.ss58_address
+    for index, params in enumerate(variants):
+        try:
+            call = chain.api.compose_call(
+                call_module=chain.pallet,
+                call_function="register_miner",
+                call_params=params,
+            )
+            extrinsic = chain.api.create_signed_extrinsic(call=call, keypair=keypair)
+            receipt = chain.api.submit_extrinsic(extrinsic, wait_for_inclusion=True)
+        except (SubstrateRequestException, ValueError, TypeError) as exc:
+            last_error = exc
+            last_message = extrinsic_error_message(exc=exc)
+            encoding_error = isinstance(exc, (ValueError, TypeError))
+            if encoding_error and index + 1 < len(variants):
+                continue
+            log_register_miner_failure(chain, address, last_message)
+            raise RuntimeError(f"register_miner failed: {last_message}") from exc
+
+        if receipt is None:
+            last_message = "register_miner returned no receipt"
+            log_register_miner_failure(chain, address, last_message)
+            raise RuntimeError(last_message)
+
+        if receipt.is_success:
+            LOG.info("register_miner included in block %s", receipt.block_hash)
+            return receipt
+
+        last_message = extrinsic_error_message(receipt=receipt)
+        log_register_miner_failure(chain, address, last_message)
+        if miner_record_present(chain.miner_info(address)):
+            LOG.info("register_miner already present in Miners for %s", address)
+            return receipt
+        raise RuntimeError(f"register_miner failed: {last_message}")
+
+    log_register_miner_failure(chain, address, last_message)
+    raise RuntimeError(f"register_miner failed: {last_message}") from last_error
 
 
 def wait_for_miner_registration(
@@ -3330,11 +3412,14 @@ def ensure_registered_validator(chain: ChainClient, keypair: Keypair, bond_requi
 
 def ensure_registered_miner(chain: ChainClient, keypair: Keypair, tier: str, bond_required: bool) -> None:
     ensure_account_open(chain, keypair)
-    info = chain.miner_info(keypair.ss58_address)
+    address = keypair.ss58_address
+    info = chain.miner_info(address)
     if not miner_record_present(info):
         LOG.info("registering miner as %s", tier)
-        chain.submit(keypair, "register_miner", {"tier": tier})
-        info = wait_for_miner_registration(chain, keypair.ss58_address)
+        submit_register_miner(chain, keypair, tier)
+        info = wait_for_miner_registration(chain, address)
+        if not miner_record_present(info):
+            raise RuntimeError(f"register_miner for {address} was not included on chain")
     if bond_required and miner_record_present(info):
         bonded = info.get("bonded", 0) if isinstance(info, dict) else 0
         if int(bonded or 0) == 0:
