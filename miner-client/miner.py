@@ -69,7 +69,7 @@ DASHBOARD: Optional["MinerDashboard"] = None
 INTENSITY: Optional["IntensityController"] = None
 DEBUG_MODE = False
 
-DEFAULT_URL = "wss://compete-goals-lodge-suits.trycloudflare.com"
+DEFAULT_URL = "wss://rpc.bitaichain.org"
 PALLET = "BitaiPouw"
 BLOCKS_PER_ROUND = 50
 MAX_GRADIENT_LEN = 64

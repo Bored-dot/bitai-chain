@@ -32,6 +32,6 @@ if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
   fi
 fi
 
-echo "Starting bitAI miner (profile=$profile) on ${BITAI_URL:-wss://compete-goals-lodge-suits.trycloudflare.com}"
+echo "Starting bitAI miner (profile=$profile) on ${BITAI_URL:-wss://rpc.bitaichain.org}"
 export COMPOSE_PROFILES="$profile"
 exec docker compose up --build "$@"

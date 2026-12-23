@@ -2,7 +2,7 @@
 # Map Docker environment variables onto miner.py flags.
 set -euo pipefail
 
-URL="${BITAI_URL:-wss://compete-goals-lodge-suits.trycloudflare.com}"
+URL="${BITAI_URL:-wss://rpc.bitaichain.org}"
 ROLE="${BITAI_ROLE:-miner}"
 LOG_LEVEL="${BITAI_LOG_LEVEL:-INFO}"
 WALLET="${BITAI_SURI:-}"

@@ -17,7 +17,7 @@ Decentralized Layer-1 blockchain on the Polkadot SDK (Substrate) with **Proof of
 - **Source code:** [https://github.com/Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain)
 - **Technical specification:** [ARCHITECTURE.md](./ARCHITECTURE.md)
 
-Public mainnet RPC: `wss://compete-goals-lodge-suits.trycloudflare.com`  
+Public mainnet RPC: `wss://rpc.bitaichain.org`  
 Local RPC: `ws://127.0.0.1:9944`  
 Chain ID: `bitai_mainnet` · Token: `BTAI` · Decimals: `12` · SS58 prefix: `42`
 
@@ -82,7 +82,7 @@ That is enough for a first mining session. `./start-miner.sh` creates a Python v
 
 Press **Enter** or choose `[1]` to mine immediately against the public RPC:
 
-`wss://compete-goals-lodge-suits.trycloudflare.com`
+`wss://rpc.bitaichain.org`
 
 Non-interactive runs (`nohup`, pipes, CI) also default to `[1] Fast Start`.
 
@@ -159,12 +159,12 @@ PINATA_JWT=your_pinata_jwt_here
 
 ## Wallet Setup (SubWallet / Polkadot.js)
 
-Use this custom network to view BTAI balances in [SubWallet](https://www.subwallet.app/) or [Polkadot.js Apps](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Fcompete-goals-lodge-suits.trycloudflare.com).
+Use this custom network to view BTAI balances in [SubWallet](https://www.subwallet.app/) or [Polkadot.js Apps](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.bitaichain.org).
 
 | Parameter | Value |
 | --- | --- |
 | Network name | `bitAI Mainnet` |
-| RPC URL | `wss://compete-goals-lodge-suits.trycloudflare.com` |
+| RPC URL | `wss://rpc.bitaichain.org` |
 | Symbol | `BTAI` |
 | Decimals | `12` |
 | Prefix (SS58) | `42` |
@@ -310,7 +310,7 @@ cp .env.example .env
 ./docker-start.sh
 ```
 
-The default Docker RPC is `wss://compete-goals-lodge-suits.trycloudflare.com`. For a local node:
+The default Docker RPC is `wss://rpc.bitaichain.org`. For a local node:
 
 ```sh
 BITAI_URL=ws://host.docker.internal:9944 BITAI_SURI='your twelve word mnemonic here' docker compose --profile cpu up --build

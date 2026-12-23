@@ -5,7 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
-    BITAI_URL=wss://compete-goals-lodge-suits.trycloudflare.com \
+    BITAI_URL=wss://rpc.bitaichain.org \
     BITAI_ROLE=miner \
     BITAI_LOG_LEVEL=INFO
 

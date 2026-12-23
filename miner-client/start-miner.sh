@@ -14,7 +14,7 @@ mkdir -p "$TMPDIR"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 VENV_DIR="${VENV_DIR:-$ROOT/.venv}"
-PUBLIC_URL="wss://compete-goals-lodge-suits.trycloudflare.com"
+PUBLIC_URL="wss://rpc.bitaichain.org"
 LOCAL_URL="ws://127.0.0.1:9944"
 URL="${BITAI_URL:-$PUBLIC_URL}"
 URL_EXPLICIT=0

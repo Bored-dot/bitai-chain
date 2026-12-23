@@ -15,7 +15,7 @@ cd bitai-chain/miner-client
 - `git`
 - For GPU: NVIDIA driver + CUDA, or AMD ROCm. If no GPU is available, the client runs on CPU.
 
-The default RPC is the public mainnet endpoint `wss://compete-goals-lodge-suits.trycloudflare.com`. Interactive `./start-miner.sh` offers `[1] Fast Start` (public RPC, also the Enter / non-interactive default) and `[2] Full Node + Miner` (downloads the prebuilt Linux x86_64 node from GitHub Releases and mines against `ws://127.0.0.1:9944`). To mine against a local node instead:
+The default RPC is the public mainnet endpoint `wss://rpc.bitaichain.org`. Interactive `./start-miner.sh` offers `[1] Fast Start` (public RPC, also the Enter / non-interactive default) and `[2] Full Node + Miner` (downloads the prebuilt Linux x86_64 node from GitHub Releases and mines against `ws://127.0.0.1:9944`). To mine against a local node instead:
 
 ```sh
 ./start-miner.sh --url ws://127.0.0.1:9944
@@ -38,7 +38,7 @@ cp .env.example .env
 CPU: `docker compose --profile cpu up --build`  
 NVIDIA GPU: `docker compose --profile gpu up --build` (requires NVIDIA Container Toolkit)
 
-The default RPC is `wss://compete-goals-lodge-suits.trycloudflare.com`. For a local node, set `BITAI_URL=ws://host.docker.internal:9944`.
+The default RPC is `wss://rpc.bitaichain.org`. For a local node, set `BITAI_URL=ws://host.docker.internal:9944`.
 
 ## Starting
 
@@ -128,7 +128,7 @@ source .venv/bin/activate
 python miner.py --ensure-wallet
 python miner.py --role both
 python miner.py --url ws://127.0.0.1:9944 --role both
-python miner.py --rpc wss://compete-goals-lodge-suits.trycloudflare.com --role both
+python miner.py --rpc wss://rpc.bitaichain.org --role both
 ```
 
 ## What the client does
