@@ -3290,7 +3290,31 @@ def ensure_validator_session_keys(chain: ChainClient, keypair: Keypair) -> None:
     log_session_key_setup(keypair.ss58_address)
 
 
-def ensure_validator_registered(chain: ChainClient, keypair: Keypair, bond_required: bool) -> None:
+def miner_record_present(info: Optional[dict[str, Any]]) -> bool:
+    if not isinstance(info, dict) or not info:
+        return False
+    return any(key in info for key in ("tier", "active", "bonded"))
+
+
+def wait_for_miner_registration(
+    chain: ChainClient,
+    address: str,
+    timeout_s: float = 90.0,
+) -> dict[str, Any]:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        info = chain.miner_info(address)
+        if miner_record_present(info):
+            return info  # type: ignore[return-value]
+        time.sleep(1)
+    raise TimeoutError(f"register_miner for {address} was not included on chain")
+
+
+def is_not_miner_error(exc: BaseException) -> bool:
+    return "NotMiner" in str(exc)
+
+
+def ensure_registered_validator(chain: ChainClient, keypair: Keypair, bond_required: bool) -> None:
     ensure_account_open(chain, keypair)
     info = validator_info(chain, keypair.ss58_address)
     if info is None:
@@ -3304,18 +3328,40 @@ def ensure_validator_registered(chain: ChainClient, keypair: Keypair, bond_requi
     ensure_validator_session_keys(chain, keypair)
 
 
-def ensure_registered(chain: ChainClient, keypair: Keypair, tier: str, bond_required: bool) -> None:
+def ensure_registered_miner(chain: ChainClient, keypair: Keypair, tier: str, bond_required: bool) -> None:
     ensure_account_open(chain, keypair)
     info = chain.miner_info(keypair.ss58_address)
-    if info is None:
+    if not miner_record_present(info):
         LOG.info("registering miner as %s", tier)
         chain.submit(keypair, "register_miner", {"tier": tier})
-        info = chain.miner_info(keypair.ss58_address)
-    if bond_required and info is not None:
-        bonded = info.get("bonded", 0)
+        info = wait_for_miner_registration(chain, keypair.ss58_address)
+    if bond_required and miner_record_present(info):
+        bonded = info.get("bonded", 0) if isinstance(info, dict) else 0
         if int(bonded or 0) == 0:
             LOG.info("submitting mandatory MinerBond")
             chain.submit(keypair, "post_miner_bond", {})
+
+
+def ensure_registered_roles(
+    chain: ChainClient,
+    keypair: Keypair,
+    role: str,
+    tier: str,
+    bond_required: bool,
+) -> None:
+    if role in ("miner", "both"):
+        ensure_registered_miner(chain, keypair, tier, bond_required)
+    if role == "both":
+        if not miner_record_present(chain.miner_info(keypair.ss58_address)):
+            raise RuntimeError("register_miner is not included yet; refusing validator-only registration")
+        LOG.info("register_miner included; registering validator for --role both")
+    if role in ("validator", "both"):
+        ensure_registered_validator(chain, keypair, bond_required)
+
+
+# Keep the historical helper names used by existing tests and call sites.
+ensure_registered = ensure_registered_miner
+ensure_validator_registered = ensure_registered_validator
 
 
 def already_committed(chain: ChainClient, round_index: int, address: str) -> bool:
@@ -3512,7 +3558,14 @@ def mine_one_round(
         DASHBOARD.set_status("Submitting commit")
     if not already_committed(chain, state["round"], keypair.ss58_address):
         commit_block = chain.block_number()
-        chain.submit(keypair, "commit_proof", {"commitment": hex_of(commitment)})
+        try:
+            chain.submit(keypair, "commit_proof", {"commitment": hex_of(commitment)})
+        except Exception as exc:  # noqa: BLE001
+            if not is_not_miner_error(exc):
+                raise
+            LOG.warning("commit_proof failed: NotMiner; registering miner and retrying once")
+            ensure_registered_miner(chain, keypair, profile.tier, bool(state.get("bond_required")))
+            chain.submit(keypair, "commit_proof", {"commitment": hex_of(commitment)})
         LOG.info("commit_proof submitted in block %s", commit_block)
     else:
         commit_record = chain.query("Commits", [state["round"], keypair.ss58_address]) or {}
@@ -3927,6 +3980,20 @@ def main(argv: Optional[list[str]] = None) -> int:
         chain.connect()
         ARTIFACT_ROOT.mkdir(parents=True, exist_ok=True)
 
+        try:
+            boot_state = chain.round_state()
+            if args.role == "both":
+                LOG.info("startup --role both: register miner first, then validator")
+            ensure_registered_roles(
+                chain,
+                keypair,
+                args.role,
+                profile.tier,
+                bool(boot_state["bond_required"]),
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("startup registration incomplete: %s", exc)
+
         completed_rounds = 0
         last_seen_round = -1
         acted_round = -1
@@ -3961,16 +4028,28 @@ def main(argv: Optional[list[str]] = None) -> int:
                     last_seen_round = state["round"]
                     poll_accepted_rounds(chain, keypair, state["round"], args.role)
 
-                if args.role in ("miner", "both"):
+                if args.role == "both":
                     dashboard.set_status("Mining")
-                    ensure_registered(chain, keypair, profile.tier, state["bond_required"])
+                    ensure_registered_miner(chain, keypair, profile.tier, state["bond_required"])
+                    if not miner_record_present(chain.miner_info(keypair.ss58_address)):
+                        raise RuntimeError(
+                            "register_miner is not included yet; refusing validator-only registration"
+                        )
+                    ensure_registered_validator(chain, keypair, state["bond_required"])
                     if not already_revealed(chain, state["round"], keypair.ss58_address):
                         mine_one_round(chain, keypair, profile, state)
                     else:
                         maybe_mark_accepted(chain, keypair, state["round"], "miner")
-
-                if args.role in ("validator", "both"):
-                    ensure_validator_registered(chain, keypair, state["bond_required"])
+                    validate_round(chain, keypair, profile, chain.round_state())
+                elif args.role == "miner":
+                    dashboard.set_status("Mining")
+                    ensure_registered_miner(chain, keypair, profile.tier, state["bond_required"])
+                    if not already_revealed(chain, state["round"], keypair.ss58_address):
+                        mine_one_round(chain, keypair, profile, state)
+                    else:
+                        maybe_mark_accepted(chain, keypair, state["round"], "miner")
+                elif args.role == "validator":
+                    ensure_registered_validator(chain, keypair, state["bond_required"])
                     validate_round(chain, keypair, profile, chain.round_state())
 
                 if state["round"] != acted_round:
