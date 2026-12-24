@@ -147,7 +147,7 @@ Background, `nohup`, and other non-TTY sessions skip hotkeys and keep the select
 
 ### Automatic downloadable trained `.safetensors` checkpoints
 
-After a real task round, the miner writes the updated weights to `~/.cache/bitai-ipfs/outputs/round_<round>_<account>.safetensors` and publishes them to IPFS. `./start-miner.sh` installs and starts a local Kubo daemon when needed, so miners do not need a Pinata account. The proof then submits the real IPFS CID and the log prints `uploaded trained model to IPFS: <cid>`.
+When a round has no paid user task (`fallback=True`), miners and validators train the built-in Hugging Face `prajjwal1/bert-tiny` `.safetensors` model. The client downloads that checkpoint once, caches it at `~/.cache/bitai-ipfs/default_baseline_bert_tiny.safetensors`, and verifies the recorded SHA256 so every node starts from the same immutable weights. After each round, including these baseline rounds, the miner writes the updated weights to `~/.cache/bitai-ipfs/outputs/round_<round>_<account>.safetensors`, publishes them to IPFS, and deletes older local outputs so only the 10 most recent checkpoints remain on disk. `./start-miner.sh` installs and starts a local Kubo daemon when needed, so miners do not need a Pinata account. The proof then submits the real IPFS CID and the log prints `uploaded trained model to IPFS: <cid>`. If the first baseline download cannot complete because the machine is offline, training falls back to TinyMLP and mining continues.
 
 If you already have a Pinata JWT, you can still add it to `miner-client/.wallet.env` as an extra pinning target (keep the file private):
 

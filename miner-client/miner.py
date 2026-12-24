@@ -120,6 +120,19 @@ FALLBACK_PLACEHOLDER_CIDS = {
     "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
     "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
 }
+# prajjwal1/bert-tiny currently publishes model.safetensors on the conversion
+# revision; keep the user-facing main URL first so a later merge still works.
+DEFAULT_BASELINE_MODEL_URLS = (
+    "https://huggingface.co/prajjwal1/bert-tiny/resolve/main/model.safetensors",
+    "https://huggingface.co/prajjwal1/bert-tiny/resolve/refs%2Fpr%2F13/model.safetensors",
+)
+DEFAULT_BASELINE_MODEL_FILENAME = "default_baseline_bert_tiny.safetensors"
+DEFAULT_BASELINE_MODEL_SHA256 = "6b2bd012806ff8d9039974d3c3dea015c7c53b8b00573eceb712227898fff8dc"
+DEFAULT_BASELINE_MODEL_MAX_BYTES = 32 * 1024 * 1024
+DEFAULT_BASELINE_DOWNLOAD_TIMEOUT_S = 60.0
+DEFAULT_BASELINE_LOAD_LOG = "loaded default baseline Hugging Face model (bert-tiny .safetensors)"
+OUTPUT_KEEP_COUNT = 10
+OUTPUT_CHECKPOINT_RE = re.compile(r"^round_\d+_[A-Za-z0-9]+\.safetensors$")
 KUBO_VERSION = "v0.43.2"
 KUBO_SHA256 = {
     "linux-amd64": "94b3199660350530438be8bebf51e1e995d0bfae57184294c2f35b9a128378ca",
@@ -1879,7 +1892,51 @@ def export_round_output_safetensors(model_path: Path, *, round_index: int, accou
     tmp_path.replace(dest)
     assert_safe_model_path(dest, must_exist=True)
     LOG.info("exported trained weights to %s", dest)
+    prune_round_outputs()
     return dest
+
+
+def prune_round_outputs(*, keep: int = OUTPUT_KEEP_COUNT) -> list[Path]:
+    """Keep only the newest local output checkpoints under ~/.cache/bitai-ipfs/outputs/."""
+    outputs = ipfs_cache_dir() / "outputs"
+    if not outputs.is_dir():
+        return []
+    keep_n = max(0, int(keep))
+    files: list[Path] = []
+    try:
+        candidates = list(outputs.iterdir())
+    except OSError as exc:
+        LOG.warning("cannot list output checkpoints in %s: %s", outputs, exc)
+        return []
+    for path in candidates:
+        if path.is_file() and OUTPUT_CHECKPOINT_RE.fullmatch(path.name):
+            files.append(path)
+
+    def _sort_key(path: Path) -> tuple[float, int, str]:
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        round_index = 0
+        parts = path.name.split("_", 2)
+        if len(parts) >= 2:
+            try:
+                round_index = int(parts[1])
+            except ValueError:
+                round_index = 0
+        return (mtime, round_index, path.name)
+
+    files.sort(key=_sort_key, reverse=True)
+    removed: list[Path] = []
+    for path in files[keep_n:]:
+        try:
+            path.unlink()
+            removed.append(path)
+        except OSError as exc:
+            LOG.warning("cannot prune old output checkpoint %s: %s", path, exc)
+    if removed:
+        LOG.info("pruned %s old output checkpoint(s); keeping the %s most recent", len(removed), keep_n)
+    return removed
 
 
 def ipfs_cache_path(cid: str) -> Path:
@@ -2063,6 +2120,190 @@ def maybe_load_task_model(model: nn.Module, model_cid: str, artifact_dir: Path) 
     return True
 
 
+def default_baseline_model_path() -> Path:
+    return ipfs_cache_dir() / DEFAULT_BASELINE_MODEL_FILENAME
+
+
+def default_baseline_checksum_path() -> Path:
+    return default_baseline_model_path().with_name(DEFAULT_BASELINE_MODEL_FILENAME + ".sha256")
+
+
+def baseline_download_enabled() -> bool:
+    """Download the Hugging Face baseline unless the client is offline or under pytest."""
+    if ipfs_offline_mode():
+        return False
+    if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("BITAI_BASELINE_ALLOW_DOWNLOAD", "").strip() != "1":
+        return False
+    return True
+
+
+def _read_recorded_baseline_sha256() -> str:
+    path = default_baseline_checksum_path()
+    try:
+        return path.read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return ""
+
+
+def _write_recorded_baseline_sha256(digest: str) -> None:
+    path = default_baseline_checksum_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(path.name + ".tmp")
+    tmp_path.write_text(digest.lower() + "\n", encoding="utf-8")
+    tmp_path.replace(path)
+
+
+def _baseline_file_sha256(path: Path) -> str:
+    return _sha256_file(path)
+
+
+def _cached_baseline_is_valid(path: Path) -> bool:
+    """True when the immutable baseline file matches the pinned and recorded SHA256."""
+    try:
+        if not path.is_file():
+            return False
+        size = path.stat().st_size
+        if size <= 0 or size > DEFAULT_BASELINE_MODEL_MAX_BYTES:
+            return False
+        assert_safe_model_path(path, must_exist=True)
+        digest = _baseline_file_sha256(path)
+    except (OSError, RuntimeError):
+        return False
+    expected = (DEFAULT_BASELINE_MODEL_SHA256 or "").strip().lower()
+    if expected and digest != expected:
+        LOG.warning("cached baseline model checksum mismatch: expected %s, got %s", expected, digest)
+        return False
+    recorded = _read_recorded_baseline_sha256()
+    if recorded and recorded != digest:
+        LOG.warning("cached baseline model does not match recorded SHA256 %s", recorded)
+        return False
+    if not recorded:
+        try:
+            _write_recorded_baseline_sha256(digest)
+        except OSError as exc:
+            LOG.warning("cannot record baseline model SHA256: %s", exc)
+    return True
+
+
+def _make_baseline_readonly(path: Path) -> None:
+    try:
+        path.chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+    except OSError:
+        pass
+
+
+def _download_url_bytes(url: str, *, limit: int, timeout_s: float) -> bytes:
+    headers = {"User-Agent": IPFS_USER_AGENT, "Accept": "application/octet-stream"}
+    with requests.get(
+        url,
+        stream=True,
+        timeout=(8.0, timeout_s),
+        headers=headers,
+        allow_redirects=True,
+    ) as response:
+        if response.status_code != 200:
+            raise RuntimeError(f"{url} returned HTTP {response.status_code}")
+        length_header = response.headers.get("Content-Length")
+        if length_header:
+            try:
+                declared = int(length_header)
+            except ValueError:
+                declared = -1
+            if declared > limit:
+                raise RuntimeError(f"baseline model exceeds {limit} bytes")
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in response.iter_content(chunk_size=IPFS_CHUNK_BYTES):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > limit:
+                raise RuntimeError(f"baseline model exceeds {limit} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+
+def _download_default_baseline_bytes() -> bytes:
+    """Fetch the pinned bert-tiny `.safetensors` payload from Hugging Face."""
+    last_error: Optional[Exception] = None
+    for url in DEFAULT_BASELINE_MODEL_URLS:
+        try:
+            LOG.info("downloading default baseline Hugging Face model from %s", url)
+            payload = _download_url_bytes(
+                url,
+                limit=DEFAULT_BASELINE_MODEL_MAX_BYTES,
+                timeout_s=DEFAULT_BASELINE_DOWNLOAD_TIMEOUT_S,
+            )
+            assert_safe_safetensors_bytes(payload, name="bert-tiny baseline")
+            digest = hashlib.sha256(payload).hexdigest()
+            expected = (DEFAULT_BASELINE_MODEL_SHA256 or "").strip().lower()
+            if expected and digest != expected:
+                raise RuntimeError(
+                    f"baseline model checksum mismatch: expected {expected}, got {digest}"
+                )
+            return payload
+        except (RuntimeError, requests.RequestException, OSError) as exc:
+            last_error = exc
+            LOG.warning("baseline model download failed from %s: %s", url, exc)
+    raise RuntimeError(f"cannot download default baseline Hugging Face model: {last_error}")
+
+
+def ensure_default_baseline_model() -> Optional[Path]:
+    """Return the cached immutable bert-tiny checkpoint, downloading it once if needed."""
+    dest = default_baseline_model_path()
+    if _cached_baseline_is_valid(dest):
+        _make_baseline_readonly(dest)
+        return dest
+    if dest.exists():
+        try:
+            dest.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+            dest.unlink()
+        except OSError as exc:
+            LOG.warning("cannot replace invalid baseline model %s: %s", dest, exc)
+            return None
+    if not baseline_download_enabled():
+        return None
+    try:
+        payload = _download_default_baseline_bytes()
+    except (RuntimeError, requests.RequestException, OSError) as exc:
+        LOG.warning("default baseline Hugging Face model unavailable (%s); using TinyMLP", exc)
+        return None
+    digest = hashlib.sha256(payload).hexdigest()
+    tmp_path = dest.with_name(dest.name + ".tmp")
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_bytes(payload)
+        tmp_path.replace(dest)
+        _write_recorded_baseline_sha256(digest)
+        _make_baseline_readonly(dest)
+        assert_safe_model_path(dest, must_exist=True)
+    except (OSError, RuntimeError) as exc:
+        LOG.warning("cannot cache default baseline model: %s", exc)
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        return None
+    LOG.info("cached default baseline Hugging Face model at %s sha256=%s", dest, digest)
+    return dest
+
+
+def load_default_baseline_model(*, seed: bytes, tier: str) -> Optional[UniversalSafetensorsModel]:
+    """Load the shared immutable bert-tiny weights through UniversalSafetensorsModel."""
+    path = ensure_default_baseline_model()
+    if path is None:
+        return None
+    try:
+        state = read_safetensors_state(path)
+        model = UniversalSafetensorsModel(state, seed=seed, tier=tier)
+    except (OSError, RuntimeError) as exc:
+        LOG.warning("cannot load default baseline Hugging Face model (%s); using TinyMLP", exc)
+        return None
+    LOG.info(DEFAULT_BASELINE_LOAD_LOG)
+    return model
+
+
 def resolve_round_model(
     *,
     input_dim: int,
@@ -2072,9 +2313,18 @@ def resolve_round_model(
     artifact_dir: Path,
     seed: bytes,
     tier: str,
+    fallback: bool = False,
 ) -> nn.Module:
     """Build TinyMLP or UniversalSafetensorsModel from the task CID checkpoint."""
     tiny = TinyMLP(input_dim, hidden, layers)
+    if fallback:
+        baseline = load_default_baseline_model(seed=seed, tier=tier)
+        if baseline is not None:
+            return baseline
+        LOG.warning(
+            "default baseline Hugging Face model unavailable; falling back to deterministic TinyMLP"
+        )
+        return tiny
     cid = (model_cid or "").strip()
     if is_placeholder_cid(cid):
         LOG.info("using synthetic model weights for placeholder CID %s", cid or "<empty>")
@@ -2548,6 +2798,7 @@ def train_round(
     progress: Optional[Callable[[int, int, float, float, float], None]] = None,
     model_cid: str = "",
     data_cid: str = "",
+    fallback: bool = False,
 ) -> TrainResult:
     hardware_rank = TIER_ORDER.get(profile.tier, 1)
     task_rank = TIER_ORDER.get(task_tier, 1)
@@ -2570,6 +2821,7 @@ def train_round(
         artifact_dir=artifact_dir,
         seed=seed,
         tier=arch_tier,
+        fallback=fallback,
     )
     universal = isinstance(model, UniversalSafetensorsModel)
     model = model.to(profile.device)
@@ -3567,6 +3819,7 @@ def mine_one_round(
                 artifact_dir,
                 model_cid=str(state.get("model_cid") or ""),
                 data_cid=str(state.get("data_cid") or ""),
+                fallback=bool(state.get("fallback")),
             )
         except RuntimeError as exc:
             LOG.warning("skipping round %s: %s", state["round"], exc)
@@ -3589,14 +3842,13 @@ def mine_one_round(
         gradient = result.gradient
         iterations_done = result.iterations
         nonce = secrets.randbits(64)
-        output_path = result.model_path
-        if (not state.get("fallback")) or int(state.get("task_id") or 0) != 0:
-            output_path = export_round_output_safetensors(
-                result.model_path,
-                round_index=int(state["round"]),
-                account=keypair.ss58_address,
-            )
+        output_path = export_round_output_safetensors(
+            result.model_path,
+            round_index=int(state["round"]),
+            account=keypair.ss58_address,
+        )
         model_cid = publish_model_cid(output_path)
+        prune_round_outputs()
         commitment = proof_commitment(
             bytes(keypair.public_key),
             state["round"],
@@ -3776,6 +4028,7 @@ def validate_round(
                 artifact_dir,
                 model_cid=str(state.get("model_cid") or ""),
                 data_cid=str(state.get("data_cid") or ""),
+                fallback=bool(state.get("fallback")),
             )
         except RuntimeError as exc:
             LOG.warning("validator cannot train this round: %s", exc)
@@ -3863,7 +4116,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--dev",
         action="store_true",
-        help="Local development mode: skip public IPFS gateways and keep synthetic fallbacks",
+        help="Local development mode: skip public IPFS gateways; baseline rounds use a cached bert-tiny checkpoint or TinyMLP when offline",
     )
     return parser.parse_args(argv)
 
