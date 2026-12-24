@@ -25,7 +25,7 @@ x-miner: &miner
   environment:
     BITAI_URL: ${BITAI_URL:-wss://rpc.bitaichain.org}
     BITAI_SURI: ${BITAI_SURI:-}
-    BITAI_ROLE: ${BITAI_ROLE:-miner}
+    BITAI_ROLE: ${BITAI_ROLE:-both}
     BITAI_LOG_LEVEL: ${BITAI_LOG_LEVEL:-INFO}
   extra_hosts:
     - "host.docker.internal:host-gateway"
@@ -46,7 +46,7 @@ services:
     environment:
       BITAI_URL: ${BITAI_URL:-wss://rpc.bitaichain.org}
       BITAI_SURI: ${BITAI_SURI:-}
-      BITAI_ROLE: ${BITAI_ROLE:-miner}
+      BITAI_ROLE: ${BITAI_ROLE:-both}
       BITAI_LOG_LEVEL: ${BITAI_LOG_LEVEL:-INFO}
       NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
       NVIDIA_DRIVER_CAPABILITIES: compute,utility

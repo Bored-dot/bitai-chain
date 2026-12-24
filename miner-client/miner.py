@@ -81,6 +81,8 @@ LOSS_SCALE = 1_000_000_000
 GRAD_SCALE = 1_000_000
 SIMILARITY_THRESHOLD_PPM = 995_000
 SIMILARITY_SCALE = 1_000_000
+VERIFY_JITTER_MIN_S = 0.1
+VERIFY_JITTER_MAX_S = 1.2
 SS58_FORMAT = 42
 FORBIDDEN_MODEL_SUFFIXES = {".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"}
 ALLOWED_MODEL_SUFFIX = ".safetensors"
@@ -3716,6 +3718,45 @@ def reveal_is_verified(chain: ChainClient, round_index: int, address: str) -> bo
     return bool(record.get("verified"))
 
 
+def count_active_validators(chain: ChainClient) -> Optional[int]:
+    try:
+        mapped = chain.api.query_map(chain.pallet, "Validators")
+    except Exception as exc:  # noqa: BLE001
+        if DEBUG_MODE:
+            LOG.debug("cannot count validators: %s", exc)
+        return None
+    count = 0
+    try:
+        for _key, value in mapped:
+            info = unwrap(value)
+            if isinstance(info, dict):
+                if info.get("active", True):
+                    count += 1
+            elif info:
+                count += 1
+    except Exception as exc:  # noqa: BLE001
+        if DEBUG_MODE:
+            LOG.debug("cannot iterate validators: %s", exc)
+        return None
+    return count
+
+
+def multiple_validators_active(chain: ChainClient) -> bool:
+    count = count_active_validators(chain)
+    if count is None:
+        return True
+    return count > 1
+
+
+def proof_verify_jitter_seconds(validator: str, miner: str, round_index: int) -> float:
+    """Spread verify_proof submissions when several validators are racing."""
+    seed = f"{validator}|{round_index}|{miner}|{secrets.token_hex(4)}"
+    digest = hashlib.sha256(seed.encode("utf-8")).digest()
+    frac = int.from_bytes(digest[:8], "big") / float((1 << 64) - 1)
+    delay = VERIFY_JITTER_MIN_S + frac * (VERIFY_JITTER_MAX_S - VERIFY_JITTER_MIN_S)
+    return min(VERIFY_JITTER_MAX_S, max(VERIFY_JITTER_MIN_S, delay))
+
+
 def maybe_mark_accepted(chain: ChainClient, keypair: Keypair, round_index: int, role: str) -> None:
     if DASHBOARD is None:
         return
@@ -4041,10 +4082,12 @@ def validate_round(
             verify_canary_if_needed(chain, keypair, state, trained.gradient)
         if not reveals:
             return
+        apply_jitter = multiple_validators_active(chain)
+        round_index = int(state["round"])
         for miner, record in reveals:
             if record.get("verified"):
                 continue
-            key = (int(state["round"]), str(miner))
+            key = (round_index, str(miner))
             if key in attempted:
                 continue
             LOG.info("validator checking proof from miner %s", miner)
@@ -4058,6 +4101,14 @@ def validate_round(
             if loss_after >= loss_before:
                 similarity = 0
             LOG.info("cosine similarity = %s ppm (threshold %s)", similarity, SIMILARITY_THRESHOLD_PPM)
+            if apply_jitter:
+                delay = proof_verify_jitter_seconds(keypair.ss58_address, str(miner), round_index)
+                LOG.debug("verify jitter %.3fs before checking miner %s", delay, miner)
+                time.sleep(delay)
+            if reveal_is_verified(chain, round_index, str(miner)):
+                LOG.info("proof for %s already verified by another validator", miner)
+                attempted.add(key)
+                continue
             try:
                 chain.submit(
                     keypair,
@@ -4068,11 +4119,15 @@ def validate_round(
                 if similarity >= SIMILARITY_THRESHOLD_PPM:
                     ui_accepted("validator accepted proof from %s  similarity=%s ppm", miner, similarity)
                     if DASHBOARD is not None:
-                        DASHBOARD.note_accepted(int(state["round"]), "validator")
+                        DASHBOARD.note_accepted(round_index, "validator")
                 else:
                     LOG.warning("validator rejected proof from %s  similarity=%s ppm", miner, similarity)
             except Exception as exc:  # noqa: BLE001
-                LOG.warning("verify_proof failed for %s: %s", miner, exc)
+                if reveal_is_verified(chain, round_index, str(miner)):
+                    LOG.info("proof for %s already verified by another validator", miner)
+                    attempted.add(key)
+                else:
+                    LOG.warning("verify_proof failed for %s: %s", miner, exc)
     finally:
         if INTENSITY is not None:
             INTENSITY.end_round_work()
@@ -4092,7 +4147,12 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         default=None,
         help="Signing URI, mnemonic, or 0x seed. Defaults to BITAI_SURI or miner-client/.wallet.env",
     )
-    parser.add_argument("--role", choices=("miner", "validator", "both"), default="both")
+    parser.add_argument(
+        "--role",
+        choices=("miner", "validator", "both"),
+        default="both",
+        help="miner, validator, or both (default: both)",
+    )
     parser.add_argument("--max-rounds", type=int, default=0, help="0 = run indefinitely")
     parser.add_argument("--log-level", default="INFO")
     parser.add_argument("--debug", action="store_true", help="Show raw stack traces and extra diagnostics")

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 URL="${BITAI_URL:-wss://rpc.bitaichain.org}"
-ROLE="${BITAI_ROLE:-miner}"
+ROLE="${BITAI_ROLE:-both}"
 LOG_LEVEL="${BITAI_LOG_LEVEL:-INFO}"
 WALLET="${BITAI_SURI:-}"
 

@@ -1,6 +1,6 @@
 # bitAI miner-client
 
-Python 3.10+ client for mining and validation on the bitAI chain. By default it connects to the public mainnet RPC, follows AI rounds from `pallet-bitai-pouw` (including Fallback tasks), trains a small PyTorch network, and submits Commit-Reveal proofs. No local node compilation is required.
+Python 3.10+ client for mining and validation on the bitAI chain. By default it connects to the public mainnet RPC, runs as both a GPU miner and a PoUW validator (`--role both`), follows AI rounds from `pallet-bitai-pouw` (including Fallback tasks), trains a small PyTorch network, and submits Commit-Reveal proofs. No local node compilation is required.
 
 Repository: [https://github.com/Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain)
 
@@ -84,13 +84,16 @@ The default command already mines on the public network. To point at a local nod
 ./start-miner.sh --url ws://127.0.0.1:9944
 ```
 
-`./start-miner.sh` defaults to `--role miner`, so a new account with 0 BTAI does not call `register_validator`. Pass `--role validator` or `--role both` when you also want to validate:
+`./start-miner.sh` and `python miner.py` default to `--role both`, so the client mines and validates proofs automatically. Pass `--role miner` or `--role validator` when you want a single role or separate wallets:
 
 ```sh
+./start-miner.sh
+./start-miner.sh --role miner
 ./start-miner.sh --role validator --dev //Bob
-./start-miner.sh --role both
 BITAI_ROLE=validator ./start-miner.sh --dev //Bob
 ```
+
+Before submitting `verify_proof`, the validator re-reads on-chain storage. If another validator already verified that miner proof, the client logs `proof for <miner> already verified by another validator` and skips the duplicate transaction. When more than one validator is active, it waits a 0.1s–1.2s jitter so nodes do not collide in the same millisecond.
 
 ### GPU intensity modes
 
@@ -126,9 +129,9 @@ Manually, after activating the venv and creating a wallet:
 ```sh
 source .venv/bin/activate
 python miner.py --ensure-wallet
-python miner.py --role both
-python miner.py --url ws://127.0.0.1:9944 --role both
-python miner.py --rpc wss://rpc.bitaichain.org --role both
+python miner.py
+python miner.py --url ws://127.0.0.1:9944
+python miner.py --rpc wss://rpc.bitaichain.org
 ```
 
 ## What the client does
@@ -146,7 +149,7 @@ python miner.py --rpc wss://rpc.bitaichain.org --role both
 8. If the account has 0 BTAI, it first submits unsigned `open_miner_account`, then feeless `commit_proof` and `reveal_proof` (with a per-account/block rate limit).
 9. In one block it submits `commit_proof`, and in the next block `reveal_proof` with the Merkle root, `loss_before` / `loss_after`, a gradient sketch, iteration count, nonce, and the model IPFS CID.
 10. The validator registers with `register_validator`, repeats the same seeded training, and submits the attested gradient sketch in `verify_proof`. The chain recomputes cosine similarity (threshold 0.995). The validator also answers the honeypot/canary (`verify_canary`); copying the canary sketch slashes a lazy validator.
-11. `--role validator` / `--role both` verifies proofs. Aura + GRANDPA block production also needs a local `--validator` node, `author_rotateKeys`, and `session.setKeys`. If those session keys are missing, `miner.py` logs the setup commands and keeps verifying proofs.
+11. The default `--role both` verifies proofs after mining. `--role validator` verifies only. Aura + GRANDPA block production also needs a local `--validator` node, `author_rotateKeys`, and `session.setKeys`. If those session keys are missing, `miner.py` logs the setup commands and keeps verifying proofs.
 
 Artifacts are saved in `artifacts/round_<n>/`.
 

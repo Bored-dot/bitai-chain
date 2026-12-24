@@ -21,7 +21,7 @@ URL_EXPLICIT=0
 if [[ -n "${BITAI_URL:-}" ]]; then
   URL_EXPLICIT=1
 fi
-ROLE="${BITAI_ROLE:-miner}"
+ROLE="${BITAI_ROLE:-both}"
 INTENSITY="${BITAI_INTENSITY:-}"
 INTENSITY_EXPLICIT=0
 if [[ -n "${BITAI_INTENSITY:-}" ]]; then
@@ -92,7 +92,7 @@ while [[ $# -gt 0 ]]; do
     --help|-h)
       echo "Usage: ./start-miner.sh [--rpc URL] [--role miner|validator|both] [--intensity light|medium|high|auto] [--dev] [wallet]"
       echo "  --rpc, --url   Connect to a local or public WebSocket RPC"
-      echo "  --role         miner (default), validator, or both"
+      echo "  --role         both (default), miner, or validator"
       echo "  --intensity    GPU intensity: light, medium, high, or auto (default)"
       echo "  --dev          Start a local development chain instead of --chain mainnet"
       echo "  wallet         Optional development account such as //Alice"
@@ -100,13 +100,13 @@ while [[ $# -gt 0 ]]; do
       echo "Default RPC: $PUBLIC_URL"
       echo "Fast Start:  ./start-miner.sh          # [1], also the Enter / non-interactive default"
       echo "Full Node:   choose [2] at the prompt, or ./start-miner.sh --url $LOCAL_URL"
-      echo "The default role is miner so a new account with 0 BTAI does not pay the validator registration fee."
+      echo "The default role is both: GPU mining plus PoUW proof checks. Pass --role miner or --role validator to use a single role."
       echo
       echo "Examples:"
       echo "  ./start-miner.sh"
-      echo "  ./start-miner.sh --role both"
+      echo "  ./start-miner.sh --role miner"
       echo "  ./start-miner.sh --url $LOCAL_URL"
-      echo "  ./start-miner.sh --role both --dev //Alice"
+      echo "  ./start-miner.sh --role validator --dev //Bob"
       echo "  ./start-miner.sh --rpc $PUBLIC_URL"
       echo "  ./start-miner.sh --intensity light"
       echo "  ./start-miner.sh --intensity auto"

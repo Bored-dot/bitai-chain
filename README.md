@@ -73,7 +73,7 @@ cd bitai-chain/miner-client
 ./start-miner.sh
 ```
 
-That is enough for a first mining session. `./start-miner.sh` creates a Python virtual environment, installs the miner, and asks how you want to connect:
+That is enough for a first session. `./start-miner.sh` creates a Python virtual environment, installs the client, starts mining and validation with the default `--role both`, and asks how you want to connect:
 
 ```
 [1] Fast Start (Recommended — Connect to Public Mainnet RPC)
@@ -100,7 +100,7 @@ If you already run a local node, keep using the same script with a local RPC:
 2. The terminal shows your public `5...` address and a **12-word recovery phrase**.
 3. Write the 12 words down on paper. Anyone with this phrase can control the wallet. bitAI will not show the phrase again.
 4. Type `START` in capital letters after the phrase is saved.
-5. Mining begins. The default role is `--role miner`.
+5. Mining and proof checks begin. The default role is `--role both`, so the client mines and validates automatically.
 
 Later runs reuse `miner-client/.wallet.env` and skip the recovery-phrase screen. Keep that file private. Never commit it to Git.
 
@@ -108,10 +108,11 @@ Later runs reuse `miner-client/.wallet.env` and skip the recovery-phrase screen.
 
 | Command | Role | Round rewards |
 | --- | --- | --- |
-| `./start-miner.sh` or `./start-miner.sh --role miner` | Miner | **84%** of the round reward, split among verified miners |
-| `./start-miner.sh --role both` | Miner + PoUW Validator | **84% + 15%** (miner share plus validator share) |
+| `./start-miner.sh` or `python miner.py` | Miner + PoUW Validator | **84% + 15%** (miner share plus validator share) |
+| `./start-miner.sh --role miner` | Miner | **84%** of the round reward, split among verified miners |
+| `./start-miner.sh --role validator` | PoUW Validator | **15%** validator share |
 
-`--role miner` is the default so a new account with 0 BTAI can start immediately. `--role both` also checks other miners' proofs. Aura + GRANDPA block production is a separate advanced step and is **not** required to mine.
+`miner.py` and `./start-miner.sh` default to `--role both`, so a new install mines and checks other miners' proofs out of the box. Pass `--role miner` or `--role validator` only if you want separate wallets for those jobs. If another validator already verified a proof, this client skips the duplicate `verify_proof` transaction. Aura + GRANDPA block production is a separate advanced step and is **not** required to mine or validate.
 
 ### 5. Choose GPU intensity
 
@@ -292,11 +293,11 @@ curl -H "Content-Type: application/json" \
 4. Submit `session.setKeys` with the returned public keys and a proof from `author_hasSessionKeys` / Polkadot.js Apps (`Developer → Extrinsics → session → setKeys`).
 5. Wait for the session delay. `pallet_session` queues new keys for one session and activates them on the following 50-block boundary.
 
-You can also run the Python client as a PoUW validator without producing blocks:
+The Python client already mines and validates proofs with the default `--role both`. Aura + GRANDPA block production remains optional:
 
 ```sh
 cd miner-client
-./start-miner.sh --role both
+./start-miner.sh
 ```
 
 ---
