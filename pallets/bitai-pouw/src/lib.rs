@@ -72,8 +72,9 @@ impl<AccountId> SessionKeyOwner<AccountId> for () {
 pub const DEFAULT_GENESIS_MESSAGE: &[u8] =
     "NYT 22/Dec/2026: U.S. Seizes Second Oil Tanker Off Venezuela".as_bytes();
 
-/// Pallet storage layout version. v2 refunds excess miner/validator bonds.
-pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
+/// Pallet storage layout version. v3 re-runs the excess-bond refund and
+/// rebuilds `MinerCount` / `ActiveMiners` from the `Miners` map.
+pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(3);
 
 /// Consecutive rounds without `reveal_proof` after which an idle miner is evicted.
 pub const INACTIVITY_EVICTION_ROUNDS: u32 = 10;
@@ -287,6 +288,10 @@ pub mod pallet {
         #[pallet::constant]
         type MaxMinerSlots: Get<u32>;
 
+        /// Alias of [`Config::MaxMinerSlots`] exposed for clients that query `MaxActiveMiners`.
+        #[pallet::constant]
+        type MaxActiveMiners: Get<u32>;
+
         /// DAA interval measured in rounds.
         #[pallet::constant]
         type DaaIntervalRounds: Get<u64>;
@@ -401,6 +406,10 @@ pub mod pallet {
     /// Number of registered miners.
     #[pallet::storage]
     pub type MinerCount<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// Active miner count mirrored from `MinerCount` / `Miners` for client queries.
+    #[pallet::storage]
+    pub type ActiveMiners<T> = StorageValue<_, u32, ValueQuery>;
 
     /// Completions accumulated in the current DAA window.
     #[pallet::storage]
@@ -879,6 +888,11 @@ pub mod pallet {
     #[pallet::hooks]
     impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
         fn on_initialize(n: BlockNumberFor<T>) -> Weight {
+            // Safety net: if the wasm upgrade skipped the hook, refund excess bonds
+            // and resync miner counts on the next block.
+            if Pallet::<T>::on_chain_storage_version() < STORAGE_VERSION {
+                let _ = Self::migrate_v2_refund_excess_bonds();
+            }
             Self::unlock_matured(n);
             Self::maybe_activate_bond(n);
             Self::reset_rate_limit_if_needed(n);
@@ -958,7 +972,7 @@ pub mod pallet {
                 },
             );
             MinerIdleRounds::<T>::insert(&who, 0);
-            MinerCount::<T>::mutate(|c| *c = c.saturating_add(1));
+            Self::increment_active_miners();
             Self::deposit_event(Event::MinerRegistered { miner: who, tier });
             Ok(())
         }
@@ -1012,7 +1026,7 @@ pub mod pallet {
             Self::unreserve_stored_bond(&who, miner.bonded);
             MinerIdleRounds::<T>::remove(&who);
             if miner.active {
-                MinerCount::<T>::mutate(|c| *c = c.saturating_sub(1));
+                Self::decrement_active_miners();
             }
             Self::deposit_event(Event::MinerUnregistered { miner: who });
             Ok(())
@@ -1808,7 +1822,7 @@ pub mod pallet {
                 }
                 if miner.active {
                     miner.active = false;
-                    MinerCount::<T>::mutate(|c| *c = c.saturating_sub(1));
+                    Self::decrement_active_miners();
                 }
                 Miners::<T>::insert(who, miner);
             }
@@ -2491,7 +2505,7 @@ pub mod pallet {
             let unreserved = Self::unreserve_stored_bond(who, miner.bonded);
             MinerIdleRounds::<T>::remove(who);
             if miner.active {
-                MinerCount::<T>::mutate(|c| *c = c.saturating_sub(1));
+                Self::decrement_active_miners();
             }
             Self::deposit_event(Event::MinerEvicted {
                 miner: who.clone(),
@@ -2500,7 +2514,27 @@ pub mod pallet {
             Self::deposit_event(Event::MinerUnregistered { miner: who.clone() });
         }
 
-        /// Idempotent v2 migration: refund excess miner/validator bonds and bump storage.
+        fn increment_active_miners() {
+            MinerCount::<T>::mutate(|c| *c = c.saturating_add(1));
+            ActiveMiners::<T>::put(MinerCount::<T>::get());
+        }
+
+        fn decrement_active_miners() {
+            MinerCount::<T>::mutate(|c| *c = c.saturating_sub(1));
+            ActiveMiners::<T>::put(MinerCount::<T>::get());
+        }
+
+        /// Rebuild `MinerCount` and `ActiveMiners` from active `Miners` records.
+        pub fn sync_active_miner_counts() -> u32 {
+            let active = Miners::<T>::iter()
+                .filter(|(_, miner)| miner.active)
+                .count() as u32;
+            MinerCount::<T>::put(active);
+            ActiveMiners::<T>::put(active);
+            active
+        }
+
+        /// Idempotent v2/v3 migration: refund excess miner/validator bonds and bump storage.
         pub fn migrate_v2_refund_excess_bonds() -> Weight {
             let on_chain = Pallet::<T>::on_chain_storage_version();
             if on_chain >= STORAGE_VERSION {
@@ -2554,8 +2588,9 @@ pub mod pallet {
                 }
             }
 
+            Self::sync_active_miner_counts();
             STORAGE_VERSION.put::<Pallet<T>>();
-            T::DbWeight::get().reads_writes(writes.saturating_add(1), writes)
+            T::DbWeight::get().reads_writes(writes.saturating_add(3), writes.saturating_add(3))
         }
 
         /// Unreserve `stored - target` without panicking on partial or zero reserves.

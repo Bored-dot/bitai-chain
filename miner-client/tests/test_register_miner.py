@@ -139,3 +139,19 @@ def test_opened_account_without_miners_record_is_unregistered() -> None:
     chain = _chain(api)
     assert chain.account_is_open(ALICE.ss58_address)
     assert not miner.miner_record_present(chain.miner_info(ALICE.ss58_address))
+
+
+def test_inactive_miners_record_is_not_treated_as_registered() -> None:
+    api = FakeApi()
+    api.miners[ALICE.ss58_address] = {"tier": "Tier1", "bonded": 0, "active": False}
+    chain = _chain(api)
+    assert not miner.miner_record_present(chain.miner_info(ALICE.ss58_address))
+
+
+def test_register_miner_logs_exact_receipt_success(caplog: pytest.LogCaptureFixture) -> None:
+    api = FakeApi()
+    chain = _chain(api)
+    with caplog.at_level("INFO", logger="bitai-miner"):
+        miner.ensure_registered_miner(chain, ALICE, "Tier1", bond_required=False)
+    assert "register_miner receipt is_success=True" in caplog.text
+    assert "error_message=None" in caplog.text

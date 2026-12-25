@@ -924,6 +924,8 @@ fn on_runtime_upgrade_refunds_excess_bonds_and_is_idempotent() {
             Pouw::on_chain_storage_version(),
             STORAGE_VERSION
         );
+        assert_eq!(MinerCount::<Test>::get(), 1);
+        assert_eq!(crate::ActiveMiners::<Test>::get(), 1);
 
         let miner_free = Balances::free_balance(1);
         let validator_free = Balances::free_balance(2);
@@ -1064,6 +1066,53 @@ fn unregister_validator_unreserves_bond_without_touching_miner() {
         assert_noop!(
             Pouw::unregister_validator(RuntimeOrigin::signed(1)),
             Error::<Test>::NotValidator
+        );
+    });
+}
+
+#[test]
+fn on_initialize_runs_pending_bond_refund_migration() {
+    new_test_ext().execute_with(|| {
+        BondRequired::<Test>::put(true);
+        StorageVersion::new(2).put::<Pouw>();
+        let miner_free_before = Balances::free_balance(1);
+        assert_ok!(Balances::reserve(&1, 1_000 * UNIT));
+        Miners::<Test>::insert(
+            1,
+            MinerInfo {
+                tier: VramTier::Tier1,
+                bonded: 1_000 * UNIT,
+                active: true,
+            },
+        );
+        MinerCount::<Test>::put(0);
+        crate::ActiveMiners::<Test>::put(0);
+
+        Pouw::on_initialize(1);
+
+        assert_eq!(Miners::<Test>::get(1).unwrap().bonded, 1 * UNIT);
+        assert_eq!(Balances::reserved_balance(1), 1 * UNIT);
+        assert_eq!(Balances::free_balance(1), miner_free_before - 1 * UNIT);
+        assert_eq!(MinerCount::<Test>::get(), 1);
+        assert_eq!(crate::ActiveMiners::<Test>::get(), 1);
+        assert_eq!(Pouw::on_chain_storage_version(), STORAGE_VERSION);
+    });
+}
+
+#[test]
+fn inactive_miner_commit_proof_returns_not_miner() {
+    new_test_ext().execute_with(|| {
+        Miners::<Test>::insert(
+            1,
+            MinerInfo {
+                tier: VramTier::Tier1,
+                bonded: 0,
+                active: false,
+            },
+        );
+        assert_noop!(
+            Pouw::commit_proof(RuntimeOrigin::signed(1), [1u8; 32].into()),
+            Error::<Test>::NotMiner
         );
     });
 }

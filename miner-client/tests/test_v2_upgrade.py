@@ -109,6 +109,32 @@ def test_register_miner_waits_for_inclusion() -> None:
     assert api.submits[0]["extrinsic"]["call"]["call_function"] == "register_miner"
 
 
+def test_network_snapshot_reads_active_miners_not_round_commits() -> None:
+    api = FakeApi()
+    api.miner_count = 3
+    api.active_miners = 3
+
+    def query(module: str, storage: str, params: list[Any]) -> Any:
+        if storage == "ActiveMiners":
+            return SimpleNamespace(value=api.active_miners)
+        if storage == "MinerCount":
+            return SimpleNamespace(value=api.miner_count)
+        if storage == "CurrentRound":
+            return SimpleNamespace(value=0)
+        if storage == "Difficulty":
+            return SimpleNamespace(value=1000)
+        return FakeApi.query(api, module, storage, params)
+
+    api.query = query  # type: ignore[method-assign]
+    api.get_constant = lambda *_args, **_kwargs: SimpleNamespace(value=4096)  # type: ignore[attr-defined]
+    api.rpc_request = lambda *_args, **_kwargs: {"result": {"isSyncing": False, "peers": 1}}  # type: ignore[attr-defined]
+    api.get_block_header = lambda: {"header": {"number": 10}}  # type: ignore[attr-defined]
+    chain = _chain(api)
+    snap = chain.network_snapshot()
+    assert snap["active_miners"] == 3
+    assert snap["miner_slots"] == 4096
+
+
 def test_register_miner_logs_required_bond_tier_on_insufficient_bond(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

@@ -278,7 +278,8 @@ parameter_types! {
     pub const ValidatorBondAmount: Balance = 10 * super::UNIT;
     pub const InitialDifficulty: u64 = 1_000;
     pub const HalvingIntervalRounds: u64 = 210_000;
-    pub const MaxMinerSlots: u32 = 4_096;
+    pub const MaxMinerSlots: u32 = super::MAX_ACTIVE_MINERS;
+    pub const MaxActiveMiners: u32 = super::MAX_ACTIVE_MINERS;
     pub const DaaIntervalRounds: u64 = 20;
     pub const SimilarityThresholdPpm: u32 = 995_000;
     pub const CoinbaseMaturity: BlockNumber = 100;
@@ -306,6 +307,7 @@ impl pallet_bitai_pouw::Config for Runtime {
     type ValidatorBond = ValidatorBondAmount;
     type HalvingIntervalRounds = HalvingIntervalRounds;
     type MaxMinerSlots = MaxMinerSlots;
+    type MaxActiveMiners = MaxActiveMiners;
     type DaaIntervalRounds = DaaIntervalRounds;
     type SimilarityThresholdPpm = SimilarityThresholdPpm;
     type MinerRewardPercent = frame_support::traits::ConstU32<{ super::MINER_REWARD_PERCENT }>;

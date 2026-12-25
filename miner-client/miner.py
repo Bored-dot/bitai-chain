@@ -3178,12 +3178,15 @@ class ChainClient:
         return unwrap(response)
 
     def max_miner_slots(self) -> int:
-        try:
-            value = unwrap(self.api.get_constant(self.pallet, "MaxMinerSlots"))
-            slots = int(value or 0)
-            return slots if slots > 0 else DEFAULT_MINER_SLOTS
-        except Exception:
-            return DEFAULT_MINER_SLOTS
+        for constant in ("MaxActiveMiners", "MaxMinerSlots"):
+            try:
+                value = unwrap(self.api.get_constant(self.pallet, constant))
+                slots = int(value or 0)
+                if slots > 0:
+                    return slots
+            except Exception:
+                continue
+        return DEFAULT_MINER_SLOTS
 
     def count_round_commits(self, round_index: int) -> Optional[int]:
         try:
@@ -3225,12 +3228,15 @@ class ChainClient:
         current_round = int(self.query("CurrentRound") or 0)
         difficulty = int(self.query("Difficulty") or 0)
         block = self.block_number()
-        active_miners = self.count_round_commits(current_round)
-        if active_miners is None:
+        active_miners = None
+        for storage in ("ActiveMiners", "MinerCount"):
             try:
-                active_miners = int(self.query("MinerCount") or 0)
+                active_miners = int(self.query(storage) or 0)
+                break
             except Exception:
-                active_miners = None
+                continue
+        if active_miners is None:
+            active_miners = self.count_round_commits(current_round)
         return {
             "rpc_status": "ONLINE",
             "sync_status": "Syncing" if syncing else "Synced",
@@ -3555,10 +3561,15 @@ def ensure_validator_session_keys(chain: ChainClient, keypair: Keypair) -> None:
 
 
 def miner_record_present(info: Optional[dict[str, Any]]) -> bool:
-    """True only when Miners holds a MinerInfo record ({tier, bonded, active})."""
+    """True only when Miners holds an active MinerInfo record.
+
+    `commit_proof` returns NotMiner when the record is missing or `active` is false.
+    """
     if not isinstance(info, dict) or not info:
         return False
-    return all(key in info for key in ("tier", "bonded", "active"))
+    if not all(key in info for key in ("tier", "bonded", "active")):
+        return False
+    return bool(info.get("active"))
 
 
 def extrinsic_error_message(receipt: Any = None, exc: Optional[BaseException] = None) -> str:
@@ -3623,6 +3634,19 @@ def log_register_miner_failure(chain: ChainClient, address: str, error_message: 
         LOG.error("%s", ZERO_BALANCE_REGISTER_HINT)
 
 
+def log_register_miner_receipt(receipt: Any) -> None:
+    """Always surface the exact register_miner inclusion result in logs / TUI Events."""
+    success = getattr(receipt, "is_success", None)
+    error_message = getattr(receipt, "error_message", None)
+    block_hash = getattr(receipt, "block_hash", None)
+    LOG.info(
+        "register_miner receipt is_success=%s error_message=%s block_hash=%s",
+        success,
+        error_message,
+        block_hash,
+    )
+
+
 def submit_register_miner(chain: ChainClient, keypair: Keypair, tier: str) -> Any:
     """Submit register_miner and wait until the extrinsic is included in a block."""
     variants: list[dict[str, Any]] = [{"tier": tier}, {"tier": {tier: None}}]
@@ -3641,6 +3665,10 @@ def submit_register_miner(chain: ChainClient, keypair: Keypair, tier: str) -> An
         except (SubstrateRequestException, ValueError, TypeError) as exc:
             last_error = exc
             last_message = extrinsic_error_message(exc=exc)
+            LOG.error(
+                "register_miner receipt is_success=False error_message=%s",
+                last_message,
+            )
             encoding_error = isinstance(exc, (ValueError, TypeError))
             if encoding_error and index + 1 < len(variants):
                 continue
@@ -3649,18 +3677,26 @@ def submit_register_miner(chain: ChainClient, keypair: Keypair, tier: str) -> An
 
         if receipt is None:
             last_message = "register_miner returned no receipt"
+            LOG.error("register_miner receipt is_success=False error_message=%s", last_message)
             log_register_miner_failure(chain, address, last_message)
             raise RuntimeError(last_message)
 
+        log_register_miner_receipt(receipt)
         if receipt.is_success:
             LOG.info("register_miner included in block %s", receipt.block_hash)
             return receipt
 
         last_message = extrinsic_error_message(receipt=receipt)
         log_register_miner_failure(chain, address, last_message)
-        if miner_record_present(chain.miner_info(address)):
+        info = chain.miner_info(address)
+        if miner_record_present(info):
             LOG.info("register_miner already present in Miners for %s", address)
             return receipt
+        if isinstance(info, dict) and info.get("active") is False:
+            LOG.error(
+                "register_miner: Miners record exists for %s but active=false; commit_proof will return NotMiner",
+                address,
+            )
         raise RuntimeError(f"register_miner failed: {last_message}")
 
     log_register_miner_failure(chain, address, last_message)
@@ -3709,6 +3745,11 @@ def ensure_registered_miner(chain: ChainClient, keypair: Keypair, tier: str, bon
     ensure_account_open(chain, keypair)
     address = keypair.ss58_address
     info = chain.miner_info(address)
+    if isinstance(info, dict) and info.get("active") is False:
+        LOG.error(
+            "Miners record for %s is inactive; commit_proof returns NotMiner until the account is active again",
+            address,
+        )
     if not miner_record_present(info):
         active = active_miner_count(chain)
         LOG.info(
@@ -4454,7 +4495,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                 bool(boot_state["bond_required"]),
             )
         except Exception as exc:  # noqa: BLE001
-            LOG.warning("startup registration incomplete: %s", exc)
+            LOG.error("startup registration incomplete: %s", exc)
+            LOG.error(
+                "register_miner receipt is_success=False error_message=%s",
+                exc,
+            )
 
         completed_rounds = 0
         last_seen_round = -1

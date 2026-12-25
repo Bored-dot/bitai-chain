@@ -74,6 +74,7 @@ impl pallet_bitai_pouw::Config for Test {
     type ValidatorBond = ValidatorBond;
     type HalvingIntervalRounds = ConstU64<210_000>;
     type MaxMinerSlots = ConstU32<4096>;
+    type MaxActiveMiners = ConstU32<4096>;
     type DaaIntervalRounds = ConstU64<20>;
     type SimilarityThresholdPpm = ConstU32<995_000>;
     type MinerRewardPercent = ConstU32<84>;

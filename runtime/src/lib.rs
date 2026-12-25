@@ -68,7 +68,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 107,
+	spec_version: 108,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
 	transaction_version: 3,
@@ -137,6 +137,9 @@ pub const MAX_SUPPLY: Balance = 100_000_000 * UNIT;
 
 /// AI training round length. Rewards are settled every 50 blocks.
 pub const BLOCKS_PER_ROUND: BlockNumber = 50;
+
+/// Maximum active GPU miner slots after the v2 runtime upgrade.
+pub const MAX_ACTIVE_MINERS: u32 = 4_096;
 
 /// Initial reward minted per AI round, before halvings.
 pub const INITIAL_ROUND_REWARD: Balance = 100 * UNIT;
@@ -308,6 +311,7 @@ mod tests {
 		assert_eq!(INITIAL_VALIDATOR_ROUND_REWARD, 15 * UNIT);
 		assert_eq!(INITIAL_FOUNDER_ROUND_REWARD, 1 * UNIT);
 		assert_eq!(BLOCKS_PER_ROUND, 50);
+		assert_eq!(MAX_ACTIVE_MINERS, 4_096);
 		assert_eq!(TOKEN_SYMBOL, "BTAI");
 		assert_eq!(TOKEN_DECIMALS, 12);
 		assert_eq!(
