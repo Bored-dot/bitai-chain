@@ -1,0 +1,256 @@
+"""Unit tests for the dual-purpose bitAI Starter Faucet."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from substrateinterface import Keypair
+
+from faucet import (
+    UNIT,
+    ClaimStore,
+    FaucetConfig,
+    FaucetError,
+    FaucetService,
+    create_app,
+    validate_ss58_address,
+)
+
+
+def addr(uri: str) -> str:
+    return Keypair.create_from_uri(uri, ss58_format=42).ss58_address
+
+
+ALICE = addr("//Alice")
+BOB = addr("//Bob")
+CHARLIE = addr("//Charlie")
+DAVE = addr("//Dave")
+EVE = addr("//Eve")
+FAUCET = addr("//Ferdie")
+
+
+class FakeChain:
+    def __init__(self) -> None:
+        self._address = FAUCET
+        self.balances: dict[str, int] = {FAUCET: 400 * UNIT}
+        self.active_miners = 4
+        self.transfers: list[tuple[str, int, str]] = []
+
+    @property
+    def address(self) -> str:
+        return self._address
+
+    def free_balance_planck(self, address: str) -> int:
+        return int(self.balances.get(address, 0))
+
+    def active_miners_count(self) -> int:
+        return int(self.active_miners)
+
+    def transfer(self, dest: str, amount_planck: int) -> str:
+        if self.balances.get(self._address, 0) < amount_planck:
+            raise FaucetError("insufficient faucet balance", 503)
+        self.balances[self._address] -= amount_planck
+        self.balances[dest] = self.balances.get(dest, 0) + amount_planck
+        block_hash = "0x" + hashlib.sha256(f"{dest}:{amount_planck}:{len(self.transfers)}".encode()).hexdigest()
+        self.transfers.append((dest, amount_planck, block_hash))
+        return block_hash
+
+
+class Clock:
+    def __init__(self, now: float = 1_800_000_000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def chain() -> FakeChain:
+    return FakeChain()
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> FaucetConfig:
+    return FaucetConfig(
+        miner_drip_btai=Decimal("1.5"),
+        developer_drip_btai=Decimal("15.0"),
+        max_existing_btai=Decimal("20.0"),
+        daily_cap_btai=Decimal("100.0"),
+        miner_pause_at=100,
+        challenge_ttl_s=300,
+        db_path=tmp_path / "claims.db",
+        hmac_secret=b"test-hmac-secret-not-for-production",
+        suri="//Ferdie",
+    )
+
+
+@pytest.fixture
+def service(config: FaucetConfig, chain: FakeChain, clock: Clock) -> FaucetService:
+    store = ClaimStore(config.db_path)
+    return FaucetService(config, chain, store, clock)
+
+
+@pytest.fixture
+def client(service: FaucetService) -> TestClient:
+    return TestClient(create_app(service))
+
+
+def solve_challenge(service: FaucetService) -> tuple[dict, int]:
+    challenge = service.issue_challenge()
+    question = challenge["question"]
+    # "What is A + B?" / "What is A - B?"
+    parts = question.replace("What is ", "").replace("?", "").split()
+    left, op, right = int(parts[0]), parts[1], int(parts[2])
+    answer = left + right if op == "+" else left - right
+    return challenge, answer
+
+
+def claim(service: FaucetService, address: str, tier: str, ip: str = "203.0.113.10") -> dict:
+    challenge, answer = solve_challenge(service)
+    return service.claim(
+        address=address,
+        tier=tier,
+        challenge_token=challenge["token"],
+        answer=answer,
+        ip=ip,
+    )
+
+
+def test_ss58_prefix_42_validation() -> None:
+    assert validate_ss58_address(ALICE) == ALICE
+    with pytest.raises(FaucetError):
+        validate_ss58_address("not-an-address")
+    with pytest.raises(FaucetError):
+        validate_ss58_address("1" + ALICE[1:])
+
+
+def test_miner_tier_drip(service: FaucetService, chain: FakeChain) -> None:
+    result = claim(service, ALICE, "miner")
+    assert result["ok"] is True
+    assert result["tier"] == "miner"
+    assert result["amount_btai"] == 1.5
+    assert result["block_hash"].startswith("0x")
+    assert chain.transfers[0][1] == int(Decimal("1.5") * UNIT)
+
+
+def test_developer_tier_drip(service: FaucetService, chain: FakeChain) -> None:
+    result = claim(service, BOB, "developer")
+    assert result["ok"] is True
+    assert result["tier"] == "developer"
+    assert result["amount_btai"] == 15.0
+    assert chain.transfers[0][1] == 15 * UNIT
+
+
+def test_duplicate_wallet_blocked_across_tiers(service: FaucetService) -> None:
+    claim(service, ALICE, "miner", ip="203.0.113.10")
+    with pytest.raises(FaucetError, match="already claimed"):
+        claim(service, ALICE, "developer", ip="203.0.113.11")
+
+
+def test_ip_cooldown_24h(service: FaucetService, clock: Clock) -> None:
+    claim(service, ALICE, "miner", ip="198.51.100.20")
+    with pytest.raises(FaucetError, match="24 hours"):
+        claim(service, BOB, "developer", ip="198.51.100.20")
+    clock.now += 24 * 60 * 60 + 1
+    result = claim(service, BOB, "developer", ip="198.51.100.20")
+    assert result["ok"] is True
+
+
+def test_already_funded_wallet_rejected(service: FaucetService, chain: FakeChain) -> None:
+    chain.balances[CHARLIE] = 20 * UNIT
+    with pytest.raises(FaucetError, match="already holds"):
+        claim(service, CHARLIE, "miner")
+    chain.balances[DAVE] = 20 * UNIT - 1
+    result = claim(service, DAVE, "miner", ip="203.0.113.40")
+    assert result["ok"] is True
+
+
+def test_daily_cap_enforced(service: FaucetService, config: FaucetConfig) -> None:
+    config.daily_cap_btai = Decimal("16.0")
+    claim(service, ALICE, "developer", ip="203.0.113.1")
+    with pytest.raises(FaucetError, match="Daily faucet cap"):
+        claim(service, BOB, "miner", ip="203.0.113.2")
+
+
+def test_miner_claims_pause_at_100_active_miners(service: FaucetService, chain: FakeChain) -> None:
+    chain.active_miners = 100
+    with pytest.raises(FaucetError, match="paused"):
+        claim(service, ALICE, "miner")
+    result = claim(service, BOB, "developer", ip="203.0.113.77")
+    assert result["ok"] is True
+
+
+def test_math_challenge_hmac_verification(service: FaucetService) -> None:
+    challenge, answer = solve_challenge(service)
+    payload = service.challenges.verify(challenge["token"], answer)
+    assert payload["id"] == challenge["challenge_id"]
+
+    with pytest.raises(FaucetError, match="verification failed"):
+        service.challenges.verify(challenge["token"], answer + 1)
+
+    tampered = challenge["token"][:-2] + ("0" if challenge["token"][-1] != "0" else "1")
+    with pytest.raises(FaucetError):
+        service.challenges.verify(tampered, answer)
+
+    forged_secret = hmac.new(b"wrong-secret", b"payload", hashlib.sha256).hexdigest()
+    forged = challenge["token"].rsplit(".", 1)[0] + "." + forged_secret
+    with pytest.raises(FaucetError, match="verification failed"):
+        service.challenges.verify(forged, answer)
+
+
+def test_http_status_challenge_and_claim(client: TestClient, service: FaucetService) -> None:
+    status = client.get("/status")
+    assert status.status_code == 200
+    body = status.json()
+    assert body["faucet_address"] == FAUCET
+    assert body["miner_drip_btai"] == 1.5
+    assert body["developer_drip_btai"] == 15.0
+    assert body["active_miners_display"] == "4 / 100"
+    assert "balance_btai" in body
+
+    challenge = client.get("/challenge")
+    assert challenge.status_code == 200
+    token = challenge.json()["token"]
+    question = challenge.json()["question"]
+    parts = question.replace("What is ", "").replace("?", "").split()
+    left, op, right = int(parts[0]), parts[1], int(parts[2])
+    answer = left + right if op == "+" else left - right
+
+    claim_resp = client.post(
+        "/claim",
+        json={"address": EVE, "tier": "miner", "challenge_token": token, "answer": answer},
+        headers={"CF-Connecting-IP": "192.0.2.55"},
+    )
+    assert claim_resp.status_code == 200
+    assert claim_resp.json()["block_hash"].startswith("0x")
+
+    replay = client.post(
+        "/claim",
+        json={"address": CHARLIE, "tier": "developer", "challenge_token": token, "answer": answer},
+        headers={"CF-Connecting-IP": "192.0.2.56"},
+    )
+    assert replay.status_code == 400
+    assert service.store.total_claims() == 1
+
+
+def test_http_cors_allows_github_pages_and_bitaichain(client: TestClient) -> None:
+    for origin in ("https://bored-dot.github.io", "https://bitaichain.org"):
+        response = client.options(
+            "/status",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert response.status_code in {200, 204}
+        assert response.headers.get("access-control-allow-origin") == origin

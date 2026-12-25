@@ -36,3 +36,10 @@ _verify_task.py
 .env.*
 !.env.example
 !miner-client/.env.example
+
+# Faucet signing secret, local claim DB, and virtualenv
+/faucet-service/.faucet.env
+/faucet-service/.venv/
+/faucet-service/.pytest_cache/
+.faucet.env
+!/faucet-service/.faucet.env.example
