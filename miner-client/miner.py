@@ -3572,6 +3572,15 @@ def miner_record_present(info: Optional[dict[str, Any]]) -> bool:
     return bool(info.get("active"))
 
 
+def miner_record_inactive(info: Optional[dict[str, Any]]) -> bool:
+    """True when Miners still holds a stale record with active == False."""
+    if not isinstance(info, dict) or not info:
+        return False
+    if not all(key in info for key in ("tier", "bonded", "active")):
+        return False
+    return info.get("active") is False
+
+
 def extrinsic_error_message(receipt: Any = None, exc: Optional[BaseException] = None) -> str:
     if receipt is not None:
         message = getattr(receipt, "error_message", None)
@@ -3692,9 +3701,10 @@ def submit_register_miner(chain: ChainClient, keypair: Keypair, tier: str) -> An
         if miner_record_present(info):
             LOG.info("register_miner already present in Miners for %s", address)
             return receipt
-        if isinstance(info, dict) and info.get("active") is False:
-            LOG.error(
-                "register_miner: Miners record exists for %s but active=false; commit_proof will return NotMiner",
+        if miner_record_inactive(info) or "AlreadyMiner" in last_message:
+            LOG.warning(
+                "register_miner failed with %s for %s; stale inactive Miners record will be cleared",
+                last_message,
                 address,
             )
         raise RuntimeError(f"register_miner failed: {last_message}")
@@ -3741,16 +3751,74 @@ def ensure_registered_validator(chain: ChainClient, keypair: Keypair, bond_requi
     ensure_validator_session_keys(chain, keypair)
 
 
+def submit_unregister_miner(chain: ChainClient, keypair: Keypair) -> Any:
+    """Submit unregister_miner and wait until the extrinsic is included."""
+    address = keypair.ss58_address
+    LOG.info("submitting unregister_miner for %s", address)
+    try:
+        receipt = chain.submit(keypair, "unregister_miner", {})
+    except Exception as exc:  # noqa: BLE001
+        message = extrinsic_error_message(exc=exc)
+        LOG.error(
+            "unregister_miner receipt is_success=False error_message=%s",
+            message,
+        )
+        raise RuntimeError(f"unregister_miner failed: {message}") from exc
+    LOG.info(
+        "unregister_miner receipt is_success=True error_message=%s",
+        getattr(receipt, "error_message", None),
+    )
+    return receipt
+
+
+def clear_inactive_miner_and_reregister(
+    chain: ChainClient,
+    keypair: Keypair,
+    tier: str,
+) -> dict[str, Any]:
+    """Drop a stale inactive Miners record, then register again."""
+    address = keypair.ss58_address
+    LOG.warning(
+        "Miners record for %s has active=False; submitting unregister_miner then register_miner(%s)",
+        address,
+        tier,
+    )
+    submit_unregister_miner(chain, keypair)
+    info = chain.miner_info(address)
+    if miner_record_present(info) or miner_record_inactive(info):
+        raise RuntimeError(f"unregister_miner for {address} did not clear the Miners record")
+    submit_register_miner(chain, keypair, tier)
+    info = wait_for_miner_registration(chain, address)
+    if not miner_record_present(info):
+        raise RuntimeError(f"register_miner for {address} was not included on chain")
+    return info
+
+
+def reregister_miner(chain: ChainClient, keypair: Keypair, tier: str, bond_required: bool) -> None:
+    """Force unregister_miner -> register_miner, then post the bond if required."""
+    ensure_account_open(chain, keypair)
+    address = keypair.ss58_address
+    info = chain.miner_info(address)
+    if miner_record_present(info) or miner_record_inactive(info):
+        submit_unregister_miner(chain, keypair)
+    submit_register_miner(chain, keypair, tier)
+    info = wait_for_miner_registration(chain, address)
+    if not miner_record_present(info):
+        raise RuntimeError(f"register_miner for {address} was not included on chain")
+    if bond_required:
+        bonded = info.get("bonded", 0) if isinstance(info, dict) else 0
+        if int(bonded or 0) == 0:
+            LOG.info("submitting mandatory MinerBond")
+            chain.submit(keypair, "post_miner_bond", {})
+
+
 def ensure_registered_miner(chain: ChainClient, keypair: Keypair, tier: str, bond_required: bool) -> None:
     ensure_account_open(chain, keypair)
     address = keypair.ss58_address
     info = chain.miner_info(address)
-    if isinstance(info, dict) and info.get("active") is False:
-        LOG.error(
-            "Miners record for %s is inactive; commit_proof returns NotMiner until the account is active again",
-            address,
-        )
-    if not miner_record_present(info):
+    if miner_record_inactive(info):
+        info = clear_inactive_miner_and_reregister(chain, keypair, tier)
+    elif not miner_record_present(info):
         active = active_miner_count(chain)
         LOG.info(
             "registering miner as %s; staged MinerBond %s BTAI (%s active miners)",
@@ -3758,8 +3826,16 @@ def ensure_registered_miner(chain: ChainClient, keypair: Keypair, tier: str, bon
             required_miner_bond_btai(active),
             active,
         )
-        submit_register_miner(chain, keypair, tier)
-        info = wait_for_miner_registration(chain, address)
+        try:
+            submit_register_miner(chain, keypair, tier)
+        except RuntimeError as exc:
+            latest = chain.miner_info(address)
+            if "AlreadyMiner" in str(exc) and miner_record_inactive(latest):
+                info = clear_inactive_miner_and_reregister(chain, keypair, tier)
+            else:
+                raise
+        else:
+            info = wait_for_miner_registration(chain, address)
         if not miner_record_present(info):
             raise RuntimeError(f"register_miner for {address} was not included on chain")
     if bond_required and miner_record_present(info):
@@ -4271,6 +4347,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Submit unregister_validator, wait for inclusion, recover the stored ValidatorBond, then exit",
     )
+    parser.add_argument(
+        "--re-register",
+        action="store_true",
+        help="Submit unregister_miner then register_miner, wait for inclusion, and exit",
+    )
     return parser.parse_args(argv)
 
 
@@ -4438,6 +4519,25 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 0
         except Exception as exc:  # noqa: BLE001
             LOG.error("unregister_validator failed: %s", exc)
+            return 1
+
+    if args.re_register:
+        chain = ChainClient(args.url)
+        try:
+            chain.connect()
+            profile = detect_hardware()
+            boot_state = chain.round_state()
+            LOG.info("re-registering miner %s as %s", keypair.ss58_address, profile.tier)
+            reregister_miner(
+                chain,
+                keypair,
+                profile.tier,
+                bool(boot_state.get("bond_required")),
+            )
+            LOG.info("re-register complete; miner is active in Miners")
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            LOG.error("re-register failed: %s", exc)
             return 1
 
     profile = detect_hardware()

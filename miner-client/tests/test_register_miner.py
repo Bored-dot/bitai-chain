@@ -74,7 +74,11 @@ class FakeApi:
         if self.submit_error is not None:
             raise self.submit_error
         if self.receipt.is_success and self.register_writes_storage:
-            self.miners[extrinsic["address"]] = dict(MINER_INFO)
+            call_function = extrinsic["call"]["call_function"]
+            if call_function == "unregister_miner":
+                self.miners.pop(extrinsic["address"], None)
+            elif call_function == "register_miner":
+                self.miners[extrinsic["address"]] = dict(MINER_INFO)
         return self.receipt
 
 
@@ -155,3 +159,75 @@ def test_register_miner_logs_exact_receipt_success(caplog: pytest.LogCaptureFixt
         miner.ensure_registered_miner(chain, ALICE, "Tier1", bond_required=False)
     assert "register_miner receipt is_success=True" in caplog.text
     assert "error_message=None" in caplog.text
+
+
+def test_inactive_miner_is_unregistered_then_reregistered() -> None:
+    api = FakeApi()
+    api.miners[ALICE.ss58_address] = {"tier": "Tier1", "bonded": 1, "active": False}
+    chain = _chain(api)
+    miner.ensure_registered_miner(chain, ALICE, "Tier1", bond_required=False)
+    calls = [item["extrinsic"]["call"]["call_function"] for item in api.submits]
+    assert calls == ["unregister_miner", "register_miner"]
+    assert all(item["wait_for_inclusion"] is True for item in api.submits)
+    assert miner.miner_record_present(chain.miner_info(ALICE.ss58_address))
+
+
+def test_already_miner_with_inactive_record_unregisters_then_reregisters() -> None:
+    api = FakeApi()
+    chain = _chain(api)
+    original_submit = api.submit_extrinsic
+    already_miner_once = {"pending": True}
+
+    def submit_extrinsic(extrinsic: dict[str, Any], wait_for_inclusion: bool = False) -> FakeReceipt:
+        call_function = extrinsic["call"]["call_function"]
+        if call_function == "register_miner" and already_miner_once["pending"]:
+            already_miner_once["pending"] = False
+            api.miners[extrinsic["address"]] = {"tier": "Tier1", "bonded": 1, "active": False}
+            api.submits.append({"extrinsic": extrinsic, "wait_for_inclusion": wait_for_inclusion})
+            return FakeReceipt(success=False, error_message="Module: AlreadyMiner")
+        return original_submit(extrinsic, wait_for_inclusion)
+
+    api.submit_extrinsic = submit_extrinsic  # type: ignore[method-assign]
+    miner.ensure_registered_miner(chain, ALICE, "Tier1", bond_required=False)
+    calls = [item["extrinsic"]["call"]["call_function"] for item in api.submits]
+    assert calls == ["register_miner", "unregister_miner", "register_miner"]
+    assert miner.miner_record_present(chain.miner_info(ALICE.ss58_address))
+
+
+def test_parse_args_re_register_flag() -> None:
+    assert miner.parse_args(["--re-register"]).re_register is True
+    assert miner.parse_args([]).re_register is False
+
+
+def test_re_register_cli_unregisters_then_registers(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = FakeApi()
+    api.miners[ALICE.ss58_address] = dict(MINER_INFO)
+    submitted: list[str] = []
+
+    def fake_connect(self: miner.ChainClient, timeout_s: float = 20.0, quiet: bool = False) -> FakeApi:
+        self.substrate = api  # type: ignore[assignment]
+        return api
+
+    def fake_round_state(self: miner.ChainClient) -> dict[str, Any]:
+        return {"bond_required": False}
+
+    original_submit = miner.ChainClient.submit
+
+    def tracking_submit(self: miner.ChainClient, keypair: miner.Keypair, call_function: str, params: dict[str, Any]) -> Any:
+        submitted.append(call_function)
+        return original_submit(self, keypair, call_function, params)
+
+    monkeypatch.setattr(miner.ChainClient, "connect", fake_connect)
+    monkeypatch.setattr(miner.ChainClient, "round_state", fake_round_state)
+    monkeypatch.setattr(miner.ChainClient, "submit", tracking_submit)
+    monkeypatch.setattr(miner, "resolve_suri", lambda _suri: "//Alice")
+    monkeypatch.setattr(miner, "load_keypair", lambda _suri: ALICE)
+    monkeypatch.setattr(miner, "apply_wallet_env_overrides", lambda: None)
+    monkeypatch.setattr(miner, "detect_hardware", lambda: SimpleNamespace(tier="Tier1"))
+
+    assert miner.main(["--re-register", "--no-dashboard", "--url", "ws://unused"]) == 0
+    calls = [item["extrinsic"]["call"]["call_function"] for item in api.submits]
+    assert "unregister_miner" in submitted
+    assert calls == ["unregister_miner", "register_miner"]
+    assert all(item["wait_for_inclusion"] is True for item in api.submits)
+    assert miner.miner_record_present(api.miners.get(ALICE.ss58_address))
