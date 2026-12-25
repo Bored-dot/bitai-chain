@@ -36,6 +36,7 @@ import numpy as np
 import requests
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 from substrateinterface import Keypair, SubstrateInterface
 from substrateinterface.exceptions import SubstrateRequestException
@@ -1593,6 +1594,8 @@ class UniversalSafetensorsModel(nn.Module):
         device = param.device
         dtype = param.dtype
         target_scale = 0.05
+        if param.numel() == 0:
+            return param.reshape(-1).sum() * 0.0
         if param.ndim == 0:
             probe = self._tensor_from_rng(rng, (), device=device, dtype=dtype)
             pred = torch.tanh(param * probe)
@@ -1620,6 +1623,7 @@ class UniversalSafetensorsModel(nn.Module):
         else:
             row_idx = rng.choice(rows, size=batch, replace=False)
             index = torch.from_numpy(np.asarray(row_idx, dtype=np.int64)).to(device=device)
+            index = self._bound_indices(index, rows)
             left = matrix.index_select(0, index)
             inputs = self._tensor_from_rng(rng, (batch, cols), device=device, dtype=dtype)
             pred = torch.tanh(inputs @ left.transpose(0, 1) / float(cols) ** 0.5)
@@ -1635,9 +1639,195 @@ class UniversalSafetensorsModel(nn.Module):
         ]
         return torch.stack(losses).mean()
 
-    def forward(self, x: Optional[torch.Tensor] = None) -> torch.Tensor:
-        del x
-        return self.projection_loss()
+    @staticmethod
+    def _bound_indices(index: torch.Tensor, dim_size: int) -> torch.Tensor:
+        """Map any integer index into the closed range [0, dim_size - 1]."""
+        size = int(dim_size)
+        idx = index.to(dtype=torch.long)
+        if size <= 0:
+            return torch.zeros_like(idx)
+        # remainder handles negatives and the off-by-one value `dim_size`.
+        wrapped = torch.remainder(idx, size)
+        return wrapped.clamp(0, size - 1)
+
+    def _flatten_trainable(self) -> torch.Tensor:
+        chunks = [param.reshape(-1) for param in self._params]
+        if not chunks:
+            device = torch.device("cpu")
+            return torch.zeros(1, device=device, dtype=torch.float32)
+        return torch.cat(chunks, dim=0)
+
+    def _flat_slice(self, flat: torch.Tensor, start: int, end: int) -> torch.Tensor:
+        dim = int(flat.numel())
+        if dim <= 0:
+            return flat.new_zeros(1)
+        lo = max(0, min(int(start), dim))
+        hi = max(lo, min(int(end), dim))
+        if hi <= lo:
+            # Keep a 1-element view so later gathers never see an empty axis.
+            safe = self._bound_indices(torch.tensor([lo], device=flat.device), dim)
+            return flat.index_select(0, safe)
+        return flat[lo:hi]
+
+    def _as_feature_matrix(
+        self,
+        tensor: torch.Tensor,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> torch.Tensor:
+        values = tensor.to(device=device)
+        if values.is_floating_point():
+            values = values.to(dtype=dtype)
+        else:
+            values = values.to(dtype=dtype)
+        values = torch.nan_to_num(values, nan=0.0, posinf=0.0, neginf=0.0)
+        if values.ndim == 0:
+            values = values.reshape(1, 1)
+        elif values.ndim == 1:
+            values = values.unsqueeze(-1)
+        else:
+            values = values.reshape(values.shape[0], -1)
+        if values.shape[0] < 1:
+            values = values.new_zeros((1, max(int(values.shape[-1]), 1)))
+        if values.shape[-1] < 1:
+            values = values.new_zeros((int(values.shape[0]), 1))
+        return values
+
+    def _match_batch(self, tensor: torch.Tensor, batch: int) -> torch.Tensor:
+        batch = max(int(batch), 1)
+        if tensor.shape[0] == batch:
+            return tensor
+        if tensor.shape[0] <= 0:
+            return tensor.new_zeros((batch, *tensor.shape[1:]))
+        if tensor.shape[0] > batch:
+            return tensor[:batch]
+        repeats = (batch + int(tensor.shape[0]) - 1) // int(tensor.shape[0])
+        return tensor.repeat((repeats,) + (1,) * (tensor.ndim - 1))[:batch]
+
+    def _match_width(self, tensor: torch.Tensor, width: int) -> torch.Tensor:
+        width = max(int(width), 1)
+        current = int(tensor.shape[-1])
+        if current == width:
+            return tensor
+        if current > width:
+            return tensor[..., :width]
+        pad = width - current
+        return F.pad(tensor, (0, pad))
+
+    def _pooled_weight(self, flat: torch.Tensor, rows: int, cols: int) -> torch.Tensor:
+        rows = max(int(rows), 1)
+        cols = max(int(cols), 1)
+        needed = rows * cols
+        if int(flat.numel()) <= 0:
+            return flat.new_zeros((rows, cols))
+        work = flat.reshape(-1)
+        if int(work.numel()) < needed:
+            repeats = (needed + int(work.numel()) - 1) // int(work.numel())
+            work = work.repeat(repeats)
+        usable = (int(work.numel()) // needed) * needed
+        usable = max(needed, min(usable, int(work.numel())))
+        packed = self._flat_slice(work, 0, usable)
+        if int(packed.numel()) < needed:
+            packed = packed.repeat((needed + int(packed.numel()) - 1) // max(int(packed.numel()), 1))
+            packed = self._flat_slice(packed, 0, needed)
+        groups = max(int(packed.numel()) // needed, 1)
+        packed = self._flat_slice(packed, 0, groups * needed)
+        weight = packed.reshape(groups, needed).mean(dim=0)
+        return weight.reshape(rows, cols)
+
+    def _dataset_predictions(self, inputs: torch.Tensor) -> torch.Tensor:
+        param = self._params[0]
+        device = param.device
+        dtype = param.dtype
+        features = self._as_feature_matrix(inputs, device=device, dtype=dtype)
+        batch = int(features.shape[0])
+        width = int(features.shape[-1])
+        flat = self._flatten_trainable()
+        dim = max(int(flat.numel()), 1)
+        weight = self._pooled_weight(flat, width, width)
+        bias_idx = self._bound_indices(
+            torch.arange(width, device=device, dtype=torch.long) + width,
+            dim,
+        )
+        bias = flat.index_select(0, bias_idx)
+        scale = float(width) ** 0.5
+        pred = torch.tanh(features @ weight / scale + bias)
+        # Mix a target-independent residual gathered from the flat parameter
+        # vector so every sample still touches a valid parameter slot.
+        gather_idx = self._bound_indices(
+            torch.arange(batch, device=device, dtype=torch.long) * width,
+            dim,
+        )
+        residual = flat.index_select(0, gather_idx).unsqueeze(-1)
+        return pred + 0.01 * torch.tanh(residual)
+
+    def _align_targets(
+        self,
+        targets: torch.Tensor,
+        *,
+        batch: int,
+        width: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, bool]:
+        values = targets.to(device=device)
+        classification = (not values.is_floating_point()) or values.ndim <= 1
+        if values.ndim == 0:
+            values = values.reshape(1)
+        if classification:
+            labels = values.reshape(-1)
+            if labels.numel() < 1:
+                labels = torch.zeros(batch, device=device, dtype=torch.long)
+            labels = self._match_batch(labels.unsqueeze(-1), batch).reshape(-1)
+            labels = self._bound_indices(labels.to(dtype=torch.long), width)
+            return labels, True
+        matrix = self._as_feature_matrix(values, device=device, dtype=dtype)
+        matrix = self._match_batch(matrix, batch)
+        matrix = self._match_width(matrix, width)
+        return matrix, False
+
+    def dataset_loss(
+        self,
+        inputs: torch.Tensor,
+        targets: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        pred = self._dataset_predictions(inputs)
+        batch = int(pred.shape[0])
+        width = int(pred.shape[-1])
+        if targets is None:
+            features = self._as_feature_matrix(
+                inputs, device=pred.device, dtype=pred.dtype
+            )
+            features = self._match_batch(features, batch)
+            features = self._match_width(features, width)
+            data_term = F.mse_loss(pred, torch.tanh(features))
+        else:
+            aligned, classification = self._align_targets(
+                targets,
+                batch=batch,
+                width=width,
+                device=pred.device,
+                dtype=pred.dtype,
+            )
+            if classification:
+                data_term = F.cross_entropy(pred, aligned)
+            else:
+                data_term = F.mse_loss(pred, aligned)
+        # Keep the seeded projection term so every checkpoint tensor still trains
+        # and miner/validator updates stay comparable when no dataset is passed.
+        return data_term + self.projection_loss()
+
+    def forward(
+        self,
+        x: Optional[torch.Tensor] = None,
+        targets: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        if x is None:
+            return self.projection_loss()
+        if targets is None and not self.training:
+            return self._dataset_predictions(x)
+        return self.dataset_loss(x, targets)
 
 
 def load_state_dict(
