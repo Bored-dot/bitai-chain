@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Optional, Protocol
+from typing import Any, AsyncIterator, Callable, Optional, Protocol, TypeVar
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
@@ -30,6 +30,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from substrateinterface import Keypair, SubstrateInterface
 from substrateinterface.utils.ss58 import ss58_decode, ss58_encode
+from websocket import WebSocketException
 
 LOG = logging.getLogger("bitai-faucet")
 
@@ -46,7 +47,10 @@ DEFAULT_DAILY_CAP = Decimal("100.0")
 DEFAULT_MINER_PAUSE_AT = 100
 DEFAULT_CHALLENGE_TTL_S = 300
 IP_COOLDOWN_S = 24 * 60 * 60
+STATUS_CACHE_TTL_S = 10.0
 FEE_RESERVE_PLANCK = UNIT // 10  # keep 0.1 BTAI for fees
+T = TypeVar("T")
+RPC_RECONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, OSError, WebSocketException)
 DATA_DIR = Path.home() / ".local" / "share" / "bitai-faucet"
 DEFAULT_DB_PATH = DATA_DIR / "claims.db"
 SERVICE_ROOT = Path(__file__).resolve().parent
@@ -373,6 +377,7 @@ class ClaimStore:
 class SubstrateChain:
     def __init__(self, rpc_url: str, keypair: Keypair) -> None:
         self.rpc_url = rpc_url
+        self.ws_url = rpc_url
         self.keypair = keypair
         self._lock = threading.Lock()
         self._substrate: Optional[SubstrateInterface] = None
@@ -381,17 +386,53 @@ class SubstrateChain:
     def address(self) -> str:
         return self.keypair.ss58_address
 
+    def _close_stale_socket(self) -> None:
+        substrate = self._substrate
+        self._substrate = None
+        if substrate is None:
+            return
+        close = getattr(substrate, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+
+    def _connect(self) -> SubstrateInterface:
+        substrate = SubstrateInterface(url=self.ws_url, ss58_format=SS58_FORMAT)
+        try:
+            substrate.init_runtime()
+        except Exception:
+            close = getattr(substrate, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+            raise
+        self._substrate = substrate
+        return substrate
+
     def _api(self) -> SubstrateInterface:
         if self._substrate is None:
-            substrate = SubstrateInterface(url=self.rpc_url, ss58_format=SS58_FORMAT)
-            substrate.init_runtime()
-            self._substrate = substrate
+            return self._connect()
         return self._substrate
 
-    def _query(self, module: str, storage: str, params: Optional[list[Any]] = None) -> Any:
+    def _call_rpc(self, fn: Callable[[SubstrateInterface], T]) -> T:
         with self._lock:
-            result = self._api().query(module, storage, params or [])
+            try:
+                return fn(self._api())
+            except RPC_RECONNECT_ERRORS as exc:
+                LOG.warning("Substrate RPC connection failed (%s); reconnecting to %s", exc, self.ws_url)
+                self._close_stale_socket()
+                return fn(self._connect())
+
+    def _query(self, module: str, storage: str, params: Optional[list[Any]] = None) -> Any:
+        def run(substrate: SubstrateInterface) -> Any:
+            result = substrate.query(module, storage, params or [])
             return result.value if hasattr(result, "value") else result
+
+        return self._call_rpc(run)
 
     def free_balance_planck(self, address: str) -> int:
         info = self._query("System", "Account", [address]) or {}
@@ -407,13 +448,14 @@ class SubstrateChain:
                 value = self._query("BitaiPouw", storage)
                 if value is not None:
                     return int(value)
+            except RPC_RECONNECT_ERRORS:
+                raise
             except Exception:
                 continue
         return 0
 
     def transfer(self, dest: str, amount_planck: int) -> str:
-        with self._lock:
-            substrate = self._api()
+        def run(substrate: SubstrateInterface) -> str:
             call = substrate.compose_call(
                 call_module="Balances",
                 call_function="transfer_keep_alive",
@@ -427,6 +469,8 @@ class SubstrateChain:
             if not block_hash:
                 raise FaucetError("Transfer submitted but no block hash was returned", 502)
             return str(block_hash)
+
+        return self._call_rpc(run)
 
 
 class ChallengeService:
@@ -491,10 +535,30 @@ class FaucetService:
         self.clock = clock
         self.challenges = ChallengeService(config.hmac_secret, config.challenge_ttl_s, clock)
         self._claim_lock = threading.Lock()
+        self._status_cache_lock = threading.Lock()
+        self._cached_balance_planck: Optional[int] = None
+        self._cached_active_miners: Optional[int] = None
+        self._status_cache_at = 0.0
 
-    def status(self) -> dict[str, Any]:
+    def _status_chain_readings(self) -> tuple[int, int]:
+        now = self.clock()
+        with self._status_cache_lock:
+            if (
+                self._cached_balance_planck is not None
+                and self._cached_active_miners is not None
+                and now - self._status_cache_at < STATUS_CACHE_TTL_S
+            ):
+                return self._cached_balance_planck, self._cached_active_miners
         balance_planck = self.chain.free_balance_planck(self.chain.address)
         active_miners = self.chain.active_miners_count()
+        with self._status_cache_lock:
+            self._cached_balance_planck = balance_planck
+            self._cached_active_miners = active_miners
+            self._status_cache_at = now
+        return balance_planck, active_miners
+
+    def status(self) -> dict[str, Any]:
+        balance_planck, active_miners = self._status_chain_readings()
         return {
             "faucet_address": self.chain.address,
             "balance_btai": float(planck_to_btai(balance_planck)),

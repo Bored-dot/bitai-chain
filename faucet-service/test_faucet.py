@@ -6,6 +6,7 @@ import hashlib
 import hmac
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +18,7 @@ from faucet import (
     FaucetConfig,
     FaucetError,
     FaucetService,
+    SubstrateChain,
     create_app,
     validate_ss58_address,
 )
@@ -241,6 +243,77 @@ def test_http_status_challenge_and_claim(client: TestClient, service: FaucetServ
     )
     assert replay.status_code == 400
     assert service.store.total_claims() == 1
+
+
+def test_status_caches_balance_and_miners_for_10_seconds(
+    service: FaucetService, chain: FakeChain, clock: Clock
+) -> None:
+    reads = {"balance": 0, "miners": 0}
+    original_balance = chain.free_balance_planck
+    original_miners = chain.active_miners_count
+
+    def counted_balance(address: str) -> int:
+        reads["balance"] += 1
+        return original_balance(address)
+
+    def counted_miners() -> int:
+        reads["miners"] += 1
+        return original_miners()
+
+    chain.free_balance_planck = counted_balance  # type: ignore[method-assign]
+    chain.active_miners_count = counted_miners  # type: ignore[method-assign]
+
+    first = service.status()
+    second = service.status()
+    assert first["balance_btai"] == second["balance_btai"] == 400.0
+    assert reads == {"balance": 1, "miners": 1}
+
+    clock.now += 10.1
+    chain.balances[FAUCET] = 350 * UNIT
+    chain.active_miners = 9
+    third = service.status()
+    assert third["balance_btai"] == 350.0
+    assert third["active_miners"] == 9
+    assert reads == {"balance": 2, "miners": 2}
+
+
+def test_substrate_reconnects_after_broken_pipe(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = {"query": 0}
+
+    class FakeResult:
+        def __init__(self, value: Any) -> None:
+            self.value = value
+
+    class FakeSubstrate:
+        instances: list["FakeSubstrate"] = []
+
+        def __init__(self, url: str, ss58_format: int = 42) -> None:
+            self.url = url
+            self.ss58_format = ss58_format
+            self.closed = False
+            FakeSubstrate.instances.append(self)
+
+        def init_runtime(self) -> None:
+            return None
+
+        def query(self, module: str, storage: str, params: list[Any]) -> FakeResult:
+            calls["query"] += 1
+            if calls["query"] == 1:
+                raise BrokenPipeError("stale websocket")
+            return FakeResult({"data": {"free": 123}})
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr("faucet.SubstrateInterface", FakeSubstrate)
+    keypair = Keypair.create_from_uri("//Ferdie", ss58_format=42)
+    chain = SubstrateChain("ws://127.0.0.1:9944", keypair)
+
+    assert chain.free_balance_planck(FAUCET) == 123
+    assert calls["query"] == 2
+    assert len(FakeSubstrate.instances) == 2
+    assert FakeSubstrate.instances[0].closed is True
+    assert FakeSubstrate.instances[1].url == "ws://127.0.0.1:9944"
 
 
 def test_http_cors_allows_github_pages_and_bitaichain(client: TestClient) -> None:
