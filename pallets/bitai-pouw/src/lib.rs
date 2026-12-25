@@ -3,12 +3,12 @@
 //! MVP runtime logic for AI training rounds:
 //! - 50-block rounds with 100 BTAI initial reward split 84 / 15 / 1
 //! - 100,000,000 BTAI hard cap, smooth halving, 100-block coinbase maturity
-//! - Bootstrap without `MinerBond` for the first 10,000 blocks, then mandatory bond + slashing
+//! - Bootstrap without `MinerBond` for the first 10,000 blocks, then a staged mandatory bond + slashing
 //! - Paid AI tasks (IPFS CID + VRAM tier + escrowed BTAI bounty) and a built-in fallback public task
 //! - Commit-Reveal training proofs (Merkle root, loss, gradient)
 //! - Validator verification via on-chain gradient cosine similarity
 //! - Difficulty adjustment every 20 rounds (1,000 blocks)
-//! - At most 1,024 miner slots per round
+//! - At most 4,096 miner slots per round
 //! - Honeypot/Canary tasks that slash lazy validators
 //! - Reporter `report_fraud` during coinbase maturity (50% reporter / 50% burn)
 //! - Fair Launch: feeless successful `commit_proof` / `reveal_proof`; failed calls pay fees
@@ -38,8 +38,8 @@ pub use weights::*;
 use alloc::vec::Vec;
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use frame_support::traits::{
-    Currency, ExistenceRequirement, Imbalance, LockIdentifier, LockableCurrency,
-    ReservableCurrency, WithdrawReasons,
+    Currency, ExistenceRequirement, GetStorageVersion, Imbalance, LockIdentifier, LockableCurrency,
+    ReservableCurrency, StorageVersion, WithdrawReasons,
 };
 use scale_info::TypeInfo;
 use sp_runtime::{
@@ -71,6 +71,18 @@ impl<AccountId> SessionKeyOwner<AccountId> for () {
 /// Satoshi-style NYT genesis timestamp proof inscribed at Fair Launch.
 pub const DEFAULT_GENESIS_MESSAGE: &[u8] =
     "NYT 22/Dec/2026: U.S. Seizes Second Oil Tanker Off Venezuela".as_bytes();
+
+/// Pallet storage layout version. v2 refunds excess miner/validator bonds.
+pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
+
+/// Consecutive rounds without `reveal_proof` after which an idle miner is evicted.
+pub const INACTIVITY_EVICTION_ROUNDS: u32 = 10;
+
+/// Active miner count at which the staged bond rises from 1 BTAI to 100 BTAI.
+pub const MINER_BOND_TIER_MID_MINERS: u32 = 100;
+
+/// Active miner count at which the staged bond rises from 100 BTAI to 1,000 BTAI.
+pub const MINER_BOND_TIER_HIGH_MINERS: u32 = 2_048;
 
 /// VRAM hardware class advertised by a miner or required by a task.
 #[derive(
@@ -221,6 +233,7 @@ pub mod pallet {
         CanaryChallenge<<T as frame_system::Config>::Hash, <T as Config>::MaxGradientLen>;
 
     #[pallet::pallet]
+    #[pallet::storage_version(STORAGE_VERSION)]
     pub struct Pallet<T>(_);
 
     #[pallet::config]
@@ -257,11 +270,12 @@ pub mod pallet {
         #[pallet::constant]
         type BootstrapBlocks: Get<BlockNumberFor<Self>>;
 
-        /// Mandatory miner bond after bootstrap.
+        /// Top-tier miner bond after bootstrap (`1,000 * BTAI`). Lower stages are
+        /// derived as `MinerBond / 1_000` (1 BTAI) and `100 *` that unit.
         #[pallet::constant]
         type MinerBond: Get<BalanceOf<Self>>;
 
-        /// Amount slashed from a lazy validator that accepts a canary proof.
+        /// Mandatory validator bond after bootstrap (`10 * BTAI` on v2).
         #[pallet::constant]
         type ValidatorBond: Get<BalanceOf<Self>>;
 
@@ -269,7 +283,7 @@ pub mod pallet {
         #[pallet::constant]
         type HalvingIntervalRounds: Get<u64>;
 
-        /// Maximum rewarded miner slots per round.
+        /// Maximum active miner slots (`4,096` on v2).
         #[pallet::constant]
         type MaxMinerSlots: Get<u32>;
 
@@ -549,6 +563,11 @@ pub mod pallet {
     pub type ActiveSessionValidators<T: Config> =
         StorageValue<_, BoundedVec<T::AccountId, T::MaxSessionValidators>, ValueQuery>;
 
+    /// Consecutive rounds a miner has gone without submitting `reveal_proof`.
+    #[pallet::storage]
+    pub type MinerIdleRounds<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, u32, ValueQuery>;
+
     #[pallet::genesis_config]
     pub struct GenesisConfig<T: Config> {
         /// Launch headline inscribed as the genesis timestamp proof.
@@ -748,6 +767,18 @@ pub mod pallet {
             validators: u32,
             used_genesis_fallback: bool,
         },
+        /// A validator left the validator set and recovered the stored bond.
+        ValidatorUnregistered { validator: T::AccountId },
+        /// An idle miner was evicted after 10 rounds without `reveal_proof`.
+        MinerEvicted {
+            miner: T::AccountId,
+            unreserved: BalanceOf<T>,
+        },
+        /// Excess reserved bond was returned during the v2 migration.
+        ExcessBondRefunded {
+            who: T::AccountId,
+            amount: BalanceOf<T>,
+        },
     }
 
     /// Why a validator was jailed.
@@ -779,7 +810,7 @@ pub mod pallet {
         MinerBusy,
         /// Attested gradient sketch is empty or unusable.
         InvalidGradient,
-        /// All 1,024 miner slots are occupied.
+        /// All 4,096 miner slots are occupied.
         MinerSlotsFull,
         /// Mandatory bond is missing.
         BondRequired,
@@ -835,7 +866,7 @@ pub mod pallet {
         OpenedAccountsFull,
         /// Account is already usable.
         AccountAlreadyOpen,
-        /// Paid tasks require a bounty greater than zero.
+        /// Paid tasks require at least `1 * BTAI` per requested round.
         InvalidBounty,
         /// Epoch count is zero or above `MaxTaskEpochs`.
         InvalidEpochs,
@@ -861,6 +892,10 @@ pub mod pallet {
             }
 
             T::WeightInfo::on_initialize()
+        }
+
+        fn on_runtime_upgrade() -> Weight {
+            Self::migrate_v2_refund_excess_bonds()
         }
     }
 
@@ -896,10 +931,11 @@ pub mod pallet {
 
         /// Register as a GPU miner for a VRAM tier.
         ///
-        /// After bootstrap the mandatory `MinerBond` is reserved immediately.
-        /// Feeless so Fair Launch miners with 0 BTAI can join after opening an account.
+        /// After bootstrap the staged `MinerBond` for the current active-miner count
+        /// is reserved immediately and stored on the miner record. Successful calls
+        /// pay the normal transaction fee (`Pays::Yes`).
         #[pallet::call_index(0)]
-        #[pallet::weight((T::WeightInfo::register_miner(), Pays::No))]
+        #[pallet::weight(T::WeightInfo::register_miner())]
         pub fn register_miner(origin: OriginFor<T>, tier: VramTier) -> DispatchResult {
             let who = ensure_signed(origin)?;
             ensure!(!Miners::<T>::contains_key(&who), Error::<T>::AlreadyMiner);
@@ -921,6 +957,7 @@ pub mod pallet {
                     active: true,
                 },
             );
+            MinerIdleRounds::<T>::insert(&who, 0);
             MinerCount::<T>::mutate(|c| *c = c.saturating_add(1));
             Self::deposit_event(Event::MinerRegistered { miner: who, tier });
             Ok(())
@@ -931,15 +968,17 @@ pub mod pallet {
         #[pallet::weight(T::WeightInfo::post_miner_bond())]
         pub fn post_miner_bond(origin: OriginFor<T>) -> DispatchResult {
             let who = ensure_signed(origin)?;
+            let mut amount = BalanceOf::<T>::zero();
             Miners::<T>::try_mutate(&who, |maybe| -> DispatchResult {
                 let miner = maybe.as_mut().ok_or(Error::<T>::NotMiner)?;
                 ensure!(miner.bonded.is_zero(), Error::<T>::AlreadyBonded);
                 miner.bonded = Self::reserve_bond(&who)?;
+                amount = miner.bonded;
                 Ok(())
             })?;
             Self::deposit_event(Event::MinerBonded {
                 miner: who,
-                amount: T::MinerBond::get(),
+                amount,
             });
             Ok(())
         }
@@ -970,9 +1009,8 @@ pub mod pallet {
             );
 
             let miner = Miners::<T>::take(&who).ok_or(Error::<T>::NotMiner)?;
-            if !miner.bonded.is_zero() {
-                T::Currency::unreserve(&who, miner.bonded);
-            }
+            Self::unreserve_stored_bond(&who, miner.bonded);
+            MinerIdleRounds::<T>::remove(&who);
             if miner.active {
                 MinerCount::<T>::mutate(|c| *c = c.saturating_sub(1));
             }
@@ -1009,6 +1047,9 @@ pub mod pallet {
                 epochs > 0 && epochs <= T::MaxTaskEpochs::get(),
                 Error::<T>::InvalidEpochs
             );
+            let min_bounty = Self::one_btai()
+                .saturating_mul(BalanceOf::<T>::unique_saturated_from(epochs as u128));
+            ensure!(bounty >= min_bounty, Error::<T>::InvalidBounty);
 
             T::Currency::reserve(&who, bounty).map_err(|_| Error::<T>::InsufficientBounty)?;
 
@@ -1220,6 +1261,20 @@ pub mod pallet {
             Self::do_verify_canary(origin, gradient).map_err(Self::pays_fee_on_error)?;
             Ok(Self::bootstrap_validator_pays().into())
         }
+
+        /// Leave the validator set and recover the exact stored `ValidatorBond`.
+        ///
+        /// Miner registration is left untouched. Successful calls pay the normal
+        /// transaction fee (`Pays::Yes`).
+        #[pallet::call_index(13)]
+        #[pallet::weight(T::WeightInfo::unregister_validator())]
+        pub fn unregister_validator(origin: OriginFor<T>) -> DispatchResult {
+            let who = ensure_signed(origin)?;
+            let validator = Validators::<T>::take(&who).ok_or(Error::<T>::NotValidator)?;
+            Self::unreserve_stored_bond(&who, validator.bonded);
+            Self::deposit_event(Event::ValidatorUnregistered { validator: who });
+            Ok(())
+        }
     }
 
     #[pallet::validate_unsigned]
@@ -1346,10 +1401,41 @@ pub mod pallet {
             Ok(validator)
         }
 
+        /// 1 BTAI, derived from the configured top-tier `MinerBond` of 1,000 BTAI.
+        pub fn one_btai() -> BalanceOf<T> {
+            T::MinerBond::get() / BalanceOf::<T>::unique_saturated_from(1_000u128)
+        }
+
+        /// Staged miner bond for the current active miner count.
+        ///
+        /// - `0–99` miners: `1 * BTAI`
+        /// - `100–2,047` miners: `100 * BTAI`
+        /// - `2,048–4,095` miners: `1,000 * BTAI`
+        pub fn current_miner_bond() -> BalanceOf<T> {
+            let active = MinerCount::<T>::get();
+            let unit = Self::one_btai();
+            if active < MINER_BOND_TIER_MID_MINERS {
+                unit
+            } else if active < MINER_BOND_TIER_HIGH_MINERS {
+                unit.saturating_mul(BalanceOf::<T>::unique_saturated_from(100u128))
+            } else {
+                T::MinerBond::get()
+            }
+        }
+
         fn reserve_bond(who: &T::AccountId) -> Result<BalanceOf<T>, DispatchError> {
-            let bond = T::MinerBond::get();
+            let bond = Self::current_miner_bond();
             T::Currency::reserve(who, bond).map_err(|_| Error::<T>::InsufficientBond)?;
             Ok(bond)
+        }
+
+        /// Unreserve a previously stored bond. Never panics: leftover reserve is ignored.
+        fn unreserve_stored_bond(who: &T::AccountId, amount: BalanceOf<T>) -> BalanceOf<T> {
+            if amount.is_zero() {
+                return BalanceOf::<T>::zero();
+            }
+            let leftover = T::Currency::unreserve(who, amount);
+            amount.saturating_sub(leftover)
         }
 
         fn reserve_validator_bond(who: &T::AccountId) -> Result<BalanceOf<T>, DispatchError> {
@@ -1579,6 +1665,7 @@ pub mod pallet {
                     model_cid,
                 },
             );
+            MinerIdleRounds::<T>::insert(&who, 0);
             Self::deposit_event(Event::ProofRevealed {
                 round,
                 miner: who,
@@ -2071,6 +2158,7 @@ pub mod pallet {
             }
             let now = frame_system::Pallet::<T>::block_number();
             RoundSettledAt::<T>::insert(round, now);
+            Self::note_round_activity_and_evict_idle(round);
 
             let mut miners: Vec<(T::AccountId, u128)> =
                 MinerWork::<T>::iter_prefix(round).collect();
@@ -2370,6 +2458,130 @@ pub mod pallet {
                 remaining = remaining.saturating_sub(sent);
             }
             paid
+        }
+
+        /// Reset idle counters for miners that revealed this round, then evict
+        /// anyone with 10 consecutive rounds and no `reveal_proof`.
+        fn note_round_activity_and_evict_idle(round: u64) {
+            let miners: Vec<T::AccountId> = Miners::<T>::iter_keys().collect();
+            for who in miners {
+                let Some(miner) = Miners::<T>::get(&who) else {
+                    continue;
+                };
+                if !miner.active {
+                    continue;
+                }
+                if Reveals::<T>::contains_key(round, &who) {
+                    MinerIdleRounds::<T>::insert(&who, 0);
+                    continue;
+                }
+                let idle = MinerIdleRounds::<T>::get(&who).saturating_add(1);
+                if idle >= INACTIVITY_EVICTION_ROUNDS {
+                    Self::evict_idle_miner(&who);
+                } else {
+                    MinerIdleRounds::<T>::insert(&who, idle);
+                }
+            }
+        }
+
+        fn evict_idle_miner(who: &T::AccountId) {
+            let Some(miner) = Miners::<T>::take(who) else {
+                return;
+            };
+            let unreserved = Self::unreserve_stored_bond(who, miner.bonded);
+            MinerIdleRounds::<T>::remove(who);
+            if miner.active {
+                MinerCount::<T>::mutate(|c| *c = c.saturating_sub(1));
+            }
+            Self::deposit_event(Event::MinerEvicted {
+                miner: who.clone(),
+                unreserved,
+            });
+            Self::deposit_event(Event::MinerUnregistered { miner: who.clone() });
+        }
+
+        /// Idempotent v2 migration: refund excess miner/validator bonds and bump storage.
+        pub fn migrate_v2_refund_excess_bonds() -> Weight {
+            let on_chain = Pallet::<T>::on_chain_storage_version();
+            if on_chain >= STORAGE_VERSION {
+                return T::DbWeight::get().reads(1);
+            }
+
+            let miner_target = Self::current_miner_bond();
+            let miners: Vec<(T::AccountId, MinerInfo<BalanceOf<T>>)> =
+                Miners::<T>::iter().collect();
+            let mut writes = 1u64;
+            for (who, mut miner) in miners {
+                writes = writes.saturating_add(1);
+                if miner.bonded > miner_target {
+                    let new_bonded =
+                        Self::refund_excess_bond(&who, miner.bonded, miner_target);
+                    if new_bonded != miner.bonded {
+                        miner.bonded = new_bonded;
+                        Miners::<T>::insert(&who, miner);
+                        writes = writes.saturating_add(1);
+                    }
+                } else if !miner.bonded.is_zero() {
+                    let reserved = T::Currency::reserved_balance(&who);
+                    if miner.bonded > reserved {
+                        miner.bonded = reserved;
+                        Miners::<T>::insert(&who, miner);
+                        writes = writes.saturating_add(1);
+                    }
+                }
+            }
+
+            let validator_target = T::ValidatorBond::get();
+            let validators: Vec<(T::AccountId, ValidatorInfo<BalanceOf<T>>)> =
+                Validators::<T>::iter().collect();
+            for (who, mut validator) in validators {
+                writes = writes.saturating_add(1);
+                if validator.bonded > validator_target {
+                    let new_bonded =
+                        Self::refund_excess_bond(&who, validator.bonded, validator_target);
+                    if new_bonded != validator.bonded {
+                        validator.bonded = new_bonded;
+                        Validators::<T>::insert(&who, validator);
+                        writes = writes.saturating_add(1);
+                    }
+                } else if !validator.bonded.is_zero() {
+                    let reserved = T::Currency::reserved_balance(&who);
+                    if validator.bonded > reserved {
+                        validator.bonded = reserved;
+                        Validators::<T>::insert(&who, validator);
+                        writes = writes.saturating_add(1);
+                    }
+                }
+            }
+
+            STORAGE_VERSION.put::<Pallet<T>>();
+            T::DbWeight::get().reads_writes(writes.saturating_add(1), writes)
+        }
+
+        /// Unreserve `stored - target` without panicking on partial or zero reserves.
+        fn refund_excess_bond(
+            who: &T::AccountId,
+            stored: BalanceOf<T>,
+            target: BalanceOf<T>,
+        ) -> BalanceOf<T> {
+            if stored <= target {
+                let reserved = T::Currency::reserved_balance(who);
+                return stored.min(reserved);
+            }
+            let excess = stored.saturating_sub(target);
+            let refunded = Self::unreserve_stored_bond(who, excess);
+            let mut new_bonded = stored.saturating_sub(refunded);
+            let reserved = T::Currency::reserved_balance(who);
+            if new_bonded > reserved {
+                new_bonded = reserved;
+            }
+            if !refunded.is_zero() {
+                Self::deposit_event(Event::ExcessBondRefunded {
+                    who: who.clone(),
+                    amount: refunded,
+                });
+            }
+            new_bonded
         }
 
         fn settle_paid_task(miners: &[(T::AccountId, u128)]) {

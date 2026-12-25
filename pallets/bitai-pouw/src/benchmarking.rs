@@ -44,11 +44,19 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn unregister_validator() {
+        let caller: T::AccountId = whitelisted_caller();
+        let _ = Pallet::<T>::register_validator(RawOrigin::Signed(caller.clone()).into());
+        #[extrinsic_call]
+        unregister_validator(RawOrigin::Signed(caller));
+    }
+
+    #[benchmark]
     fn submit_task() {
         let caller: T::AccountId = whitelisted_caller();
         let model: Cid<T> = b"bafy-model".to_vec().try_into().unwrap();
         let data: Cid<T> = b"bafy-data".to_vec().try_into().unwrap();
-        let bounty: BalanceOf<T> = 1_000u32.into();
+        let bounty: BalanceOf<T> = T::MinerBond::get();
         let _ = T::Currency::deposit_creating(&caller, bounty.saturating_mul(10u32.into()));
         #[extrinsic_call]
         submit_task(
@@ -66,7 +74,7 @@ mod benchmarks {
         let caller: T::AccountId = whitelisted_caller();
         let model: Cid<T> = b"bafy-model".to_vec().try_into().unwrap();
         let data: Cid<T> = b"bafy-data".to_vec().try_into().unwrap();
-        let bounty: BalanceOf<T> = 1_000u32.into();
+        let bounty: BalanceOf<T> = T::MinerBond::get();
         let _ = T::Currency::deposit_creating(&caller, bounty.saturating_mul(10u32.into()));
         let _ = Pallet::<T>::submit_task(
             RawOrigin::Signed(caller.clone()).into(),

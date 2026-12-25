@@ -57,7 +57,7 @@ parameter_types! {
     pub const MaxSupply: u128 = 100_000_000 * UNIT;
     pub const InitialRoundReward: u128 = 100 * UNIT;
     pub const MinerBond: u128 = 1_000 * UNIT;
-    pub const ValidatorBond: u128 = 500 * UNIT;
+    pub const ValidatorBond: u128 = 10 * UNIT;
     pub const InitialDifficulty: u64 = 100;
 }
 
@@ -73,7 +73,7 @@ impl pallet_bitai_pouw::Config for Test {
     type MinerBond = MinerBond;
     type ValidatorBond = ValidatorBond;
     type HalvingIntervalRounds = ConstU64<210_000>;
-    type MaxMinerSlots = ConstU32<1024>;
+    type MaxMinerSlots = ConstU32<4096>;
     type DaaIntervalRounds = ConstU64<20>;
     type SimilarityThresholdPpm = ConstU32<995_000>;
     type MinerRewardPercent = ConstU32<84>;

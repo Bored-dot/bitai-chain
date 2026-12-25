@@ -548,8 +548,13 @@ def parse_account_balance(info: Any) -> dict[str, int]:
 # ---------------------------------------------------------------------------
 
 UNIT = 1_000_000_000_000
-DEFAULT_MINER_SLOTS = 1_024
+DEFAULT_MINER_SLOTS = 4_096
 INITIAL_ROUND_REWARD = 100 * UNIT
+MINER_BOND_TIER_MID_MINERS = 100
+MINER_BOND_TIER_HIGH_MINERS = 2_048
+VALIDATOR_BOND_BTAI = 10
+NOT_MINER_BACKOFF_BASE_S = 6.0
+NOT_MINER_BACKOFF_MAX_S = 60.0
 HALVING_INTERVAL_ROUNDS = 210_000
 MINER_REWARD_PERCENT = 84
 VALIDATOR_REWARD_PERCENT = 15
@@ -3576,6 +3581,27 @@ def account_balance_is_zero(chain: ChainClient, address: str) -> bool:
     return free == 0 and total == 0
 
 
+def required_miner_bond_planck(active_miners: int) -> int:
+    """Return the staged MinerBond in planck for the current active miner count."""
+    count = max(0, int(active_miners))
+    if count < MINER_BOND_TIER_MID_MINERS:
+        return 1 * UNIT
+    if count < MINER_BOND_TIER_HIGH_MINERS:
+        return 100 * UNIT
+    return 1_000 * UNIT
+
+
+def required_miner_bond_btai(active_miners: int) -> int:
+    return required_miner_bond_planck(active_miners) // UNIT
+
+
+def active_miner_count(chain: ChainClient) -> int:
+    try:
+        return int(chain.query("MinerCount") or 0)
+    except Exception:
+        return 0
+
+
 def log_register_miner_failure(chain: ChainClient, address: str, error_message: str) -> None:
     LOG.error("register_miner failed: %s", error_message)
     lowered = error_message.lower()
@@ -3584,6 +3610,15 @@ def log_register_miner_failure(chain: ChainClient, address: str, error_message: 
         for token in ("Inability to pay some fees", "BadOrigin", "Module")
     ):
         LOG.error("register_miner extrinsic error: %s", error_message)
+    if any(token in error_message for token in ("InsufficientBond", "InsufficientBalance")):
+        active = active_miner_count(chain)
+        bond_btai = required_miner_bond_btai(active)
+        LOG.error(
+            "register_miner requires the current staged MinerBond of %s BTAI "
+            "(%s active miners; tiers 1 / 100 / 1,000 BTAI)",
+            bond_btai,
+            active,
+        )
     if account_balance_is_zero(chain, address):
         LOG.error("%s", ZERO_BALANCE_REGISTER_HINT)
 
@@ -3650,6 +3685,12 @@ def is_not_miner_error(exc: BaseException) -> bool:
     return "NotMiner" in str(exc)
 
 
+def not_miner_backoff_seconds(attempt: int) -> float:
+    step = max(0, int(attempt))
+    delay = NOT_MINER_BACKOFF_BASE_S * (2 ** min(step, 4))
+    return min(NOT_MINER_BACKOFF_MAX_S, delay)
+
+
 def ensure_registered_validator(chain: ChainClient, keypair: Keypair, bond_required: bool) -> None:
     ensure_account_open(chain, keypair)
     info = validator_info(chain, keypair.ss58_address)
@@ -3669,7 +3710,13 @@ def ensure_registered_miner(chain: ChainClient, keypair: Keypair, tier: str, bon
     address = keypair.ss58_address
     info = chain.miner_info(address)
     if not miner_record_present(info):
-        LOG.info("registering miner as %s", tier)
+        active = active_miner_count(chain)
+        LOG.info(
+            "registering miner as %s; staged MinerBond %s BTAI (%s active miners)",
+            tier,
+            required_miner_bond_btai(active),
+            active,
+        )
         submit_register_miner(chain, keypair, tier)
         info = wait_for_miner_registration(chain, address)
         if not miner_record_present(info):
@@ -4178,6 +4225,11 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Local development mode: skip public IPFS gateways; baseline rounds use a cached bert-tiny checkpoint or TinyMLP when offline",
     )
+    parser.add_argument(
+        "--unregister-validator",
+        action="store_true",
+        help="Submit unregister_validator, wait for inclusion, recover the stored ValidatorBond, then exit",
+    )
     return parser.parse_args(argv)
 
 
@@ -4335,6 +4387,18 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     configure_logging(DEBUG_MODE, "DEBUG" if DEBUG_MODE else args.log_level)
 
+    if args.unregister_validator:
+        chain = ChainClient(args.url)
+        try:
+            chain.connect()
+            LOG.info("submitting unregister_validator for %s", keypair.ss58_address)
+            chain.submit(keypair, "unregister_validator", {})
+            LOG.info("unregister_validator included; stored ValidatorBond recovered")
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            LOG.error("unregister_validator failed: %s", exc)
+            return 1
+
     profile = detect_hardware()
     gpu = GpuMonitor(profile)
     dashboard = MinerDashboard(profile, gpu)
@@ -4395,6 +4459,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         completed_rounds = 0
         last_seen_round = -1
         acted_round = -1
+        not_miner_attempts = 0
         while True:
             try:
                 state = chain.round_state()
@@ -4457,6 +4522,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                         LOG.info("reached --max-rounds=%s", args.max_rounds)
                         return 0
 
+                not_miner_attempts = 0
                 dashboard.set_status("Idle")
                 time.sleep(6)
             except KeyboardInterrupt:
@@ -4465,6 +4531,16 @@ def main(argv: Optional[list[str]] = None) -> int:
             except Exception as exc:  # noqa: BLE001
                 dashboard.set_rpc("OFFLINE")
                 dashboard.set_status("Error")
+                if is_not_miner_error(exc):
+                    delay = not_miner_backoff_seconds(not_miner_attempts)
+                    not_miner_attempts += 1
+                    LOG.warning(
+                        "NotMiner from chain; backing off %.0fs instead of retrying immediately (%s)",
+                        delay,
+                        exc,
+                    )
+                    time.sleep(delay)
+                    continue
                 if DEBUG_MODE:
                     LOG.exception("error in loop: %s", exc)
                 else:

@@ -275,10 +275,10 @@ impl pallet_sudo::Config for Runtime {
 
 parameter_types! {
     pub const MinerBondAmount: Balance = 1_000 * super::UNIT;
-    pub const ValidatorBondAmount: Balance = 500 * super::UNIT;
+    pub const ValidatorBondAmount: Balance = 10 * super::UNIT;
     pub const InitialDifficulty: u64 = 1_000;
     pub const HalvingIntervalRounds: u64 = 210_000;
-    pub const MaxMinerSlots: u32 = 1_024;
+    pub const MaxMinerSlots: u32 = 4_096;
     pub const DaaIntervalRounds: u64 = 20;
     pub const SimilarityThresholdPpm: u32 = 995_000;
     pub const CoinbaseMaturity: BlockNumber = 100;

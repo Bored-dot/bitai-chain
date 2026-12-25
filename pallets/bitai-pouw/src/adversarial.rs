@@ -13,14 +13,14 @@ use crate::{
 };
 use frame_support::{
     assert_noop, assert_ok,
-    dispatch::Pays,
+    dispatch::{GetDispatchInfo, Pays},
     traits::{ConstU32, Currency, Hooks},
     BoundedVec,
 };
 
 const MAX_SUPPLY: u128 = 100_000_000 * UNIT;
-const MINER_BOND: u128 = 1_000 * UNIT;
-const VALIDATOR_BOND: u128 = 500 * UNIT;
+const MINER_BOND: u128 = 1 * UNIT;
+const VALIDATOR_BOND: u128 = 10 * UNIT;
 
 fn cid(bytes: &[u8]) -> BoundedVec<u8, ConstU32<128>> {
     BoundedVec::try_from(bytes.to_vec()).expect("cid fits")
@@ -372,17 +372,17 @@ fn attack_rounding_dust_is_not_inflationary() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn attack_1025th_miner_slot_is_rejected() {
+fn attack_4097th_miner_slot_is_rejected() {
     new_test_ext().execute_with(|| {
-        for i in 10..10 + 1024 {
+        for i in 10..10 + 4096 {
             assert_ok!(Pouw::register_miner(
                 RuntimeOrigin::signed(i),
                 VramTier::Tier1
             ));
         }
-        assert_eq!(MinerCount::<Test>::get(), 1024);
+        assert_eq!(MinerCount::<Test>::get(), 4096);
         assert_noop!(
-            Pouw::register_miner(RuntimeOrigin::signed(10 + 1024), VramTier::Tier1),
+            Pouw::register_miner(RuntimeOrigin::signed(10 + 4096), VramTier::Tier1),
             Error::<Test>::MinerSlotsFull
         );
     });
@@ -514,10 +514,9 @@ fn attack_block_quota_caps_successful_feeless_proofs() {
 }
 
 #[test]
-fn attack_register_miner_is_feeless_even_after_bootstrap_flag() {
+fn attack_register_miner_pays_fees_after_bootstrap_flag() {
     new_test_ext().execute_with(|| {
-        // register_miner is annotated Pays::No in production. After bootstrap a funded
-        // account can still register without paying a fee; only the bond is reserved.
+        // v2 charges the normal transaction fee on register_miner to stop zero-fee spam.
         BondRequired::<Test>::put(true);
         fund(8, MINER_BOND + UNIT);
         assert_ok!(Pouw::register_miner(
@@ -525,6 +524,11 @@ fn attack_register_miner_is_feeless_even_after_bootstrap_flag() {
             VramTier::Tier1
         ));
         assert_eq!(Miners::<Test>::get(8).expect("miner").bonded, MINER_BOND);
+        let info = crate::Call::<Test>::register_miner {
+            tier: VramTier::Tier1,
+        }
+        .get_dispatch_info();
+        assert_eq!(info.pays_fee, Pays::Yes);
     });
 }
 

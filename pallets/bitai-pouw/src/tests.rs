@@ -1,13 +1,14 @@
 use crate::{
-    mock::*, ActiveSessionValidators, BondRequired, Canary, Difficulty, Error, Event,
-    FallbackActive, GenesisAuthorities, GenesisMessage, ImmatureBalance, JailedValidators, Miners,
-    Reveals, SlashedValidators, Tasks, Validators, VramTier, DEFAULT_GENESIS_MESSAGE,
+    mock::*, ActiveSessionValidators, BondRequired, Call, Canary, Difficulty, Error, Event,
+    FallbackActive, GenesisAuthorities, GenesisMessage, ImmatureBalance, JailedValidators,
+    MinerCount, MinerIdleRounds, MinerInfo, Miners, Reveals, SlashedValidators, Tasks,
+    ValidatorInfo, Validators, VramTier, DEFAULT_GENESIS_MESSAGE, STORAGE_VERSION,
 };
 use pallet_session::SessionManager;
 use frame_support::{
     assert_noop, assert_ok,
-    dispatch::Pays,
-    traits::{ConstU32, Hooks},
+    dispatch::{GetDispatchInfo, Pays},
+    traits::{ConstU32, Currency, GetStorageVersion, Hooks, ReservableCurrency, StorageVersion},
     BoundedVec,
 };
 
@@ -179,12 +180,12 @@ fn lazy_validator_accepting_canary_is_slashed() {
             canary.gradient
         ));
         assert!(SlashedValidators::<Test>::get(2));
-        assert_eq!(Balances::free_balance(2), before - 500 * UNIT);
+        assert_eq!(Balances::free_balance(2), before - 10 * UNIT);
         System::assert_has_event(
             Event::CanaryAccepted {
                 round: 0,
                 validator: 2,
-                slashed: 500 * UNIT,
+                slashed: 10 * UNIT,
             }
             .into(),
         );
@@ -218,7 +219,7 @@ fn report_fraud_pays_reporter_half_and_burns_half() {
             RuntimeOrigin::signed(1),
             VramTier::Tier1
         ));
-        assert_eq!(Miners::<Test>::get(1).unwrap().bonded, 1_000 * UNIT);
+        assert_eq!(Miners::<Test>::get(1).unwrap().bonded, 1 * UNIT);
         register_validator(2);
 
         let merkle = [7u8; 32].into();
@@ -253,11 +254,11 @@ fn report_fraud_pays_reporter_half_and_burns_half() {
             gradient()
         ));
 
-        let seized = 1_000 * UNIT + immature;
+        let seized = 1 * UNIT + immature;
         assert_eq!(Balances::free_balance(3), reporter_before + seized / 2);
         assert_eq!(
             Balances::total_issuance(),
-            issuance_before - seized / 2 - 500 * UNIT
+            issuance_before - seized / 2 - 10 * UNIT
         );
         assert!(Miners::<Test>::get(1).map(|m| !m.active).unwrap_or(true));
         assert!(SlashedValidators::<Test>::get(2));
@@ -334,7 +335,7 @@ fn validator_bootstrap_calls_pay_fees_after_bootstrap_window() {
         assert_eq!(registered.pays_fee, Pays::Yes);
         assert_eq!(
             Validators::<Test>::get(2).expect("validator").bonded,
-            500 * UNIT
+            10 * UNIT
         );
     });
 }
@@ -589,7 +590,7 @@ fn session_manager_excludes_unbonded_validators_after_bootstrap() {
             RuntimeOrigin::signed(1),
             honest_canary_gradient()
         ));
-        assert_eq!(Validators::<Test>::get(1).unwrap().bonded, 500 * UNIT);
+        assert_eq!(Validators::<Test>::get(1).unwrap().bonded, 10 * UNIT);
         assert_eq!(Validators::<Test>::get(2).unwrap().bonded, 0);
         assert_eq!(Pouw::session_validators(), vec![1]);
     });
@@ -758,6 +759,357 @@ fn lazy_canary_accept_is_removed_from_the_next_session() {
         assert!(SlashedValidators::<Test>::get(2));
         assert!(JailedValidators::<Test>::get(2));
         assert!(Pouw::session_validators().is_empty());
+    });
+}
+
+fn fund(who: u64, amount: u128) {
+    let _ = Balances::deposit_creating(&who, amount);
+}
+
+fn advance_round(round_end_block: u64) {
+    System::set_block_number(round_end_block);
+    Pouw::on_initialize(round_end_block);
+}
+
+#[test]
+fn staged_miner_bond_curve_tracks_active_miner_count() {
+    new_test_ext().execute_with(|| {
+        MinerCount::<Test>::put(0);
+        assert_eq!(crate::Pallet::<Test>::current_miner_bond(), 1 * UNIT);
+        MinerCount::<Test>::put(99);
+        assert_eq!(crate::Pallet::<Test>::current_miner_bond(), 1 * UNIT);
+        MinerCount::<Test>::put(100);
+        assert_eq!(crate::Pallet::<Test>::current_miner_bond(), 100 * UNIT);
+        MinerCount::<Test>::put(2_047);
+        assert_eq!(crate::Pallet::<Test>::current_miner_bond(), 100 * UNIT);
+        MinerCount::<Test>::put(2_048);
+        assert_eq!(crate::Pallet::<Test>::current_miner_bond(), 1_000 * UNIT);
+        MinerCount::<Test>::put(4_095);
+        assert_eq!(crate::Pallet::<Test>::current_miner_bond(), 1_000 * UNIT);
+    });
+}
+
+#[test]
+fn register_miner_reserves_staged_bond_for_each_tier() {
+    new_test_ext().execute_with(|| {
+        BondRequired::<Test>::put(true);
+
+        MinerCount::<Test>::put(99);
+        fund(10, 10 * UNIT);
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(10),
+            VramTier::Tier1
+        ));
+        assert_eq!(Miners::<Test>::get(10).unwrap().bonded, 1 * UNIT);
+
+        MinerCount::<Test>::put(100);
+        fund(11, 200 * UNIT);
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(11),
+            VramTier::Tier1
+        ));
+        assert_eq!(Miners::<Test>::get(11).unwrap().bonded, 100 * UNIT);
+
+        MinerCount::<Test>::put(2_048);
+        fund(12, 2_000 * UNIT);
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(12),
+            VramTier::Tier1
+        ));
+        assert_eq!(Miners::<Test>::get(12).unwrap().bonded, 1_000 * UNIT);
+    });
+}
+
+#[test]
+fn early_one_btai_miner_unregisters_exact_bond_after_tier_rises() {
+    new_test_ext().execute_with(|| {
+        BondRequired::<Test>::put(true);
+        let before = Balances::free_balance(1);
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(1),
+            VramTier::Tier1
+        ));
+        assert_eq!(Miners::<Test>::get(1).unwrap().bonded, 1 * UNIT);
+
+        for i in 1_000..1_099 {
+            fund(i, 10 * UNIT);
+            assert_ok!(Pouw::register_miner(
+                RuntimeOrigin::signed(i),
+                VramTier::Tier1
+            ));
+        }
+        assert_eq!(MinerCount::<Test>::get(), 100);
+
+        fund(1_099, 200 * UNIT);
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(1_099),
+            VramTier::Tier1
+        ));
+        assert_eq!(Miners::<Test>::get(1_099).unwrap().bonded, 100 * UNIT);
+        assert!(MinerCount::<Test>::get() >= 100);
+
+        assert_ok!(Pouw::unregister_miner(RuntimeOrigin::signed(1)));
+        assert!(Miners::<Test>::get(1).is_none());
+        assert_eq!(Balances::reserved_balance(1), 0);
+        assert_eq!(Balances::free_balance(1), before);
+    });
+}
+
+#[test]
+fn register_and_unregister_calls_pay_normal_fees() {
+    new_test_ext().execute_with(|| {
+        assert_eq!(
+            Call::<Test>::register_miner {
+                tier: VramTier::Tier1
+            }
+            .get_dispatch_info()
+            .pays_fee,
+            Pays::Yes
+        );
+        assert_eq!(
+            Call::<Test>::unregister_miner {}.get_dispatch_info().pays_fee,
+            Pays::Yes
+        );
+        assert_eq!(
+            Call::<Test>::unregister_validator {}
+                .get_dispatch_info()
+                .pays_fee,
+            Pays::Yes
+        );
+    });
+}
+
+#[test]
+fn on_runtime_upgrade_refunds_excess_bonds_and_is_idempotent() {
+    new_test_ext().execute_with(|| {
+        BondRequired::<Test>::put(true);
+        StorageVersion::new(1).put::<Pouw>();
+
+        let miner_free_before = Balances::free_balance(1);
+        assert_ok!(Balances::reserve(&1, 1_000 * UNIT));
+        Miners::<Test>::insert(
+            1,
+            MinerInfo {
+                tier: VramTier::Tier1,
+                bonded: 1_000 * UNIT,
+                active: true,
+            },
+        );
+        MinerCount::<Test>::put(1);
+
+        let validator_free_before = Balances::free_balance(2);
+        assert_ok!(Balances::reserve(&2, 500 * UNIT));
+        Validators::<Test>::insert(
+            2,
+            ValidatorInfo {
+                bonded: 500 * UNIT,
+                active: true,
+            },
+        );
+
+        Pouw::on_runtime_upgrade();
+
+        assert_eq!(Miners::<Test>::get(1).unwrap().bonded, 1 * UNIT);
+        assert_eq!(Balances::reserved_balance(1), 1 * UNIT);
+        assert_eq!(Balances::free_balance(1), miner_free_before - 1 * UNIT);
+        assert!(Miners::<Test>::get(1).unwrap().active);
+
+        assert_eq!(Validators::<Test>::get(2).unwrap().bonded, 10 * UNIT);
+        assert_eq!(Balances::reserved_balance(2), 10 * UNIT);
+        assert_eq!(
+            Balances::free_balance(2),
+            validator_free_before - 10 * UNIT
+        );
+        assert_eq!(
+            Pouw::on_chain_storage_version(),
+            STORAGE_VERSION
+        );
+
+        let miner_free = Balances::free_balance(1);
+        let validator_free = Balances::free_balance(2);
+        Pouw::on_runtime_upgrade();
+        assert_eq!(Balances::free_balance(1), miner_free);
+        assert_eq!(Balances::free_balance(2), validator_free);
+        assert_eq!(Miners::<Test>::get(1).unwrap().bonded, 1 * UNIT);
+        assert_eq!(Validators::<Test>::get(2).unwrap().bonded, 10 * UNIT);
+        assert_eq!(Balances::reserved_balance(1), 1 * UNIT);
+        assert_eq!(Balances::reserved_balance(2), 10 * UNIT);
+    });
+}
+
+#[test]
+fn on_runtime_upgrade_handles_partial_and_zero_reserves() {
+    new_test_ext().execute_with(|| {
+        BondRequired::<Test>::put(true);
+        StorageVersion::new(1).put::<Pouw>();
+
+        fund(20, 200 * UNIT);
+        assert_ok!(Balances::reserve(&20, 100 * UNIT));
+        Miners::<Test>::insert(
+            20,
+            MinerInfo {
+                tier: VramTier::Tier1,
+                bonded: 1_000 * UNIT,
+                active: true,
+            },
+        );
+        Miners::<Test>::insert(
+            21,
+            MinerInfo {
+                tier: VramTier::Tier1,
+                bonded: 1_000 * UNIT,
+                active: true,
+            },
+        );
+        MinerCount::<Test>::put(2);
+
+        fund(22, 50 * UNIT);
+        assert_ok!(Balances::reserve(&22, 20 * UNIT));
+        Validators::<Test>::insert(
+            22,
+            ValidatorInfo {
+                bonded: 500 * UNIT,
+                active: true,
+            },
+        );
+        Validators::<Test>::insert(
+            23,
+            ValidatorInfo {
+                bonded: 500 * UNIT,
+                active: true,
+            },
+        );
+
+        Pouw::on_runtime_upgrade();
+
+        assert!(Miners::<Test>::get(20).unwrap().bonded <= 100 * UNIT);
+        assert_eq!(Miners::<Test>::get(21).unwrap().bonded, 0);
+        assert!(Validators::<Test>::get(22).unwrap().bonded <= 20 * UNIT);
+        assert_eq!(Validators::<Test>::get(23).unwrap().bonded, 0);
+        assert_eq!(Balances::reserved_balance(21), 0);
+        assert_eq!(Balances::reserved_balance(23), 0);
+    });
+}
+
+#[test]
+fn reveal_proof_resets_inactivity_without_validator_verification() {
+    new_test_ext().execute_with(|| {
+        BondRequired::<Test>::put(true);
+        commit_and_reveal(1);
+        assert!(!Reveals::<Test>::get(0, 1).unwrap().verified);
+        assert_eq!(MinerIdleRounds::<Test>::get(1), 0);
+
+        for round in 1..=9 {
+            advance_round(round * 50);
+            assert!(Miners::<Test>::get(1).is_some());
+        }
+        // Round 0 reveal counted as activity, so 9 later idle rounds must not evict.
+        assert!(Miners::<Test>::get(1).unwrap().active);
+        assert!(MinerIdleRounds::<Test>::get(1) < 10);
+    });
+}
+
+#[test]
+fn idle_miner_is_evicted_after_ten_rounds_and_exact_bond_is_unreserved() {
+    new_test_ext().execute_with(|| {
+        BondRequired::<Test>::put(true);
+        let before = Balances::free_balance(1);
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(1),
+            VramTier::Tier1
+        ));
+        assert_eq!(Miners::<Test>::get(1).unwrap().bonded, 1 * UNIT);
+        assert_eq!(Balances::reserved_balance(1), 1 * UNIT);
+
+        for round in 1..=9 {
+            advance_round(round * 50);
+            assert!(
+                Miners::<Test>::get(1).is_some(),
+                "miner evicted too early at round {round}"
+            );
+        }
+        advance_round(500);
+        assert!(Miners::<Test>::get(1).is_none());
+        assert_eq!(MinerCount::<Test>::get(), 0);
+        assert_eq!(Balances::reserved_balance(1), 0);
+        assert_eq!(Balances::free_balance(1), before);
+        System::assert_has_event(
+            Event::MinerEvicted {
+                miner: 1,
+                unreserved: 1 * UNIT,
+            }
+            .into(),
+        );
+    });
+}
+
+#[test]
+fn unregister_validator_unreserves_bond_without_touching_miner() {
+    new_test_ext().execute_with(|| {
+        BondRequired::<Test>::put(true);
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(1),
+            VramTier::Tier1
+        ));
+        assert_ok!(Pouw::register_validator(RuntimeOrigin::signed(1)));
+        assert_eq!(Validators::<Test>::get(1).unwrap().bonded, 10 * UNIT);
+        let miner_before = Miners::<Test>::get(1).unwrap();
+
+        assert_ok!(Pouw::unregister_validator(RuntimeOrigin::signed(1)));
+        assert!(Validators::<Test>::get(1).is_none());
+        assert_eq!(Miners::<Test>::get(1).unwrap(), miner_before);
+        assert_eq!(Balances::reserved_balance(1), 1 * UNIT);
+        System::assert_has_event(Event::ValidatorUnregistered { validator: 1 }.into());
+
+        assert_noop!(
+            Pouw::unregister_validator(RuntimeOrigin::signed(1)),
+            Error::<Test>::NotValidator
+        );
+    });
+}
+
+#[test]
+fn submit_task_enforces_one_btai_per_round_minimum_bounty() {
+    new_test_ext().execute_with(|| {
+        assert_noop!(
+            Pouw::submit_task(
+                RuntimeOrigin::signed(1),
+                cid(b"bafy-model"),
+                cid(b"bafy-data"),
+                VramTier::Tier1,
+                1 * UNIT - 1,
+                1,
+            ),
+            Error::<Test>::InvalidBounty
+        );
+        assert_noop!(
+            Pouw::submit_task(
+                RuntimeOrigin::signed(1),
+                cid(b"bafy-model"),
+                cid(b"bafy-data"),
+                VramTier::Tier1,
+                2 * UNIT,
+                3,
+            ),
+            Error::<Test>::InvalidBounty
+        );
+        assert_ok!(Pouw::submit_task(
+            RuntimeOrigin::signed(1),
+            cid(b"bafy-model"),
+            cid(b"bafy-data"),
+            VramTier::Tier1,
+            1 * UNIT,
+            1,
+        ));
+        assert_ok!(Pouw::close_task(RuntimeOrigin::signed(1), 1));
+        assert_ok!(Pouw::submit_task(
+            RuntimeOrigin::signed(1),
+            cid(b"bafy-model"),
+            cid(b"bafy-data"),
+            VramTier::Tier1,
+            3 * UNIT,
+            3,
+        ));
     });
 }
 

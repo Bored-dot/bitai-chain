@@ -15,7 +15,9 @@ pub trait WeightInfo {
 	fn register_validator() -> Weight;
 	fn post_miner_bond() -> Weight;
 	fn unregister_miner() -> Weight;
+	fn unregister_validator() -> Weight;
 	fn submit_task() -> Weight;
+
 	fn close_task() -> Weight;
 	fn activate_fallback_task() -> Weight;
 	fn commit_proof() -> Weight;
@@ -46,6 +48,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
 	fn unregister_miner() -> Weight {
+		Weight::from_parts(25_000_000, 4_000)
+			.saturating_add(T::DbWeight::get().reads(2_u64))
+			.saturating_add(T::DbWeight::get().writes(2_u64))
+	}
+	fn unregister_validator() -> Weight {
 		Weight::from_parts(25_000_000, 4_000)
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
@@ -119,6 +126,11 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
 	fn unregister_miner() -> Weight {
+		Weight::from_parts(25_000_000, 4_000)
+			.saturating_add(RocksDbWeight::get().reads(2_u64))
+			.saturating_add(RocksDbWeight::get().writes(2_u64))
+	}
+	fn unregister_validator() -> Weight {
 		Weight::from_parts(25_000_000, 4_000)
 			.saturating_add(RocksDbWeight::get().reads(2_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
