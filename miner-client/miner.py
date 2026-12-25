@@ -2941,6 +2941,32 @@ def publish_model_cid(path: Path) -> str:
     return model_cid_from_file(path)
 
 
+def _bound_index_tensor(index: torch.Tensor, dim_size: int) -> torch.Tensor:
+    """Map any integer index into the closed range [0, dim_size - 1]."""
+    size = int(dim_size)
+    idx = index.to(dtype=torch.long)
+    if size <= 0:
+        return torch.zeros_like(idx)
+    wrapped = torch.remainder(idx, size)
+    return wrapped.clamp(0, size - 1)
+
+
+def _safe_linspace_indices(dim_size: int, count: int) -> torch.Tensor:
+    """Deterministic sample coordinates that never equal `dim_size`.
+
+    `torch.linspace(...).long()` uses float32 by default. For large flattened
+    gradients such as MiniLM's 22,713,216 elements, the last sample can round
+    up to `dim_size` and raise IndexError.
+    """
+    size = max(int(dim_size), 1)
+    steps = max(int(count), 1)
+    if size == 1 or steps == 1:
+        return torch.zeros(steps, dtype=torch.long)
+    raw = torch.linspace(0, size - 1, steps, dtype=torch.float64)
+    idx = raw.round().to(dtype=torch.long)
+    return _bound_index_tensor(idx, size)
+
+
 def gradient_sketch(model: nn.Module) -> list[int]:
     chunks: list[torch.Tensor] = []
     for param in model.parameters():
@@ -2954,8 +2980,8 @@ def gradient_sketch(model: nn.Module) -> list[int]:
     flat = torch.clamp(flat, min=-1.0e6, max=1.0e6)
     if flat.numel() > MAX_GRADIENT_LEN:
         # Deterministic stride so miner and validator keep the same coordinates.
-        idx = torch.linspace(0, flat.numel() - 1, MAX_GRADIENT_LEN).long()
-        flat = flat[idx]
+        idx = _safe_linspace_indices(int(flat.numel()), MAX_GRADIENT_LEN)
+        flat = flat.index_select(0, idx)
     values = []
     for item in flat.tolist():
         value = float(item)
@@ -3052,8 +3078,9 @@ def train_round(
         count = 0
         with torch.no_grad():
             for start in range(0, dataset_n, 256):
-                xb = features[start : start + 256].to(profile.device)
-                yb = labels[start : start + 256].to(profile.device)
+                end = min(start + 256, dataset_n)
+                xb = features[start:end].to(profile.device)
+                yb = labels[start:end].to(profile.device)
                 logits = model(xb)
                 total += float(criterion(logits, yb).item()) * xb.size(0)
                 count += xb.size(0)
@@ -3092,11 +3119,12 @@ def train_round(
                     loss.backward()
                 else:
                     for _accum_i in range(accum):
-                        if sample_cursor + micro > dataset_n:
+                        if sample_cursor >= dataset_n or sample_cursor + micro > dataset_n:
                             sample_cursor = 0
-                        xb = features[sample_cursor : sample_cursor + micro].to(profile.device)
-                        yb = labels[sample_cursor : sample_cursor + micro].to(profile.device)
-                        sample_cursor += micro
+                        end = min(sample_cursor + micro, dataset_n)
+                        xb = features[sample_cursor:end].to(profile.device)
+                        yb = labels[sample_cursor:end].to(profile.device)
+                        sample_cursor = end
                         with torch.amp.autocast("cuda", enabled=use_amp):
                             logits = model(xb)
                             loss = criterion(logits, yb) / accum
