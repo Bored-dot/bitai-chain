@@ -1682,17 +1682,18 @@ cargo build --release</pre>
     async function submitTask(event) {
       event.preventDefault();
       if (submitting) return;
-      const signer = currentSigner();
-      if (!signer) {
-        setTxStatus("Connect a wallet or use the //Alice development account first.", "error");
-        return;
-      }
 
       let form;
       try {
         form = readForm();
       } catch (err) {
         setTxStatus(err.message, "error");
+        return;
+      }
+
+      const signer = currentSigner();
+      if (!signer) {
+        setTxStatus("Connect a wallet or use the //Alice development account first.", "error");
         return;
       }
 
