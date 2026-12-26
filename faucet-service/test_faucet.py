@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import threading
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -391,6 +392,85 @@ def test_uncertain_transfer_does_not_double_pay(service: FaucetService, chain: F
     with pytest.raises(FaucetError, match="already claimed"):
         claim(service, ALICE, "miner", ip="203.0.113.11")
     assert len(chain.transfers) == 1
+
+
+def test_challenge_consumed_only_after_successful_transfer(
+    service: FaucetService, chain: FakeChain
+) -> None:
+    challenge, answer = solve_challenge(service)
+    original = chain.transfer
+
+    def fail_transfer(dest: str, amount_planck: int) -> str:
+        raise ConnectionError("temporary RPC failure")
+
+    chain.transfer = fail_transfer  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError, match="temporary RPC failure"):
+        service.claim(
+            address=ALICE,
+            tier="miner",
+            challenge_token=challenge["token"],
+            answer=answer,
+            ip="203.0.113.90",
+        )
+    assert service.store.challenge_used(challenge["challenge_id"]) is False
+    assert service.store.wallet_claimed(ALICE) is False
+
+    chain.transfer = original  # type: ignore[method-assign]
+    result = service.claim(
+        address=ALICE,
+        tier="miner",
+        challenge_token=challenge["token"],
+        answer=answer,
+        ip="203.0.113.90",
+    )
+    assert result["ok"] is True
+    assert service.store.challenge_used(challenge["challenge_id"]) is True
+
+
+def test_sqlite_begin_immediate_serializes_concurrent_pending_claims(tmp_path: Path) -> None:
+    db_path = tmp_path / "claims.db"
+    store_a = ClaimStore(db_path)
+    store_b = ClaimStore(db_path)
+    source = Path(__file__).resolve().parent / "faucet.py"
+    assert "BEGIN IMMEDIATE" in source.read_text(encoding="utf-8")
+
+    barrier = threading.Barrier(2)
+    outcomes: list[str] = []
+    lock = threading.Lock()
+
+    def reserve(store: ClaimStore, wallet: str) -> None:
+        barrier.wait()
+        try:
+            store.reserve_pending_claim(
+                wallet=wallet,
+                ip="198.51.100.77",
+                tier="miner",
+                amount_planck=1,
+                created_at=1_800_000_000.0,
+                dest_balance_before=0,
+                nonce_before=0,
+                daily_cap_planck=100,
+            )
+            with lock:
+                outcomes.append("ok")
+        except FaucetError as exc:
+            with lock:
+                outcomes.append(exc.message)
+
+    threads = [
+        threading.Thread(target=reserve, args=(store_a, ALICE)),
+        threading.Thread(target=reserve, args=(store_b, BOB)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+        assert thread.is_alive() is False
+
+    assert outcomes.count("ok") == 1
+    assert any("24 hours" in item for item in outcomes)
+    store_a.close()
+    store_b.close()
 
 
 def test_active_miners_unreadable_returns_503(client: TestClient, chain: FakeChain) -> None:

@@ -37,6 +37,7 @@ import requests
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from safetensors.torch import load as load_safetensors_bytes
 from safetensors.torch import load_file, save_file
 from substrateinterface import Keypair, SubstrateInterface
 from substrateinterface.exceptions import SubstrateRequestException
@@ -105,7 +106,11 @@ DEFAULT_IPFS_API = "http://127.0.0.1:5001"
 PINATA_PIN_URL = "https://api.pinata.cloud/pinning/pinFileToIPFS"
 DEFAULT_IPFS_MAX_BYTES = 500 * 1024 * 1024
 DEFAULT_IPFS_TIMEOUT_S = 30.0
+DEFAULT_IPFS_WALL_CLOCK_S = 45.0
 LOCAL_IPFS_TIMEOUT_S = 3.0
+VRAM_BYTES_PER_PARAM = 4
+VRAM_TRAINING_COPIES = 4  # weights + gradients + Adam first/second moments
+VRAM_SAFETY_MARGIN = 0.10
 PINATA_UPLOAD_TIMEOUT_S = 120.0
 IPFS_CHUNK_BYTES = 64 * 1024
 IPFS_USER_AGENT = (
@@ -1816,7 +1821,9 @@ class UniversalSafetensorsModel(nn.Module):
         dtype: torch.dtype,
     ) -> tuple[torch.Tensor, bool]:
         values = targets.to(device=device)
-        classification = (not values.is_floating_point()) or values.ndim <= 1
+        # Preserve the original label dtype: integer labels stay classification
+        # targets, floating labels stay regression targets even when 1-D.
+        classification = not values.is_floating_point()
         if values.ndim == 0:
             values = values.reshape(1)
         if classification:
@@ -1941,6 +1948,26 @@ def assert_safe_safetensors_bytes(data: bytes, *, name: str = "payload") -> None
         raise RuntimeError(f"truncated safetensors payload: {name}")
 
 
+def assert_parsed_safetensors_bytes(data: bytes, *, name: str = "payload") -> dict[str, torch.Tensor]:
+    """Parse a `.safetensors` payload and require at least one non-empty tensor."""
+    assert_safe_safetensors_bytes(data, name=name)
+    try:
+        tensors = load_safetensors_bytes(data)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"safetensors payload failed to parse: {name}") from exc
+    if not isinstance(tensors, dict) or not tensors:
+        raise RuntimeError(f"safetensors payload has no tensors: {name}")
+    nonempty = False
+    for key, tensor in tensors.items():
+        if not torch.is_tensor(tensor):
+            raise RuntimeError(f"safetensors payload has a non-tensor value for {key!r}: {name}")
+        if int(tensor.numel()) > 0:
+            nonempty = True
+    if not nonempty:
+        raise RuntimeError(f"safetensors payload has no non-empty tensors: {name}")
+    return tensors
+
+
 def assert_safe_model_path(path: Path, *, must_exist: bool = False) -> None:
     """Allow only `.safetensors`. Reject `.pkl` and other pickle-backed formats."""
     lowered = path.name.lower()
@@ -2019,6 +2046,11 @@ def ipfs_timeout_s() -> float:
     return max(0.5, value)
 
 
+def ipfs_wall_clock_s() -> float:
+    """Total wall-clock budget for fetching one CID across every gateway."""
+    return float(DEFAULT_IPFS_WALL_CLOCK_S)
+
+
 def ipfs_offline_mode() -> bool:
     flag = os.environ.get("BITAI_IPFS_OFFLINE", "").strip().lower()
     dev = os.environ.get("BITAI_DEV", "").strip().lower()
@@ -2084,11 +2116,26 @@ def is_placeholder_cid(cid: str) -> bool:
     return not is_safe_cid(value)
 
 
-def _gateway_timeout(gateway: str) -> tuple[float, float]:
+def _gateway_timeout(gateway: str, remaining_s: Optional[float] = None) -> tuple[float, float]:
     if "127.0.0.1" in gateway or "localhost" in gateway:
-        return (1.5, LOCAL_IPFS_TIMEOUT_S)
-    timeout = ipfs_timeout_s()
-    return (min(5.0, timeout), timeout)
+        connect_s, read_s = 1.5, LOCAL_IPFS_TIMEOUT_S
+    else:
+        timeout = ipfs_timeout_s()
+        connect_s, read_s = min(5.0, timeout), timeout
+    if remaining_s is not None:
+        budget = max(float(remaining_s), 0.1)
+        connect_s = min(connect_s, budget)
+        read_s = min(read_s, budget)
+    return (connect_s, read_s)
+
+
+def _ipfs_deadline_remaining(deadline: float, cid: str) -> float:
+    remaining = float(deadline) - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError(
+            f"IPFS download for {cid} exceeded {ipfs_wall_clock_s():.0f}s wall-clock deadline"
+        )
+    return remaining
 
 
 def ipfs_cache_dir() -> Path:
@@ -2195,7 +2242,7 @@ def _validate_cached_safetensors(path: Path, *, cid: str, limit: int) -> Optiona
         data = path.read_bytes()
         if len(data) != size or len(data) > limit:
             return None
-        assert_safe_safetensors_bytes(data, name=f"cache:{cid}")
+        assert_parsed_safetensors_bytes(data, name=f"cache:{cid}")
         return data
     except (OSError, RuntimeError):
         return None
@@ -2216,7 +2263,7 @@ def write_ipfs_cache(cid: str, payload: bytes) -> None:
     if not is_safe_cid(value):
         return
     try:
-        assert_safe_safetensors_bytes(payload, name=f"ipfs:{value}")
+        assert_parsed_safetensors_bytes(payload, name=f"ipfs:{value}")
     except RuntimeError:
         return
     cache_dir = ipfs_cache_dir()
@@ -2235,12 +2282,20 @@ def write_ipfs_cache(cid: str, payload: bytes) -> None:
             pass
 
 
-def _download_gateway_bytes(url: str, gateway: str, *, cid: str, limit: int) -> bytes:
+def _download_gateway_bytes(
+    url: str,
+    gateway: str,
+    *,
+    cid: str,
+    limit: int,
+    deadline: Optional[float] = None,
+) -> bytes:
     headers = {"User-Agent": IPFS_USER_AGENT, "Accept": "application/octet-stream"}
+    remaining = None if deadline is None else _ipfs_deadline_remaining(deadline, cid)
     with requests.get(
         url,
         stream=True,
-        timeout=_gateway_timeout(gateway),
+        timeout=_gateway_timeout(gateway, remaining),
         headers=headers,
     ) as response:
         if response.status_code == 429:
@@ -2258,12 +2313,16 @@ def _download_gateway_bytes(url: str, gateway: str, *, cid: str, limit: int) -> 
         chunks: list[bytes] = []
         total = 0
         for chunk in response.iter_content(chunk_size=IPFS_CHUNK_BYTES):
+            if deadline is not None:
+                _ipfs_deadline_remaining(deadline, cid)
             if not chunk:
                 continue
             total += len(chunk)
             if total > limit:
                 raise RuntimeError(f"IPFS payload for {cid} exceeds {limit} bytes")
             chunks.append(chunk)
+        if deadline is not None:
+            _ipfs_deadline_remaining(deadline, cid)
         return b"".join(chunks)
 
 
@@ -2278,12 +2337,21 @@ def fetch_ipfs_bytes(cid: str, *, max_bytes: Optional[int] = None) -> bytes:
         LOG.info("loaded IPFS CID %s from local cache", value)
         return cached
     last_error: Optional[Exception] = None
+    deadline = time.monotonic() + ipfs_wall_clock_s()
     for gateway in ipfs_gateways():
+        try:
+            _ipfs_deadline_remaining(deadline, value)
+        except RuntimeError as exc:
+            last_error = exc
+            break
         url = f"{gateway.rstrip('/')}/{value}"
         attempts = 1 + IPFS_429_RETRIES
         for attempt in range(attempts):
             try:
-                payload = _download_gateway_bytes(url, gateway, cid=value, limit=limit)
+                payload = _download_gateway_bytes(
+                    url, gateway, cid=value, limit=limit, deadline=deadline
+                )
+                assert_parsed_safetensors_bytes(payload, name=f"ipfs:{value}")
                 write_ipfs_cache(value, payload)
                 return payload
             except RuntimeError as exc:
@@ -2291,8 +2359,15 @@ def fetch_ipfs_bytes(cid: str, *, max_bytes: Optional[int] = None) -> bytes:
                 if "exceeds" in message:
                     raise
                 last_error = exc
+                if "wall-clock deadline" in message:
+                    raise
                 if "HTTP 429" in message and attempt + 1 < attempts:
                     delay = IPFS_429_BACKOFF_S * (attempt + 1)
+                    remaining = _ipfs_deadline_remaining(deadline, value)
+                    if delay >= remaining:
+                        raise RuntimeError(
+                            f"IPFS download for {value} exceeded {ipfs_wall_clock_s():.0f}s wall-clock deadline"
+                        ) from exc
                     LOG.warning(
                         "IPFS gateway rate-limited %s (attempt %s/%s); retrying in %.2fs",
                         url,
@@ -2312,7 +2387,7 @@ def fetch_ipfs_bytes(cid: str, *, max_bytes: Optional[int] = None) -> bytes:
 def download_ipfs_safetensors(cid: str, dest: Path) -> Path:
     """Fetch a CID, reject unsafe bytes, and write a local `.safetensors` file."""
     payload = fetch_ipfs_bytes(cid)
-    assert_safe_safetensors_bytes(payload, name=f"ipfs:{cid}")
+    assert_parsed_safetensors_bytes(payload, name=f"ipfs:{cid}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(payload)
     assert_safe_model_path(dest, must_exist=True)
@@ -2320,7 +2395,12 @@ def download_ipfs_safetensors(cid: str, dest: Path) -> Path:
     return dest
 
 
-def load_dataset_safetensors(path: Path) -> tuple[torch.Tensor, torch.Tensor]:
+def load_dataset_safetensors(
+    path: Path,
+    *,
+    preserve_label_dtype: bool = True,
+    require_feature_matrix: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
     assert_safe_model_path(path, must_exist=True)
     tensors = load_file(str(path), device="cpu")
     features = next((tensors[key] for key in DATASET_FEATURE_KEYS if key in tensors), None)
@@ -2330,12 +2410,21 @@ def load_dataset_safetensors(path: Path) -> tuple[torch.Tensor, torch.Tensor]:
             "dataset .safetensors must contain feature tensors "
             f"{DATASET_FEATURE_KEYS} and label tensors {DATASET_LABEL_KEYS}"
         )
-    if features.ndim != 2:
+    if require_feature_matrix and features.ndim != 2:
         raise RuntimeError("dataset features must be a 2-D tensor")
-    labels = labels.reshape(-1).to(dtype=torch.int64)
-    if features.size(0) != labels.size(0) or features.size(0) < 1:
+    if features.ndim == 0:
+        raise RuntimeError("dataset features must include a batch dimension")
+    if preserve_label_dtype:
+        labels = labels.contiguous()
+        label_n = int(labels.shape[0]) if labels.ndim >= 1 else 1
+    else:
+        labels = labels.reshape(-1).to(dtype=torch.int64).contiguous()
+        label_n = int(labels.size(0))
+    feature_n = int(features.shape[0]) if features.ndim >= 1 else 1
+    if feature_n != label_n or feature_n < 1:
         raise RuntimeError("dataset feature/label length mismatch")
-    return features.to(dtype=torch.float32).contiguous(), labels.contiguous()
+    features = features.to(dtype=torch.float32)
+    return features.contiguous(), labels
 
 
 def maybe_load_task_model(model: nn.Module, model_cid: str, artifact_dir: Path) -> bool:
@@ -2614,7 +2703,7 @@ def maybe_load_task_dataset(
     dest = artifact_dir / "task_data.safetensors"
     try:
         download_ipfs_safetensors(cid, dest)
-        features, labels = load_dataset_safetensors(dest)
+        features, labels = load_dataset_safetensors(dest, preserve_label_dtype=False)
     except requests.RequestException as exc:
         LOG.warning("IPFS dataset fetch failed (%s); falling back to synthetic data", exc)
         return make_dataset(seed, n=4096, input_dim=input_dim)
@@ -2630,6 +2719,93 @@ def maybe_load_task_dataset(
         )
     LOG.info("loaded task dataset from IPFS CID %s  n=%s", cid, features.size(0))
     return features, labels
+
+
+def maybe_load_universal_dataset(
+    data_cid: str,
+    artifact_dir: Path,
+) -> Optional[tuple[torch.Tensor, torch.Tensor]]:
+    """Load a paid custom-task dataset, preserving original label dtypes."""
+    cid = (data_cid or "").strip()
+    if is_placeholder_cid(cid):
+        return None
+    dest = artifact_dir / "task_data.safetensors"
+    download_ipfs_safetensors(cid, dest)
+    features, labels = load_dataset_safetensors(
+        dest,
+        preserve_label_dtype=True,
+        require_feature_matrix=False,
+    )
+    LOG.info(
+        "loaded paid task dataset from IPFS CID %s  n=%s  label_dtype=%s",
+        cid,
+        int(features.shape[0]),
+        labels.dtype,
+    )
+    return features, labels
+
+
+def universal_param_count(model: nn.Module) -> int:
+    return sum(int(param.numel()) for param in model.parameters())
+
+
+def estimate_universal_training_vram_bytes(param_count: int) -> int:
+    """Estimate training VRAM: 4 bytes/param times weights, grads, and Adam states."""
+    return max(0, int(param_count)) * VRAM_BYTES_PER_PARAM * VRAM_TRAINING_COPIES
+
+
+def available_training_memory_bytes(profile: HardwareProfile) -> Optional[int]:
+    """Return currently usable GPU memory, or a test/profile budget when provided."""
+    if profile.device.type == "cuda" and torch.cuda.is_available():
+        try:
+            free_bytes, _total = torch.cuda.mem_get_info()
+            return int(free_bytes)
+        except Exception:
+            if profile.vram_bytes:
+                return int(profile.vram_bytes)
+            return None
+    if int(profile.vram_bytes or 0) > 0:
+        return int(profile.vram_bytes)
+    return None
+
+
+def _warn_vram_skip(message: str) -> None:
+    LOG.warning(message)
+    if DASHBOARD is not None:
+        DASHBOARD.set_status("VRAM skip")
+
+
+def ensure_universal_vram_budget(model: nn.Module, profile: HardwareProfile) -> None:
+    available = available_training_memory_bytes(profile)
+    if available is None:
+        return
+    required = estimate_universal_training_vram_bytes(universal_param_count(model))
+    usable = int(available * (1.0 - VRAM_SAFETY_MARGIN))
+    if required > usable:
+        message = (
+            f"estimated VRAM {required} bytes exceeds available GPU memory {available} bytes "
+            f"with a {int(VRAM_SAFETY_MARGIN * 100)}% safety margin; skipping round"
+        )
+        _warn_vram_skip(message)
+        raise RuntimeError(message)
+
+
+def is_cuda_oom_error(exc: BaseException) -> bool:
+    oom_type = getattr(torch.cuda, "OutOfMemoryError", None)
+    if oom_type is not None and isinstance(exc, oom_type):
+        return True
+    return "out of memory" in str(exc).lower()
+
+
+def skip_universal_oom_round(profile: HardwareProfile, exc: BaseException) -> None:
+    if profile.device.type == "cuda" or torch.cuda.is_available():
+        try:
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+    message = "CUDA OOM during universal model training; skipping round"
+    _warn_vram_skip(message)
+    raise RuntimeError(message) from exc
 
 
 def local_ipfs_reachable() -> bool:
@@ -3091,13 +3267,27 @@ def train_round(
         fallback=fallback,
     )
     universal = isinstance(model, UniversalSafetensorsModel)
-    model = model.to(profile.device)
+    if universal:
+        ensure_universal_vram_budget(model, profile)
+    try:
+        model = model.to(profile.device)
+    except RuntimeError as exc:
+        if universal and is_cuda_oom_error(exc):
+            skip_universal_oom_round(profile, exc)
+        raise
+    paid_dataset: Optional[tuple[torch.Tensor, torch.Tensor]] = None
+    if universal and not fallback:
+        paid_dataset = maybe_load_universal_dataset(data_cid, artifact_dir)
     if universal:
         optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
         criterion = None
-        features = None
-        labels = None
-        dataset_n = 0
+        if paid_dataset is not None:
+            features, labels = paid_dataset
+            dataset_n = int(features.shape[0])
+        else:
+            features = None
+            labels = None
+            dataset_n = 0
     else:
         optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
         criterion = nn.CrossEntropyLoss()
@@ -3114,7 +3304,16 @@ def train_round(
         model.eval()
         if universal:
             with torch.no_grad():
-                value = float(model.projection_loss().item())
+                if features is not None and labels is not None and dataset_n > 0:
+                    eval_n = min(dataset_n, 256)
+                    value = float(
+                        model.dataset_loss(
+                            features[:eval_n].to(profile.device),
+                            labels[:eval_n].to(profile.device),
+                        ).item()
+                    )
+                else:
+                    value = float(model.projection_loss().item())
             model.train()
             return value
         total = 0.0
@@ -3130,7 +3329,12 @@ def train_round(
         model.train()
         return total / max(count, 1)
 
-    loss_before_f = run_eval()
+    try:
+        loss_before_f = run_eval()
+    except RuntimeError as exc:
+        if universal and is_cuda_oom_error(exc):
+            skip_universal_oom_round(profile, exc)
+        raise
     leaves: list[bytes] = []
     checkpoints: list[dict[str, Any]] = []
     model.train()
@@ -3158,7 +3362,16 @@ def train_round(
             step_started = time.perf_counter()
             try:
                 if universal:
-                    loss = model.projection_loss()
+                    if features is not None and labels is not None and dataset_n > 0:
+                        if sample_cursor >= dataset_n or sample_cursor + micro > dataset_n:
+                            sample_cursor = 0
+                        end = min(sample_cursor + micro, dataset_n)
+                        xb = features[sample_cursor:end].to(profile.device)
+                        yb = labels[sample_cursor:end].to(profile.device)
+                        sample_cursor = end
+                        loss = model.dataset_loss(xb, yb)
+                    else:
+                        loss = model.projection_loss()
                     loss.backward()
                 else:
                     for _accum_i in range(accum):
@@ -3219,6 +3432,8 @@ def train_round(
                     if DEBUG_MODE:
                         LOG.info("step %s/%s loss=%.6f  %.2f it/s  %.3f TFLOPS", step, iterations, last_loss, it_per_s, tflops)
             except RuntimeError as exc:
+                if universal and is_cuda_oom_error(exc):
+                    skip_universal_oom_round(profile, exc)
                 message = str(exc).lower()
                 if "out of memory" not in message or oom_retries >= 6:
                     raise
@@ -3234,7 +3449,12 @@ def train_round(
         if INTENSITY is not None:
             INTENSITY.end_training()
 
-    loss_after_f = run_eval()
+    try:
+        loss_after_f = run_eval()
+    except RuntimeError as exc:
+        if universal and is_cuda_oom_error(exc):
+            skip_universal_oom_round(profile, exc)
+        raise
     if not (loss_after_f == loss_after_f) or loss_after_f in (float("inf"), float("-inf")):
         LOG.warning("eval loss is non-finite after training; treating the round as not improved")
         loss_after_f = loss_before_f

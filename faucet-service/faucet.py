@@ -281,8 +281,9 @@ class ClaimStore:
         self.db_path = Path(db_path)
         ensure_data_dir(self.db_path.parent)
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 30000")
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -376,7 +377,13 @@ class ClaimStore:
             except sqlite3.IntegrityError as exc:
                 raise FaucetError("This math challenge was already used") from exc
 
-    def record_pending_claim(
+    def _rollback_quietly(self) -> None:
+        try:
+            self._conn.rollback()
+        except sqlite3.Error:
+            pass
+
+    def reserve_pending_claim(
         self,
         *,
         wallet: str,
@@ -386,9 +393,35 @@ class ClaimStore:
         created_at: float,
         dest_balance_before: int,
         nonce_before: int,
+        daily_cap_planck: int,
+        ip_cooldown_s: float = IP_COOLDOWN_S,
     ) -> None:
+        """Atomically re-check claim limits and insert a pending row under BEGIN IMMEDIATE."""
+        day_start = datetime.fromtimestamp(created_at, tz=timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).timestamp()
         with self._lock:
             try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                claimed = self._conn.execute(
+                    "SELECT 1 FROM claims WHERE wallet = ?",
+                    (wallet,),
+                ).fetchone()
+                if claimed is not None:
+                    raise FaucetError("This wallet has already claimed from the faucet")
+                last_ip = self._conn.execute(
+                    "SELECT created_at FROM claims WHERE ip = ? ORDER BY created_at DESC LIMIT 1",
+                    (ip,),
+                ).fetchone()
+                if last_ip is not None and created_at - float(last_ip["created_at"]) < float(ip_cooldown_s):
+                    raise FaucetError("This IP address already claimed in the last 24 hours")
+                spent_row = self._conn.execute(
+                    "SELECT COALESCE(SUM(CAST(amount_planck AS INTEGER)), 0) AS total FROM claims WHERE created_at >= ?",
+                    (day_start,),
+                ).fetchone()
+                spent = int(spent_row["total"] if spent_row else 0)
+                if spent + int(amount_planck) > int(daily_cap_planck):
+                    raise FaucetError("Daily faucet cap has been reached")
                 self._conn.execute(
                     """
                     INSERT INTO claims (
@@ -410,7 +443,52 @@ class ClaimStore:
                 )
                 self._conn.commit()
             except sqlite3.IntegrityError as exc:
+                self._rollback_quietly()
                 raise FaucetError("This wallet has already claimed from the faucet") from exc
+            except Exception:
+                self._rollback_quietly()
+                raise
+
+    def record_pending_claim(
+        self,
+        *,
+        wallet: str,
+        ip: str,
+        tier: str,
+        amount_planck: int,
+        created_at: float,
+        dest_balance_before: int,
+        nonce_before: int,
+    ) -> None:
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._conn.execute(
+                    """
+                    INSERT INTO claims (
+                        wallet, ip, tier, amount_planck, block_hash, created_at,
+                        status, dest_balance_before, nonce_before
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                    """,
+                    (
+                        wallet,
+                        ip,
+                        tier,
+                        str(amount_planck),
+                        "",
+                        created_at,
+                        str(dest_balance_before),
+                        str(nonce_before),
+                    ),
+                )
+                self._conn.commit()
+            except sqlite3.IntegrityError as exc:
+                self._rollback_quietly()
+                raise FaucetError("This wallet has already claimed from the faucet") from exc
+            except Exception:
+                self._rollback_quietly()
+                raise
 
     def confirm_claim(self, wallet: str, block_hash: str) -> None:
         with self._lock:
@@ -728,9 +806,11 @@ class FaucetService:
         now = self.clock()
 
         payload = self.challenges.verify(challenge_token, answer)
-        self.store.mark_challenge_used(str(payload["id"]), now)
+        challenge_id = str(payload["id"])
 
         with self._claim_lock:
+            if self.store.challenge_used(challenge_id):
+                raise FaucetError("This math challenge was already used")
             self.reconcile_pending_claims()
             if self.store.wallet_claimed(wallet):
                 raise FaucetError("This wallet has already claimed from the faucet")
@@ -764,7 +844,7 @@ class FaucetService:
                 raise FaucetError("Faucet wallet does not have enough remaining BTAI", 503)
 
             nonce_before = self.chain.account_nonce(self.chain.address)
-            self.store.record_pending_claim(
+            self.store.reserve_pending_claim(
                 wallet=wallet,
                 ip=ip,
                 tier=tier_name,
@@ -772,12 +852,14 @@ class FaucetService:
                 created_at=now,
                 dest_balance_before=existing,
                 nonce_before=nonce_before,
+                daily_cap_planck=btai_to_planck(self.config.daily_cap_btai),
             )
             try:
                 block_hash = self.chain.transfer(wallet, drip_planck)
             except Exception:
                 if self._transfer_landed(wallet, drip_planck, existing):
                     self.store.confirm_claim(wallet, "reconciled")
+                    self.store.mark_challenge_used(challenge_id, now)
                     block_hash = "reconciled"
                 else:
                     try:
@@ -789,6 +871,7 @@ class FaucetService:
                     raise
             else:
                 self.store.confirm_claim(wallet, block_hash)
+                self.store.mark_challenge_used(challenge_id, now)
 
         return {
             "ok": True,
