@@ -264,7 +264,7 @@
           <li class="rounded-xl border border-line/80 px-4 py-3">Initial round reward: 100 BTAI, then a smooth halving every 210,000 rounds.</li>
           <li class="rounded-xl border border-line/80 px-4 py-3">New coins mature for 100 blocks before they can be spent.</li>
           <li class="rounded-xl border border-line/80 px-4 py-3">First 10,000 blocks: miners can join with no bond so the chain can start from zero supply.</li>
-          <li class="rounded-xl border border-line/80 px-4 py-3">After bootstrap, miners post a 1,000 BTAI bond. Up to 1,024 miner slots per round.</li>
+          <li class="rounded-xl border border-line/80 px-4 py-3">After bootstrap, miners post a staged bond. Up to <span id="max-miner-slots-copy">4,096</span> miner slots per round.</li>
         </ul>
       </div>
     </section>
@@ -386,7 +386,7 @@ cd bitai-chain/miner-client</pre>
               <div class="mt-4 space-y-3 text-sm leading-relaxed text-mist">
                 <p>On first launch, <span class="font-mono text-slate-200">./start-miner.sh</span> generates a BTAI wallet offline and shows your public <span class="font-mono text-slate-200">5...</span> address plus a 12-word recovery phrase.</p>
                 <p>Write the 12 words down offline on paper. Never share them, and never paste them into a website or chat. When you have saved the phrase, type <span class="font-mono text-white">START</span> in capital letters. The miner then launches automatically.</p>
-                <p>The default role is <span class="font-mono text-slate-200">--role miner</span> (84% of round rewards). To mine and also validate proofs, run <span class="font-mono text-slate-200">./start-miner.sh --role both</span> (84% + 15%).</p>
+                <p>The default role is <span class="font-mono text-slate-200">--role both</span> (84% miner share plus 15% validator share). Pass <span class="font-mono text-slate-200">--role miner</span> or <span class="font-mono text-slate-200">--role validator</span> to run a single role.</p>
                 <p>Later runs reuse the saved wallet in <span class="font-mono text-slate-200">miner-client/.wallet.env</span> and do not show the recovery phrase again. Keep that file private.</p>
               </div>
             </li>
@@ -1077,7 +1077,8 @@ cargo build --release</pre>
     const UNIT = 10n ** 12n;
     const MAX_SUPPLY = 100_000_000n * UNIT;
     const BLOCKS_PER_ROUND = 50;
-    const MAX_MINER_SLOTS = 1024;
+    const MAX_MINER_SLOTS_FALLBACK = 4096;
+    let MAX_MINER_SLOTS = MAX_MINER_SLOTS_FALLBACK;
     const GENESIS_PROOF = "NYT 22/Dec/2026: U.S. Seizes Second Oil Tanker Off Venezuela";
     const MINER_REWARD_PERCENT = 84n;
     const INITIAL_ROUND_REWARD = 100n * UNIT;
@@ -1534,8 +1535,10 @@ cargo build --release</pre>
       }
       alicePair = null;
       ui.picker.innerHTML = accounts.map((account) => {
-        const name = account.meta.name || shortAddr(account.address);
-        return `<option value="${account.address}">${name} · ${account.meta.source}</option>`;
+        const name = escapeHtml(account.meta.name || shortAddr(account.address));
+        const source = escapeHtml(account.meta.source || "");
+        const address = escapeHtml(account.address);
+        return `<option value="${address}">${name} · ${source}</option>`;
       }).join("");
       ui.pickerWrap.classList.remove("hidden");
       await selectInjectedAccount(accounts[0].address);
@@ -1577,11 +1580,17 @@ cargo build --release</pre>
       if (new TextEncoder().encode(modelCid).length > 128 || new TextEncoder().encode(dataCid).length > 128) {
         throw new Error("Each IPFS CID must be 128 bytes or shorter.");
       }
+      if (!isRealIpfsCid(modelCid) || !isRealIpfsCid(dataCid)) {
+        throw new Error("Model and dataset CIDs must be CIDv0 (Qm...) or CIDv1 (bafy...).");
+      }
       if (!Number.isInteger(epochs) || epochs < 1 || epochs > 50) {
         throw new Error("Training rounds must be a whole number from 1 to 50.");
       }
       const bountyPlanck = toPlanck(bounty);
-      if (BigInt(bountyPlanck) <= 0n) throw new Error("Reward bounty must be greater than 0.");
+      const minBounty = BigInt(epochs) * UNIT;
+      if (BigInt(bountyPlanck) < minBounty) {
+        throw new Error(`Reward bounty must be at least ${epochs} BTAI (1 BTAI per training round).`);
+      }
       return { modelCid, dataCid, tier, epochs, bounty, bountyPlanck };
     }
 
@@ -1616,8 +1625,8 @@ cargo build --release</pre>
           const info = task.unwrap();
           const modelCid = cidToString(info.modelCid);
           const dataCid = cidToString(info.dataCid);
-          const owner = info.owner.isSome ? info.owner.unwrap().toString() : "network fallback";
-          const tier = info.tier.toString();
+          const owner = escapeHtml(info.owner.isSome ? info.owner.unwrap().toString() : "network fallback");
+          const tier = escapeHtml(info.tier.toString());
           const bounty = info.bounty ? formatBtai(info.bounty) : "—";
           const remaining = info.remainingBounty ? formatBtai(info.remainingBounty) : bounty;
           const epochs = info.epochs ? info.epochs.toString() : "0";
@@ -2060,6 +2069,16 @@ cargo build --release</pre>
         } catch {
           liveActiveMiners = asNumber(minerCount);
         }
+        try {
+          const consts = api.consts && api.consts.bitaiPouw;
+          const rawSlots = consts && (consts.maxActiveMiners ?? consts.maxMinerSlots);
+          const slots = asNumber(rawSlots);
+          MAX_MINER_SLOTS = slots > 0 ? slots : MAX_MINER_SLOTS_FALLBACK;
+        } catch {
+          MAX_MINER_SLOTS = MAX_MINER_SLOTS_FALLBACK;
+        }
+        const slotCopy = document.getElementById("max-miner-slots-copy");
+        if (slotCopy) slotCopy.textContent = MAX_MINER_SLOTS.toLocaleString("en-US");
         const finalizedHeader = await api.rpc.chain.getHeader(finalizedHash);
         latestBest = asNumber(header.number);
         latestFinalized = asNumber(finalizedHeader.number);
@@ -2252,7 +2271,7 @@ cargo build --release</pre>
         }
         throw new Error("Enter a block number or a valid SS58 wallet address.");
       } catch (err) {
-        showSearchResult(err.message || "Search failed.", "error");
+        showSearchResult(escapeHtml(err.message || "Search failed."), "error");
       }
     }
 

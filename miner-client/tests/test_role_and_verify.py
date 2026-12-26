@@ -51,6 +51,13 @@ class FakeChain:
         self.api = FakeApi(self.validators)
         self.verify_during_query = False
 
+    def query_map(self, storage: str, params: Optional[list[Any]] = None) -> list[tuple[str, dict[str, Any]]]:
+        if storage == "Validators":
+            return list(self.validators.items())
+        if storage == "Reveals":
+            return []
+        raise AssertionError(f"unexpected query_map {storage}")
+
     def query(self, storage: str, params: Optional[list[Any]] = None) -> Any:
         if storage == "Canary":
             return self.canary
@@ -237,3 +244,39 @@ def test_race_after_jitter_skips_duplicate_submit(
 
     assert chain.submits == []
     assert f"proof for {BOB.ss58_address} already verified by another validator" in caplog.text
+
+
+def test_low_similarity_skips_verify_proof(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    chain = FakeChain()
+    mismatched = dict(REVEAL)
+    mismatched["gradient"] = [0, 1_000_000, 0]
+    chain.reveals[(7, BOB.ss58_address)] = mismatched
+    monkeypatch.setattr(
+        miner,
+        "iter_reveals",
+        lambda _chain, _round: [(BOB.ss58_address, dict(mismatched))],
+    )
+    monkeypatch.setattr(miner.time, "sleep", lambda _seconds: None)
+
+    with caplog.at_level("WARNING", logger="bitai-miner"):
+        miner.validate_round(chain, ALICE, SimpleNamespace(), _state())  # type: ignore[arg-type]
+
+    assert chain.submits == []
+    assert "skipping verify_proof" in caplog.text
+
+
+def test_non_improving_loss_skips_verify_proof(monkeypatch: pytest.MonkeyPatch) -> None:
+    chain = FakeChain()
+    bad_loss = dict(REVEAL)
+    bad_loss["loss_before"] = 10
+    bad_loss["loss_after"] = 10
+    chain.reveals[(7, BOB.ss58_address)] = bad_loss
+    monkeypatch.setattr(
+        miner,
+        "iter_reveals",
+        lambda _chain, _round: [(BOB.ss58_address, dict(bad_loss))],
+    )
+    monkeypatch.setattr(miner.time, "sleep", lambda _seconds: None)
+
+    miner.validate_round(chain, ALICE, SimpleNamespace(), _state())  # type: ignore[arg-type]
+    assert chain.submits == []

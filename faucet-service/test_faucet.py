@@ -19,6 +19,7 @@ from faucet import (
     FaucetError,
     FaucetService,
     SubstrateChain,
+    client_ip,
     create_app,
     validate_ss58_address,
 )
@@ -42,6 +43,8 @@ class FakeChain:
         self.balances: dict[str, int] = {FAUCET: 400 * UNIT}
         self.active_miners = 4
         self.transfers: list[tuple[str, int, str]] = []
+        self.nonce = 0
+        self.fail_miners = False
 
     @property
     def address(self) -> str:
@@ -50,7 +53,12 @@ class FakeChain:
     def free_balance_planck(self, address: str) -> int:
         return int(self.balances.get(address, 0))
 
+    def account_nonce(self, address: str) -> int:
+        return int(self.nonce)
+
     def active_miners_count(self) -> int:
+        if self.fail_miners:
+            raise FaucetError("Unable to read active miner count from the node", 503)
         return int(self.active_miners)
 
     def transfer(self, dest: str, amount_planck: int) -> str:
@@ -58,6 +66,7 @@ class FakeChain:
             raise FaucetError("insufficient faucet balance", 503)
         self.balances[self._address] -= amount_planck
         self.balances[dest] = self.balances.get(dest, 0) + amount_planck
+        self.nonce += 1
         block_hash = "0x" + hashlib.sha256(f"{dest}:{amount_planck}:{len(self.transfers)}".encode()).hexdigest()
         self.transfers.append((dest, amount_planck, block_hash))
         return block_hash
@@ -327,3 +336,75 @@ def test_http_cors_allows_github_pages_and_bitaichain(client: TestClient) -> Non
         )
         assert response.status_code in {200, 204}
         assert response.headers.get("access-control-allow-origin") == origin
+
+
+class _FakeClient:
+    def __init__(self, host: str) -> None:
+        self.host = host
+
+
+class _FakeRequest:
+    def __init__(self, host: str, headers: dict[str, str] | None = None) -> None:
+        self.client = _FakeClient(host)
+        self.headers = headers or {}
+
+
+def test_cf_connecting_ip_trusted_only_from_loopback() -> None:
+    spoofed = _FakeRequest("203.0.113.9", {"CF-Connecting-IP": "198.51.100.1"})
+    assert client_ip(spoofed) == "203.0.113.9"  # type: ignore[arg-type]
+    tunneled = _FakeRequest("127.0.0.1", {"CF-Connecting-IP": "198.51.100.1"})
+    assert client_ip(tunneled) == "198.51.100.1"  # type: ignore[arg-type]
+    ipv6 = _FakeRequest("::1", {"CF-Connecting-IP": "198.51.100.2"})
+    assert client_ip(ipv6) == "198.51.100.2"  # type: ignore[arg-type]
+
+
+def test_pending_claim_recorded_before_transfer(service: FaucetService, chain: FakeChain) -> None:
+    seen: dict[str, bool] = {"pending": False}
+    original = chain.transfer
+
+    def wrapped(dest: str, amount_planck: int) -> str:
+        seen["pending"] = service.store.wallet_claimed(dest)
+        pending = service.store.pending_claims()
+        assert pending and pending[0]["wallet"] == dest
+        return original(dest, amount_planck)
+
+    chain.transfer = wrapped  # type: ignore[method-assign]
+    result = claim(service, ALICE, "miner")
+    assert result["ok"] is True
+    assert seen["pending"] is True
+    assert service.store.pending_claims() == []
+    assert service.store.wallet_claimed(ALICE) is True
+
+
+def test_uncertain_transfer_does_not_double_pay(service: FaucetService, chain: FakeChain) -> None:
+    original = chain.transfer
+
+    def land_then_fail(dest: str, amount_planck: int) -> str:
+        original(dest, amount_planck)
+        raise ConnectionError("websocket dropped after inclusion")
+
+    chain.transfer = land_then_fail  # type: ignore[method-assign]
+    result = claim(service, ALICE, "miner")
+    assert result["ok"] is True
+    assert result["block_hash"] == "reconciled"
+    assert len(chain.transfers) == 1
+    with pytest.raises(FaucetError, match="already claimed"):
+        claim(service, ALICE, "miner", ip="203.0.113.11")
+    assert len(chain.transfers) == 1
+
+
+def test_active_miners_unreadable_returns_503(client: TestClient, chain: FakeChain) -> None:
+    chain.fail_miners = True
+    status = client.get("/status")
+    assert status.status_code == 503
+    challenge = client.get("/challenge")
+    token = challenge.json()["token"]
+    question = challenge.json()["question"]
+    parts = question.replace("What is ", "").replace("?", "").split()
+    left, op, right = int(parts[0]), parts[1], int(parts[2])
+    answer = left + right if op == "+" else left - right
+    claim_resp = client.post(
+        "/claim",
+        json={"address": EVE, "tier": "miner", "challenge_token": token, "answer": answer},
+    )
+    assert claim_resp.status_code == 503

@@ -1,4 +1,4 @@
-"""Baseline bert-tiny caching, offline TinyMLP fallback, consensus match, and output pruning."""
+"""Baseline bert-tiny caching, offline skip of fallback rounds, consensus match, and output pruning."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
 import torch
 from safetensors.torch import save_file
 
@@ -88,7 +89,7 @@ def test_baseline_model_is_cached_once_and_checksum_recorded(tmp_path: Path, mon
     assert downloads["count"] == 1
 
 
-def test_offline_first_run_falls_back_to_tiny_mlp(tmp_path: Path, monkeypatch) -> None:
+def test_offline_first_run_skips_fallback_round(tmp_path: Path, monkeypatch) -> None:
     cache_dir = tmp_path / "ipfs-cache"
     cache_dir.mkdir()
     monkeypatch.setenv("BITAI_IPFS_CACHE", str(cache_dir))
@@ -100,28 +101,27 @@ def test_offline_first_run_falls_back_to_tiny_mlp(tmp_path: Path, monkeypatch) -
     monkeypatch.setattr(miner, "_download_default_baseline_bytes", boom)
     assert miner.ensure_default_baseline_model() is None
 
-    model = miner.resolve_round_model(
-        input_dim=8,
-        hidden=8,
-        layers=1,
-        model_cid="",
-        artifact_dir=tmp_path / "artifacts",
-        seed=b"\x21" * 32,
-        tier="Tier1",
-        fallback=True,
-    )
-    assert isinstance(model, miner.TinyMLP)
+    with pytest.raises(RuntimeError, match="skipping fallback round"):
+        miner.resolve_round_model(
+            input_dim=8,
+            hidden=8,
+            layers=1,
+            model_cid="",
+            artifact_dir=tmp_path / "artifacts",
+            seed=b"\x21" * 32,
+            tier="Tier1",
+            fallback=True,
+        )
 
-    result = miner.train_round(
-        _cpu_profile(),
-        b"\x21" * 32,
-        2,
-        "Tier1",
-        tmp_path / "offline-train",
-        fallback=True,
-    )
-    saved = miner.read_safetensors_state(result.model_path)
-    assert "net.0.weight" in saved
+    with pytest.raises(RuntimeError, match="skipping fallback round"):
+        miner.train_round(
+            _cpu_profile(),
+            b"\x21" * 32,
+            2,
+            "Tier1",
+            tmp_path / "offline-train",
+            fallback=True,
+        )
     assert not (cache_dir / miner.DEFAULT_BASELINE_MODEL_FILENAME).exists()
 
 

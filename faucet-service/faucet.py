@@ -83,6 +83,8 @@ class ChainClient(Protocol):
 
     def free_balance_planck(self, address: str) -> int: ...
 
+    def account_nonce(self, address: str) -> int: ...
+
     def active_miners_count(self) -> int: ...
 
     def transfer(self, dest: str, amount_planck: int) -> str: ...
@@ -205,12 +207,17 @@ def load_or_create_hmac_secret(data_dir: Path) -> bytes:
     return secret
 
 
+LOOPBACK_PEERS = {"127.0.0.1", "::1"}
+
+
 def client_ip(request: Request) -> str:
-    cf_ip = (request.headers.get("CF-Connecting-IP") or "").strip()
-    if cf_ip:
-        return cf_ip.split(",")[0].strip()
-    if request.client and request.client.host:
-        return request.client.host
+    peer = request.client.host if request.client and request.client.host else ""
+    if peer in LOOPBACK_PEERS:
+        cf_ip = (request.headers.get("CF-Connecting-IP") or "").strip()
+        if cf_ip:
+            return cf_ip.split(",")[0].strip()
+    if peer:
+        return peer
     return "unknown"
 
 
@@ -289,7 +296,10 @@ class ClaimStore:
                     tier TEXT NOT NULL,
                     amount_planck TEXT NOT NULL,
                     block_hash TEXT,
-                    created_at REAL NOT NULL
+                    created_at REAL NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'confirmed',
+                    dest_balance_before TEXT,
+                    nonce_before TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_claims_ip_time ON claims(ip, created_at);
                 CREATE INDEX IF NOT EXISTS idx_claims_time ON claims(created_at);
@@ -300,6 +310,22 @@ class ClaimStore:
                 """
             )
             self._conn.commit()
+            self._migrate_schema()
+
+    def _migrate_schema(self) -> None:
+        columns = {
+            str(row[1])
+            for row in self._conn.execute("PRAGMA table_info(claims)").fetchall()
+        }
+        if "status" not in columns:
+            self._conn.execute(
+                "ALTER TABLE claims ADD COLUMN status TEXT NOT NULL DEFAULT 'confirmed'"
+            )
+        if "dest_balance_before" not in columns:
+            self._conn.execute("ALTER TABLE claims ADD COLUMN dest_balance_before TEXT")
+        if "nonce_before" not in columns:
+            self._conn.execute("ALTER TABLE claims ADD COLUMN nonce_before TEXT")
+        self._conn.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -350,6 +376,73 @@ class ClaimStore:
             except sqlite3.IntegrityError as exc:
                 raise FaucetError("This math challenge was already used") from exc
 
+    def record_pending_claim(
+        self,
+        *,
+        wallet: str,
+        ip: str,
+        tier: str,
+        amount_planck: int,
+        created_at: float,
+        dest_balance_before: int,
+        nonce_before: int,
+    ) -> None:
+        with self._lock:
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO claims (
+                        wallet, ip, tier, amount_planck, block_hash, created_at,
+                        status, dest_balance_before, nonce_before
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                    """,
+                    (
+                        wallet,
+                        ip,
+                        tier,
+                        str(amount_planck),
+                        "",
+                        created_at,
+                        str(dest_balance_before),
+                        str(nonce_before),
+                    ),
+                )
+                self._conn.commit()
+            except sqlite3.IntegrityError as exc:
+                raise FaucetError("This wallet has already claimed from the faucet") from exc
+
+    def confirm_claim(self, wallet: str, block_hash: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE claims
+                SET status = 'confirmed', block_hash = ?
+                WHERE wallet = ? AND status = 'pending'
+                """,
+                (block_hash, wallet),
+            )
+            self._conn.commit()
+
+    def drop_pending_claim(self, wallet: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM claims WHERE wallet = ? AND status = 'pending'",
+                (wallet,),
+            )
+            self._conn.commit()
+
+    def pending_claims(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT wallet, ip, tier, amount_planck, dest_balance_before, nonce_before, created_at
+                FROM claims
+                WHERE status = 'pending'
+                """
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def record_claim(
         self,
         *,
@@ -360,18 +453,16 @@ class ClaimStore:
         block_hash: str,
         created_at: float,
     ) -> None:
-        with self._lock:
-            try:
-                self._conn.execute(
-                    """
-                    INSERT INTO claims (wallet, ip, tier, amount_planck, block_hash, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (wallet, ip, tier, str(amount_planck), block_hash, created_at),
-                )
-                self._conn.commit()
-            except sqlite3.IntegrityError as exc:
-                raise FaucetError("This wallet has already claimed from the faucet") from exc
+        self.record_pending_claim(
+            wallet=wallet,
+            ip=ip,
+            tier=tier,
+            amount_planck=amount_planck,
+            created_at=created_at,
+            dest_balance_before=0,
+            nonce_before=0,
+        )
+        self.confirm_claim(wallet, block_hash)
 
 
 class SubstrateChain:
@@ -379,7 +470,7 @@ class SubstrateChain:
         self.rpc_url = rpc_url
         self.ws_url = rpc_url
         self.keypair = keypair
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._substrate: Optional[SubstrateInterface] = None
 
     @property
@@ -442,7 +533,14 @@ class SubstrateChain:
         free = data.get("free", 0)
         return int(free or 0)
 
+    def account_nonce(self, address: str) -> int:
+        info = self._query("System", "Account", [address]) or {}
+        if not isinstance(info, dict):
+            return 0
+        return int(info.get("nonce") or 0)
+
     def active_miners_count(self) -> int:
+        last_error: Optional[Exception] = None
         for storage in ("ActiveMiners", "MinerCount"):
             try:
                 value = self._query("BitaiPouw", storage)
@@ -450,27 +548,48 @@ class SubstrateChain:
                     return int(value)
             except RPC_RECONNECT_ERRORS:
                 raise
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
                 continue
-        return 0
+        raise FaucetError("Unable to read active miner count from the node", 503) from last_error
+
+    def _submit_transfer(self, dest: str, amount_planck: int) -> str:
+        substrate = self._api()
+        call = substrate.compose_call(
+            call_module="Balances",
+            call_function="transfer_keep_alive",
+            call_params={"dest": dest, "value": int(amount_planck)},
+        )
+        extrinsic = substrate.create_signed_extrinsic(call=call, keypair=self.keypair)
+        receipt = substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
+        if not receipt.is_success:
+            raise FaucetError(receipt.error_message or "Faucet transfer failed", 502)
+        block_hash = receipt.block_hash or ""
+        if not block_hash:
+            raise FaucetError("Transfer submitted but no block hash was returned", 502)
+        return str(block_hash)
 
     def transfer(self, dest: str, amount_planck: int) -> str:
-        def run(substrate: SubstrateInterface) -> str:
-            call = substrate.compose_call(
-                call_module="Balances",
-                call_function="transfer_keep_alive",
-                call_params={"dest": dest, "value": int(amount_planck)},
-            )
-            extrinsic = substrate.create_signed_extrinsic(call=call, keypair=self.keypair)
-            receipt = substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
-            if not receipt.is_success:
-                raise FaucetError(receipt.error_message or "Faucet transfer failed", 502)
-            block_hash = receipt.block_hash or ""
-            if not block_hash:
-                raise FaucetError("Transfer submitted but no block hash was returned", 502)
-            return str(block_hash)
-
-        return self._call_rpc(run)
+        with self._lock:
+            nonce_before = self.account_nonce(self.address)
+            dest_before = self.free_balance_planck(dest)
+            try:
+                return self._submit_transfer(dest, amount_planck)
+            except RPC_RECONNECT_ERRORS as exc:
+                LOG.warning("Faucet transfer RPC failed (%s); reconciling before any retry", exc)
+                self._close_stale_socket()
+                self._connect()
+                nonce_after = self.account_nonce(self.address)
+                dest_after = self.free_balance_planck(dest)
+                if dest_after >= dest_before + int(amount_planck):
+                    LOG.warning("Transfer already landed for %s; skipping retry", dest)
+                    return "reconciled"
+                if nonce_after > nonce_before:
+                    raise FaucetError(
+                        "Transfer status uncertain after reconnect; refusing to retry",
+                        502,
+                    ) from exc
+                return self._submit_transfer(dest, amount_planck)
 
 
 class ChallengeService:
@@ -577,6 +696,30 @@ class FaucetService:
     def issue_challenge(self) -> dict[str, Any]:
         return self.challenges.issue()
 
+    def _transfer_landed(self, wallet: str, amount_planck: int, dest_before: int) -> bool:
+        try:
+            return self.chain.free_balance_planck(wallet) >= dest_before + int(amount_planck)
+        except Exception:
+            return False
+
+    def reconcile_pending_claims(self) -> None:
+        for row in self.store.pending_claims():
+            wallet = str(row["wallet"])
+            amount = int(row["amount_planck"])
+            dest_before = int(row.get("dest_balance_before") or 0)
+            nonce_before = int(row.get("nonce_before") or 0)
+            if self._transfer_landed(wallet, amount, dest_before):
+                self.store.confirm_claim(wallet, "reconciled")
+                continue
+            try:
+                nonce_after = self.chain.account_nonce(self.chain.address)
+            except Exception:
+                continue
+            if nonce_after > nonce_before:
+                # Nonce moved but destination was not credited: keep pending, never retry.
+                continue
+            self.store.drop_pending_claim(wallet)
+
     def claim(self, *, address: str, tier: str, challenge_token: str, answer: Any, ip: str) -> dict[str, Any]:
         wallet = validate_ss58_address(address)
         tier_name = (tier or "").strip().lower()
@@ -588,6 +731,7 @@ class FaucetService:
         self.store.mark_challenge_used(str(payload["id"]), now)
 
         with self._claim_lock:
+            self.reconcile_pending_claims()
             if self.store.wallet_claimed(wallet):
                 raise FaucetError("This wallet has already claimed from the faucet")
 
@@ -619,15 +763,32 @@ class FaucetService:
             if faucet_balance < drip_planck + FEE_RESERVE_PLANCK:
                 raise FaucetError("Faucet wallet does not have enough remaining BTAI", 503)
 
-            block_hash = self.chain.transfer(wallet, drip_planck)
-            self.store.record_claim(
+            nonce_before = self.chain.account_nonce(self.chain.address)
+            self.store.record_pending_claim(
                 wallet=wallet,
                 ip=ip,
                 tier=tier_name,
                 amount_planck=drip_planck,
-                block_hash=block_hash,
                 created_at=now,
+                dest_balance_before=existing,
+                nonce_before=nonce_before,
             )
+            try:
+                block_hash = self.chain.transfer(wallet, drip_planck)
+            except Exception:
+                if self._transfer_landed(wallet, drip_planck, existing):
+                    self.store.confirm_claim(wallet, "reconciled")
+                    block_hash = "reconciled"
+                else:
+                    try:
+                        nonce_after = self.chain.account_nonce(self.chain.address)
+                    except Exception:
+                        nonce_after = nonce_before + 1
+                    if nonce_after <= nonce_before:
+                        self.store.drop_pending_claim(wallet)
+                    raise
+            else:
+                self.store.confirm_claim(wallet, block_hash)
 
         return {
             "ok": True,

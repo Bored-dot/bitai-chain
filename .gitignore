@@ -6,6 +6,8 @@
 /miner-client/.env
 /miner-client/.wallet.env
 /miner-client/.wallet.env.tmp
+.wallet.env*
+**/.wallet.env*
 /miner-client/.venv/
 /miner-client/.tmp/
 /miner-client/.node.log
@@ -39,7 +41,11 @@ _verify_task.py
 
 # Faucet signing secret, local claim DB, and virtualenv
 /faucet-service/.faucet.env
+.faucet.env*
+**/.faucet.env*
 /faucet-service/.venv/
 /faucet-service/.pytest_cache/
 .faucet.env
+!/faucet-service/.faucet.env.example
+!.faucet.env.example
 !/faucet-service/.faucet.env.example

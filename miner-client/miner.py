@@ -82,6 +82,7 @@ LOSS_SCALE = 1_000_000_000
 GRAD_SCALE = 1_000_000
 SIMILARITY_THRESHOLD_PPM = 995_000
 SIMILARITY_SCALE = 1_000_000
+ROUND_ABORT_ELAPSED_BLOCKS = 46  # abort when current_block >= round_start + 46
 VERIFY_JITTER_MIN_S = 0.1
 VERIFY_JITTER_MAX_S = 1.2
 SS58_FORMAT = 42
@@ -762,6 +763,49 @@ def normalize_intensity(value: Optional[str]) -> str:
 
 def remaining_blocks_in_round(block_number: int) -> int:
     return BLOCKS_PER_ROUND - (int(block_number) % BLOCKS_PER_ROUND)
+
+
+def round_too_late_to_start(block_number: int, round_start: int) -> bool:
+    """True when fewer than 4 blocks remain before the 50-block settlement."""
+    return int(block_number) >= int(round_start) + ROUND_ABORT_ELAPSED_BLOCKS
+
+
+def enable_consensus_determinism() -> None:
+    """Force deterministic kernels so GPU and CPU gradient sketches can match."""
+    torch.use_deterministic_algorithms(True, warn_only=True)
+    if hasattr(torch.backends, "cudnn"):
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+
+
+def is_transport_error(exc: BaseException) -> bool:
+    """True for WebSocket / socket failures that should trigger one reconnect."""
+    transport_types: tuple[type[BaseException], ...] = (
+        BrokenPipeError,
+        ConnectionResetError,
+        ConnectionAbortedError,
+        ConnectionError,
+        TimeoutError,
+        OSError,
+    )
+    try:
+        from websocket import WebSocketException
+
+        transport_types = transport_types + (WebSocketException,)
+    except ImportError:
+        pass
+    if isinstance(exc, transport_types):
+        return True
+    if isinstance(exc, SubstrateRequestException):
+        cause = exc.__cause__ or exc.__context__
+        if cause is not None and cause is not exc and is_transport_error(cause):
+            return True
+        text = str(exc).lower()
+        return any(
+            token in text
+            for token in ("websocket", "connection", "broken pipe", "timed out", "timeout", "closed", "reset")
+        )
+    return False
 
 
 class IntensityController:
@@ -2463,7 +2507,7 @@ def ensure_default_baseline_model() -> Optional[Path]:
     try:
         payload = _download_default_baseline_bytes()
     except (RuntimeError, requests.RequestException, OSError) as exc:
-        LOG.warning("default baseline Hugging Face model unavailable (%s); using TinyMLP", exc)
+        LOG.warning("default baseline Hugging Face model unavailable (%s); skipping fallback round", exc)
         return None
     digest = hashlib.sha256(payload).hexdigest()
     tmp_path = dest.with_name(dest.name + ".tmp")
@@ -2495,7 +2539,7 @@ def load_default_baseline_model(*, seed: bytes, tier: str) -> Optional[Universal
         state = read_safetensors_state(path)
         model = UniversalSafetensorsModel(state, seed=seed, tier=tier)
     except (OSError, RuntimeError) as exc:
-        LOG.warning("cannot load default baseline Hugging Face model (%s); using TinyMLP", exc)
+        LOG.warning("cannot load default baseline Hugging Face model (%s); skipping fallback round", exc)
         return None
     LOG.info(DEFAULT_BASELINE_LOAD_LOG)
     return model
@@ -2518,10 +2562,9 @@ def resolve_round_model(
         baseline = load_default_baseline_model(seed=seed, tier=tier)
         if baseline is not None:
             return baseline
-        LOG.warning(
-            "default baseline Hugging Face model unavailable; falling back to deterministic TinyMLP"
+        raise RuntimeError(
+            "pinned baseline bert-tiny .safetensors unavailable; skipping fallback round"
         )
-        return tiny
     cid = (model_cid or "").strip()
     if is_placeholder_cid(cid):
         LOG.info("using synthetic model weights for placeholder CID %s", cid or "<empty>")
@@ -3031,6 +3074,7 @@ def train_round(
         )
     arch_tier = task_tier if task_tier in TIER_ORDER else profile.tier
     hidden, layers, input_dim, _ = _arch_for_tier(arch_tier)
+    enable_consensus_determinism()
     torch.manual_seed(seed_from_bytes(seed))
     np.random.seed(seed_from_bytes(seed) % (2 ** 32))
     if profile.device.type == "cuda":
@@ -3062,9 +3106,8 @@ def train_round(
 
     micro = max(1, profile.micro_batch)
     accum = max(1, profile.accum_steps)
-    # Universal checkpoints must match across miner/validator hardware, so keep
-    # the projection trainer in float32 without autocast.
-    use_amp = (not universal) and profile.mixed_precision and profile.device.type == "cuda"
+    # Consensus-checked sketches must match across GPU/CPU validators, so AMP stays off.
+    use_amp = False
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
     def run_eval() -> float:
@@ -3311,16 +3354,54 @@ class ChainClient:
             return self.connect()
         return self.substrate
 
+    def close(self) -> None:
+        substrate = self.substrate
+        self.substrate = None
+        if substrate is None:
+            return
+        close = getattr(substrate, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+
+    def reconnect(self, timeout_s: float = 30.0) -> SubstrateInterface:
+        LOG.warning("reconnecting miner RPC to %s", self.url)
+        self.close()
+        return self.connect(timeout_s=timeout_s, quiet=True)
+
+    def run(self, fn: Callable[[SubstrateInterface], Any], *, retry: bool = True) -> Any:
+        try:
+            return fn(self.api)
+        except Exception as exc:  # noqa: BLE001
+            if not retry or not is_transport_error(exc):
+                raise
+            LOG.warning("RPC transport failed (%s); reconnecting once", exc)
+            self.reconnect()
+            return fn(self.api)
+
     def query(self, storage: str, params: Optional[list[Any]] = None) -> Any:
-        result = self.api.query(self.pallet, storage, params or [])
-        return unwrap(result)
+        def _query(substrate: SubstrateInterface) -> Any:
+            return unwrap(substrate.query(self.pallet, storage, params or []))
+
+        return self.run(_query)
+
+    def query_map(self, storage: str, params: Optional[list[Any]] = None) -> Any:
+        def _query_map(substrate: SubstrateInterface) -> Any:
+            return substrate.query_map(self.pallet, storage, params or [])
+
+        return self.run(_query_map)
 
     def block_number(self) -> int:
-        header = self.api.get_block_header()
-        number = header["header"]["number"]
-        if isinstance(number, str):
-            return int(number, 16) if number.startswith("0x") else int(number)
-        return int(number)
+        def _header(substrate: SubstrateInterface) -> int:
+            header = substrate.get_block_header()
+            number = header["header"]["number"]
+            if isinstance(number, str):
+                return int(number, 16) if number.startswith("0x") else int(number)
+            return int(number)
+
+        return self.run(_header)
 
     def wait_for_block_after(self, block: int, timeout_s: float = 90.0) -> int:
         deadline = time.time() + timeout_s
@@ -3333,7 +3414,9 @@ class ChainClient:
 
     def account_is_open(self, address: str) -> bool:
         try:
-            info = unwrap(self.api.query("System", "Account", [address]))
+            info = unwrap(
+                self.run(lambda substrate: substrate.query("System", "Account", [address]))
+            )
         except Exception:
             return False
         if not isinstance(info, dict):
@@ -3343,21 +3426,26 @@ class ChainClient:
         return providers > 0 or sufficients > 0
 
     def account_balance(self, address: str) -> dict[str, int]:
-        info = unwrap(self.api.query("System", "Account", [address]))
+        info = unwrap(
+            self.run(lambda substrate: substrate.query("System", "Account", [address]))
+        )
         return parse_account_balance(info)
 
     def submit_unsigned(self, call_function: str, params: dict[str, Any]) -> Any:
-        call = self.api.compose_call(
-            call_module=self.pallet,
-            call_function=call_function,
-            call_params=params,
-        )
-        extrinsic = self.api.create_unsigned_extrinsic(call=call)
-        receipt = self.api.submit_extrinsic(extrinsic, wait_for_inclusion=True)
-        if receipt.is_success:
-            LOG.info("%s included in block %s", call_function, receipt.block_hash)
-            return receipt
-        raise RuntimeError(f"{call_function} failed: {receipt.error_message}")
+        def _submit(substrate: SubstrateInterface) -> Any:
+            call = substrate.compose_call(
+                call_module=self.pallet,
+                call_function=call_function,
+                call_params=params,
+            )
+            extrinsic = substrate.create_unsigned_extrinsic(call=call)
+            receipt = substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
+            if receipt.is_success:
+                LOG.info("%s included in block %s", call_function, receipt.block_hash)
+                return receipt
+            raise RuntimeError(f"{call_function} failed: {receipt.error_message}")
+
+        return self.run(_submit)
 
     def submit(self, keypair: Keypair, call_function: str, params: dict[str, Any]) -> Any:
         last_error: Optional[Exception] = None
@@ -3368,13 +3456,16 @@ class ChainClient:
             variants.append(alt)
         for variant in variants:
             try:
-                call = self.api.compose_call(
-                    call_module=self.pallet,
-                    call_function=call_function,
-                    call_params=variant,
-                )
-                extrinsic = self.api.create_signed_extrinsic(call=call, keypair=keypair)
-                receipt = self.api.submit_extrinsic(extrinsic, wait_for_inclusion=True)
+                def _submit(substrate: SubstrateInterface, call_params: dict[str, Any] = variant) -> Any:
+                    call = substrate.compose_call(
+                        call_module=self.pallet,
+                        call_function=call_function,
+                        call_params=call_params,
+                    )
+                    extrinsic = substrate.create_signed_extrinsic(call=call, keypair=keypair)
+                    return substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
+
+                receipt = self.run(_submit)
                 if receipt.is_success:
                     if call_function in {"reveal_proof", "verify_proof"}:
                         ui_accepted("%s included in block %s", call_function, receipt.block_hash)
@@ -3388,17 +3479,22 @@ class ChainClient:
         raise RuntimeError(str(last_error))
 
     def rpc_result(self, method: str, params: Optional[list[Any]] = None) -> Any:
-        response = self.api.rpc_request(method, params or [])
-        if isinstance(response, dict) and "error" in response and response.get("result") is None:
-            raise RuntimeError(f"{method} failed: {response['error']}")
-        if isinstance(response, dict) and "result" in response:
-            return unwrap(response["result"])
-        return unwrap(response)
+        def _rpc(substrate: SubstrateInterface) -> Any:
+            response = substrate.rpc_request(method, params or [])
+            if isinstance(response, dict) and "error" in response and response.get("result") is None:
+                raise RuntimeError(f"{method} failed: {response['error']}")
+            if isinstance(response, dict) and "result" in response:
+                return unwrap(response["result"])
+            return unwrap(response)
+
+        return self.run(_rpc)
 
     def max_miner_slots(self) -> int:
         for constant in ("MaxActiveMiners", "MaxMinerSlots"):
             try:
-                value = unwrap(self.api.get_constant(self.pallet, constant))
+                value = unwrap(
+                    self.run(lambda substrate, name=constant: substrate.get_constant(self.pallet, name))
+                )
                 slots = int(value or 0)
                 if slots > 0:
                     return slots
@@ -3408,7 +3504,7 @@ class ChainClient:
 
     def count_round_commits(self, round_index: int) -> Optional[int]:
         try:
-            mapped = self.api.query_map(self.pallet, "Commits", [round_index])
+            mapped = self.query_map("Commits", [round_index])
         except Exception:
             return None
         count = 0
@@ -3488,7 +3584,9 @@ class ChainClient:
 
     def miner_info(self, address: str) -> Optional[dict[str, Any]]:
         # commit_proof reads BitaiPouw.Miners (MinerInfo). OpenedMinerAccounts is not registration.
-        info = unwrap(self.api.query(self.pallet, MINERS_STORAGE, [address]))
+        info = unwrap(
+            self.run(lambda substrate: substrate.query(self.pallet, MINERS_STORAGE, [address]))
+        )
         return info if isinstance(info, dict) else None
 
     def remaining_blocks(self, block: int) -> int:
@@ -3742,7 +3840,9 @@ SESSION_KEY_SETUP_LOGGED: set[str] = set()
 
 def validator_has_session_keys(chain: ChainClient, address: str) -> bool:
     try:
-        keys = unwrap(chain.api.query("Session", "NextKeys", [address]))
+        keys = unwrap(
+            chain.run(lambda substrate: substrate.query("Session", "NextKeys", [address]))
+        )
     except Exception:
         return False
     return bool(keys)
@@ -3882,13 +3982,16 @@ def submit_register_miner(chain: ChainClient, keypair: Keypair, tier: str) -> An
     address = keypair.ss58_address
     for index, params in enumerate(variants):
         try:
-            call = chain.api.compose_call(
-                call_module=chain.pallet,
-                call_function="register_miner",
-                call_params=params,
-            )
-            extrinsic = chain.api.create_signed_extrinsic(call=call, keypair=keypair)
-            receipt = chain.api.submit_extrinsic(extrinsic, wait_for_inclusion=True)
+            def _register(substrate: SubstrateInterface, call_params: dict[str, Any] = params) -> Any:
+                call = substrate.compose_call(
+                    call_module=chain.pallet,
+                    call_function="register_miner",
+                    call_params=call_params,
+                )
+                extrinsic = substrate.create_signed_extrinsic(call=call, keypair=keypair)
+                return substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
+
+            receipt = chain.run(_register)
         except (SubstrateRequestException, ValueError, TypeError) as exc:
             last_error = exc
             last_message = extrinsic_error_message(exc=exc)
@@ -4102,7 +4205,7 @@ def reveal_is_verified(chain: ChainClient, round_index: int, address: str) -> bo
 
 def count_active_validators(chain: ChainClient) -> Optional[int]:
     try:
-        mapped = chain.api.query_map(chain.pallet, "Validators")
+        mapped = chain.query_map("Validators")
     except Exception as exc:  # noqa: BLE001
         if DEBUG_MODE:
             LOG.debug("cannot count validators: %s", exc)
@@ -4165,8 +4268,14 @@ def mine_one_round(
         INTENSITY.set_remaining_blocks(remaining)
     if DASHBOARD is not None:
         DASHBOARD.set_chain(state["round"], state["block"], state.get("difficulty"))
-    if remaining < 3:
-        LOG.info("too few blocks left in the round (%s), waiting for the next one", remaining)
+    round_start = int(state.get("round_start") or 0)
+    if remaining < 4 or round_too_late_to_start(int(state["block"]), round_start):
+        LOG.info(
+            "too few blocks left in the round (%s, block %s, start %s), waiting for the next one",
+            remaining,
+            state["block"],
+            round_start,
+        )
         if DASHBOARD is not None:
             DASHBOARD.set_status("Waiting for next round")
         if INTENSITY is not None:
@@ -4317,24 +4426,26 @@ def mine_one_round(
     if DASHBOARD is not None:
         DASHBOARD.set_status("Submitting commit")
     if not already_committed(chain, state["round"], keypair.ss58_address):
-        commit_block = chain.block_number()
         try:
             chain.submit(keypair, "commit_proof", {"commitment": hex_of(commitment)})
         except Exception as exc:  # noqa: BLE001
-            if not is_not_miner_error(exc):
+            if already_committed(chain, state["round"], keypair.ss58_address):
+                LOG.info("commit_proof landed despite transport error: %s", exc)
+            elif not is_not_miner_error(exc):
                 raise
-            LOG.warning("commit_proof failed: NotMiner; registering miner and retrying once")
-            ensure_registered_miner(chain, keypair, profile.tier, bool(state.get("bond_required")))
-            chain.submit(keypair, "commit_proof", {"commitment": hex_of(commitment)})
-        LOG.info("commit_proof submitted in block %s", commit_block)
-    else:
-        commit_record = chain.query("Commits", [state["round"], keypair.ss58_address]) or {}
-        commit_block = int(commit_record.get("block", chain.block_number()))
-        LOG.info("commit already exists from block %s", commit_block)
+            else:
+                LOG.warning("commit_proof failed: NotMiner; registering miner and retrying once")
+                ensure_registered_miner(chain, keypair, profile.tier, bool(state.get("bond_required")))
+                chain.submit(keypair, "commit_proof", {"commitment": hex_of(commitment)})
+    commit_record = chain.query("Commits", [state["round"], keypair.ss58_address]) or {}
+    commit_block = int(commit_record.get("block", chain.block_number()))
+    LOG.info("commit_proof included in block %s", commit_block)
 
     if DASHBOARD is not None:
         DASHBOARD.set_status("Waiting to reveal")
     reveal_block = chain.wait_for_block_after(commit_block)
+    if reveal_block <= commit_block:
+        reveal_block = chain.wait_for_block_after(commit_block)
     latest = chain.round_state()
     if latest["round"] != state["round"]:
         LOG.warning("round closed before reveal_proof")
@@ -4381,7 +4492,7 @@ def mine_one_round(
 def iter_reveals(chain: ChainClient, round_index: int) -> list[tuple[str, dict[str, Any]]]:
     found: list[tuple[str, dict[str, Any]]] = []
     try:
-        mapped = chain.api.query_map(chain.pallet, "Reveals", [round_index])
+        mapped = chain.query_map("Reveals", [round_index])
     except Exception as exc:  # noqa: BLE001
         LOG.warning("cannot read Reveals: %s", exc)
         return found
@@ -4408,6 +4519,14 @@ def verify_canary_if_needed(
     if voted:
         return
     # Honest validators attest an independent recomputed gradient; copying the canary is slashed.
+    canary_gradient = flatten_gradient((canary or {}).get("gradient"))
+    canary_similarity = cosine_similarity_ppm(gradient, canary_gradient) if canary_gradient else 0
+    if canary_similarity >= SIMILARITY_THRESHOLD_PPM:
+        LOG.warning(
+            "local gradient matches the canary (%s ppm); refusing verify_canary to avoid a slash",
+            canary_similarity,
+        )
+        return
     LOG.info(
         "canary round %s loss %s -> %s, submitting independent gradient sketch",
         state["round"],
@@ -4483,6 +4602,16 @@ def validate_round(
             if loss_after >= loss_before:
                 similarity = 0
             LOG.info("cosine similarity = %s ppm (threshold %s)", similarity, SIMILARITY_THRESHOLD_PPM)
+            if similarity < SIMILARITY_THRESHOLD_PPM or loss_after >= loss_before:
+                LOG.warning(
+                    "skipping verify_proof for %s: similarity=%s ppm loss %s -> %s",
+                    miner,
+                    similarity,
+                    loss_before,
+                    loss_after,
+                )
+                attempted.add(key)
+                continue
             if apply_jitter:
                 delay = proof_verify_jitter_seconds(keypair.ss58_address, str(miner), round_index)
                 LOG.debug("verify jitter %.3fs before checking miner %s", delay, miner)
@@ -4498,12 +4627,9 @@ def validate_round(
                     {"miner": miner, "gradient": bounded_vec_param(trained_local.gradient)},
                 )
                 attempted.add(key)
-                if similarity >= SIMILARITY_THRESHOLD_PPM:
-                    ui_accepted("validator accepted proof from %s  similarity=%s ppm", miner, similarity)
-                    if DASHBOARD is not None:
-                        DASHBOARD.note_accepted(round_index, "validator")
-                else:
-                    LOG.warning("validator rejected proof from %s  similarity=%s ppm", miner, similarity)
+                ui_accepted("validator accepted proof from %s  similarity=%s ppm", miner, similarity)
+                if DASHBOARD is not None:
+                    DASHBOARD.note_accepted(round_index, "validator")
             except Exception as exc:  # noqa: BLE001
                 if reveal_is_verified(chain, round_index, str(miner)):
                     LOG.info("proof for %s already verified by another validator", miner)
@@ -4558,7 +4684,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--dev",
         action="store_true",
-        help="Local development mode: skip public IPFS gateways; baseline rounds use a cached bert-tiny checkpoint or TinyMLP when offline",
+        help="Local development mode: skip public IPFS gateways; baseline rounds use a cached bert-tiny checkpoint and skip the round when it is unavailable",
     )
     parser.add_argument(
         "--unregister-validator",
@@ -4909,10 +5035,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                 else:
                     LOG.warning("error in loop: %s", exc)
                 time.sleep(4)
-                message = str(exc).lower()
-                if any(token in message for token in ("connect", "websocket", "timeout", "closed")):
+                if is_transport_error(exc):
                     try:
-                        chain.connect(timeout_s=30)
+                        chain.reconnect(timeout_s=30)
                     except Exception:
                         pass
     except KeyboardInterrupt:
