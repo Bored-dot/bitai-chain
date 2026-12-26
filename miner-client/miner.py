@@ -1984,6 +1984,34 @@ def assert_safe_model_path(path: Path, *, must_exist: bool = False) -> None:
         assert_safe_safetensors_bytes(path.read_bytes(), name=path.name)
 
 
+def atomic_temp_path(path: Path) -> Path:
+    """Return a process-unique sibling temp path: `<target>.<pid>.tmp`."""
+    dest = Path(path)
+    return dest.with_name(f"{dest.name}.{os.getpid()}.tmp")
+
+
+def atomic_write_bytes(path: Path, payload: bytes) -> Path:
+    """Write bytes to a unique temp file and atomically replace the destination.
+
+    Never truncate an existing target in place: another miner.py instance may
+    already have that inode mmap-ed through safetensors.
+    """
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = atomic_temp_path(dest)
+    try:
+        tmp_path.write_bytes(payload)
+        os.replace(tmp_path, dest)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+    return dest
+
+
 def save_model_safetensors(model: nn.Module, path: Path) -> None:
     assert_safe_model_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1992,7 +2020,17 @@ def save_model_safetensors(model: nn.Module, path: Path) -> None:
     else:
         raw = model.state_dict()
     tensors = {k: v.detach().cpu().contiguous() for k, v in raw.items()}
-    save_file(tensors, str(path))
+    tmp_path = atomic_temp_path(path)
+    try:
+        save_file(tensors, str(tmp_path))
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
     assert_safe_model_path(path, must_exist=True)
 
 
@@ -2175,9 +2213,7 @@ def export_round_output_safetensors(model_path: Path, *, round_index: int, accou
     dest.parent.mkdir(parents=True, exist_ok=True)
     payload = model_path.read_bytes()
     assert_safe_safetensors_bytes(payload, name=dest.name)
-    tmp_path = dest.with_name(dest.name + ".tmp")
-    tmp_path.write_bytes(payload)
-    tmp_path.replace(dest)
+    atomic_write_bytes(dest, payload)
     assert_safe_model_path(dest, must_exist=True)
     LOG.info("exported trained weights to %s", dest)
     prune_round_outputs()
@@ -2266,20 +2302,11 @@ def write_ipfs_cache(cid: str, payload: bytes) -> None:
         assert_parsed_safetensors_bytes(payload, name=f"ipfs:{value}")
     except RuntimeError:
         return
-    cache_dir = ipfs_cache_dir()
     dest = ipfs_cache_path(value)
-    tmp_path = dest.with_name(dest.name + ".tmp")
     try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        tmp_path.write_bytes(payload)
-        tmp_path.replace(dest)
+        atomic_write_bytes(dest, payload)
     except OSError as exc:
         LOG.warning("cannot write IPFS cache for %s: %s", value, exc)
-        try:
-            if tmp_path.exists():
-                tmp_path.unlink()
-        except OSError:
-            pass
 
 
 def _download_gateway_bytes(
@@ -2388,8 +2415,7 @@ def download_ipfs_safetensors(cid: str, dest: Path) -> Path:
     """Fetch a CID, reject unsafe bytes, and write a local `.safetensors` file."""
     payload = fetch_ipfs_bytes(cid)
     assert_parsed_safetensors_bytes(payload, name=f"ipfs:{cid}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(payload)
+    atomic_write_bytes(dest, payload)
     assert_safe_model_path(dest, must_exist=True)
     write_ipfs_cache(cid, payload)
     return dest
@@ -2477,10 +2503,7 @@ def _read_recorded_baseline_sha256() -> str:
 
 def _write_recorded_baseline_sha256(digest: str) -> None:
     path = default_baseline_checksum_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(path.name + ".tmp")
-    tmp_path.write_text(digest.lower() + "\n", encoding="utf-8")
-    tmp_path.replace(path)
+    atomic_write_bytes(path, (digest.lower() + "\n").encode("utf-8"))
 
 
 def _baseline_file_sha256(path: Path) -> str:
@@ -2599,16 +2622,14 @@ def ensure_default_baseline_model() -> Optional[Path]:
         LOG.warning("default baseline Hugging Face model unavailable (%s); skipping fallback round", exc)
         return None
     digest = hashlib.sha256(payload).hexdigest()
-    tmp_path = dest.with_name(dest.name + ".tmp")
     try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path.write_bytes(payload)
-        tmp_path.replace(dest)
+        atomic_write_bytes(dest, payload)
         _write_recorded_baseline_sha256(digest)
         _make_baseline_readonly(dest)
         assert_safe_model_path(dest, must_exist=True)
     except (OSError, RuntimeError) as exc:
         LOG.warning("cannot cache default baseline model: %s", exc)
+        tmp_path = atomic_temp_path(dest)
         try:
             if tmp_path.exists():
                 tmp_path.unlink()
