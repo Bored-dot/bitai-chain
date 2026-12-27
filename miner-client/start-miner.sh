@@ -249,7 +249,24 @@ fi
 
 # shellcheck disable=SC1091
 source "$VENV_DIR/bin/activate"
-python -m pip install --upgrade pip -q
+
+REQ_HASH_FILE="$VENV_DIR/.req_hash"
+
+requirements_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$ROOT/requirements.txt" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$ROOT/requirements.txt" | awk '{print $1}'
+  else
+    "$PYTHON_BIN" - "$ROOT/requirements.txt" <<'PY'
+import hashlib
+import sys
+from pathlib import Path
+
+print(hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())
+PY
+  fi
+}
 
 install_torch() {
   if command -v nvidia-smi >/dev/null 2>&1; then
@@ -268,9 +285,21 @@ install_torch() {
   fi
 }
 
-install_torch
-python -m pip install -q -r "$ROOT/requirements.txt"
-python -c "import rich, pynvml" >/dev/null
+CURRENT_REQ_HASH="$(requirements_sha256)"
+STORED_REQ_HASH=""
+if [[ -f "$REQ_HASH_FILE" ]]; then
+  STORED_REQ_HASH="$(tr -d '[:space:]' < "$REQ_HASH_FILE" || true)"
+fi
+
+if [[ -n "$CURRENT_REQ_HASH" && "$STORED_REQ_HASH" == "$CURRENT_REQ_HASH" ]]; then
+  echo "requirements.txt unchanged ($CURRENT_REQ_HASH); skipping pip install."
+else
+  python -m pip install --upgrade pip -q
+  install_torch
+  python -m pip install -q -r "$ROOT/requirements.txt"
+  python -c "import rich, pynvml" >/dev/null
+  printf '%s\n' "$CURRENT_REQ_HASH" > "$REQ_HASH_FILE"
+fi
 
 rpc_host_port() {
   python - "$URL" <<'PY'

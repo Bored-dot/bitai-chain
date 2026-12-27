@@ -12,6 +12,7 @@ set "MINER_DIR=%REPO_ROOT%\miner-client"
 set "VENV_DIR=%MINER_DIR%\.venv"
 set "VENV_PY=%VENV_DIR%\Scripts\python.exe"
 set "REQ_FILE=%MINER_DIR%\requirements.txt"
+set "REQ_HASH_FILE=%VENV_DIR%\.req_hash"
 set "WALLET_FILE=%MINER_DIR%\.wallet.env"
 set "VALIDATOR_FILE=%MINER_DIR%\.validator.env"
 set "PUBLIC_URL=wss://rpc.bitaichain.org"
@@ -43,8 +44,15 @@ if "%CHECK_ONLY%"=="1" (
 call :auto_update
 call :ensure_venv
 if errorlevel 1 goto :fail
-call :install_torch_and_requirements
-if errorlevel 1 goto :fail
+call :requirements_unchanged
+if not errorlevel 1 (
+  echo requirements.txt unchanged; skipping pip install.
+) else (
+  call :install_torch_and_requirements
+  if errorlevel 1 goto :fail
+  call :write_req_hash
+  if errorlevel 1 goto :fail
+)
 call :choose_role
 if errorlevel 1 goto :fail
 call :ensure_wallet
@@ -170,6 +178,32 @@ if errorlevel 1 (
 if errorlevel 1 (
   echo CUDA PyTorch install failed. Check your NVIDIA driver and internet connection.
   echo The launcher will not fall back to a silent CPU-only install on an NVIDIA GPU.
+  exit /b 1
+)
+exit /b 0
+
+:requirements_sha256
+set "CURRENT_HASH="
+for /f "usebackq delims=" %%H in (`"%VENV_PY%" -c "import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())" "%REQ_FILE%"`) do set "CURRENT_HASH=%%H"
+if not defined CURRENT_HASH exit /b 1
+exit /b 0
+
+:requirements_unchanged
+if not exist "%VENV_PY%" exit /b 1
+if not exist "%REQ_FILE%" exit /b 1
+if not exist "%REQ_HASH_FILE%" exit /b 1
+"%VENV_PY%" -c "from pathlib import Path; import hashlib, sys; req=Path(sys.argv[1]); stored=Path(sys.argv[2]); current=hashlib.sha256(req.read_bytes()).hexdigest(); sys.exit(0 if stored.is_file() and stored.read_text(encoding='utf-8').strip()==current else 1)" "%REQ_FILE%" "%REQ_HASH_FILE%"
+exit /b %ERRORLEVEL%
+
+:write_req_hash
+call :requirements_sha256
+if errorlevel 1 (
+  echo Could not hash miner-client\requirements.txt
+  exit /b 1
+)
+"%VENV_PY%" -c "from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.argv[2] + '\n', encoding='utf-8')" "%REQ_HASH_FILE%" "%CURRENT_HASH%"
+if errorlevel 1 (
+  echo Could not write %REQ_HASH_FILE%
   exit /b 1
 )
 exit /b 0
