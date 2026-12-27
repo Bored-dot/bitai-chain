@@ -29,6 +29,21 @@ You do **not** need to compile the Rust node to start mining. The miner connects
 
 ### 1. Install prerequisites
 
+#### Windows 10/11 (native, recommended for NVIDIA GPUs)
+
+1. Install a current NVIDIA driver if you have an NVIDIA GPU. CPU mining also works.
+2. Install [Python 3.10+](https://www.python.org/downloads/windows/) and enable **Add python.exe to PATH**.
+3. Install [Git for Windows](https://git-scm.com/download/win).
+4. Clone the repository, then double-click `start-windows.bat` in the repository root, or run:
+
+```bat
+git clone https://github.com/Bored-dot/bitai-chain.git
+cd bitai-chain
+start-windows.bat
+```
+
+`start-windows.bat` checks Python 3.10+ and Git, fast-forwards `origin/main` when it can, creates `miner-client\.venv`, and starts `miner.py --url wss://rpc.bitaichain.org`. If `nvidia-smi` is present, the launcher installs CUDA PyTorch from `https://download.pytorch.org/whl/cu124` **before** `pip install -r miner-client\requirements.txt`, then re-checks `torch.cuda.is_available()` so a Windows NVIDIA GPU does not silently keep a CPU-only wheel. Choose `1` Miner, `2` Validator, or `3` Both. The miner wallet is stored in `miner-client\.wallet.env`; a validator-only wallet can use `miner-client\.validator.env`. Keep those files private.
+
 #### Windows 10/11 (WSL2 Ubuntu)
 
 1. Install a current NVIDIA driver on Windows if you have an NVIDIA GPU. CPU mining also works.
@@ -53,6 +68,8 @@ nvidia-smi
 ```
 
 If `nvidia-smi` prints your GPU, the miner will use CUDA. If it is missing, the miner falls back to CPU.
+
+Native Windows users can skip WSL and use `start-windows.bat` instead.
 
 #### Linux (Ubuntu/Debian)
 
@@ -329,8 +346,10 @@ BITAI_URL=ws://host.docker.internal:9944 BITAI_SURI='your twelve word mnemonic h
 | [`/runtime`](./runtime) | Tokenomics, rounds, pallet wiring |
 | [`/pallets/bitai-pouw`](./pallets/bitai-pouw) | PoUW: DAA, Commit-Reveal, PoL, VRAM tiers |
 | [`/miner-client`](./miner-client) | Python miner/validator (PyTorch, CUDA/CPU, Docker) |
+| [`/start-windows.bat`](./start-windows.bat) | Native Windows 1-click launcher with CUDA-safe PyTorch install |
 | [`/faucet-service`](./faucet-service) | Rate-limited Starter Faucet HTTP API for miners and AI developers |
 | [`/website`](./website) | Public single-page site with live network status |
+| [`/index.html`](./index.html) | Live explorer, including Round History & Wallet Audit |
 
 More miner details: [miner-client/README.md](./miner-client/README.md)
 

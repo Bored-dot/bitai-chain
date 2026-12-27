@@ -6,8 +6,12 @@
 /miner-client/.env
 /miner-client/.wallet.env
 /miner-client/.wallet.env.tmp
+/miner-client/.validator.env
+/miner-client/.validator.env.tmp
 .wallet.env*
 **/.wallet.env*
+.validator.env*
+**/.validator.env*
 /miner-client/.venv/
 /miner-client/.tmp/
 /miner-client/.node.log

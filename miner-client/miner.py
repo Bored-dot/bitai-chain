@@ -4161,6 +4161,9 @@ def parse_wallet_env(path: Path) -> dict[str, str]:
 
 
 def restrict_wallet_permissions(path: Path) -> None:
+    # Native Windows cannot represent Unix mode 0o600; NTFS uses ACLs instead.
+    if os.name == "nt":
+        return
     try:
         os.chmod(path, 0o600)
     except OSError as exc:

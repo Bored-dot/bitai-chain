@@ -104,6 +104,7 @@
         <a class="hover:text-white" href="#submit">Submit task</a>
         <a class="hover:text-white" href="#models">Models Hub</a>
         <a class="font-semibold text-mint hover:text-white" href="#bitpool">bitpool</a>
+        <a class="hover:text-white" href="#round-history">Round history</a>
         <a class="hover:text-white" href="#status">Network</a>
         <a class="hover:text-white" href="#community">Community</a>
         <a class="hover:text-white" href="https://github.com/Bored-dot/bitai-chain" target="_blank" rel="noreferrer">GitHub</a>
@@ -124,6 +125,7 @@
         <a class="hover:text-white" href="#submit">Submit AI Training Task</a>
         <a class="hover:text-white" href="#models">Trained Models Hub</a>
         <a class="font-semibold text-mint hover:text-white" href="#bitpool">bitpool live explorer</a>
+        <a class="hover:text-white" href="#round-history">Round history & wallet audit</a>
         <a class="hover:text-white" href="#status">Network status</a>
         <a class="hover:text-white" href="#community">Community</a>
         <a class="hover:text-white" href="https://github.com/Bored-dot/bitai-chain" target="_blank" rel="noreferrer">GitHub</a>
@@ -290,7 +292,21 @@
         <div class="mt-8" data-panel="prereq">
           <h3 class="font-display text-2xl">Prerequisites</h3>
           <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">You do not need a data-center GPU, and you do not need to compile the Rust node. Install Git and Python, then start the miner against the public mainnet RPC.</p>
-          <div class="mt-6 grid gap-4 md:grid-cols-2">
+          <div class="mt-6 grid gap-4 md:grid-cols-3">
+            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+              <h4 class="font-display text-xl">Windows 10/11 (native NVIDIA / CPU)</h4>
+              <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
+                <li>Install a current NVIDIA driver if you have an NVIDIA GPU. CPU mining also works.</li>
+                <li>Install Python 3.10+ with <span class="font-mono text-slate-200">Add python.exe to PATH</span>, plus Git for Windows.</li>
+                <li>Double-click <span class="font-mono text-slate-200">start-windows.bat</span> in the repository root. The launcher installs CUDA PyTorch when <span class="font-mono text-slate-200">nvidia-smi</span> is present.</li>
+              </ul>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">git clone https://github.com/Bored-dot/bitai-chain.git
+cd bitai-chain
+start-windows.bat</pre>
+              </div>
+            </article>
             <article class="rounded-2xl border border-line bg-ink/70 p-5">
               <h4 class="font-display text-xl">Windows 10/11 (WSL2 Ubuntu)</h4>
               <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
@@ -361,9 +377,20 @@ Prefix: 42</pre>
         <div class="mt-8 hidden" data-panel="github">
           <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">Option A · Recommended</p>
           <h3 class="mt-2 font-display text-2xl">Quick Start: mine with GPU/CPU in 2 minutes</h3>
-          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">This path clones the official repository and starts the miner with one script. No Rust node compilation is required. The miner connects to the public mainnet RPC <span class="font-mono text-slate-200">wss://rpc.bitaichain.org</span> by default.</p>
+          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">This path clones the official repository and starts the miner with one script. No Rust node compilation is required. The miner connects to the public mainnet RPC <span class="font-mono text-slate-200">wss://rpc.bitaichain.org</span> by default. Native Windows GPU miners can double-click <span class="font-mono text-slate-200">start-windows.bat</span> instead of the Linux/WSL script.</p>
 
           <ol class="mt-6 space-y-6">
+            <li class="rounded-2xl border border-mint/30 bg-ink/70 p-5">
+              <p class="font-mono text-mint">Windows · native</p>
+              <h4 class="mt-1 font-display text-xl">One-click launcher with CUDA-safe PyTorch</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">Install Python 3.10+ and Git, clone the repo, then run <span class="font-mono text-slate-200">start-windows.bat</span> from the repository root. The launcher updates with <span class="font-mono text-slate-200">git pull --ff-only origin main</span>, creates <span class="font-mono text-slate-200">miner-client\.venv</span>, and if <span class="font-mono text-slate-200">nvidia-smi</span> is detected it installs CUDA PyTorch from <span class="font-mono text-slate-200">cu124</span> before the rest of the requirements. Choose Miner, Validator, or Both. The wallet SURI stays in <span class="font-mono text-slate-200">miner-client\.wallet.env</span> or <span class="font-mono text-slate-200">miner-client\.validator.env</span>.</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">git clone https://github.com/Bored-dot/bitai-chain.git
+cd bitai-chain
+start-windows.bat</pre>
+              </div>
+            </li>
             <li class="rounded-2xl border border-line bg-ink/70 p-5">
               <p class="font-mono text-mint">Step 1</p>
               <h4 class="mt-1 font-display text-xl">Clone the repository</h4>
@@ -785,8 +812,50 @@ cargo build --release</pre>
             <button type="submit" class="w-full rounded-full bg-mint px-5 py-3 text-sm font-semibold text-ink hover:bg-emerald-300 md:w-auto">Search</button>
           </div>
         </form>
-        <p class="mt-2 text-xs text-mist">Search a block number to inspect header, extrinsics, and events. Search an SS58 address to inspect free BTAI, immature coinbase, and miner status.</p>
+        <p class="mt-2 text-xs text-mist">Search a block number to inspect header, extrinsics, and events. Search an SS58 address to inspect free BTAI, immature coinbase, miner status, and the round history audit below.</p>
         <div id="bitpool-search-result" class="mt-4 hidden rounded-2xl border border-line bg-ink/70 p-4 text-sm"></div>
+
+        <article id="round-history" class="mt-8 rounded-3xl border border-line bg-ink/80 p-5 md:p-6">
+          <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">Wallet audit</p>
+          <h3 class="mt-2 font-display text-2xl text-white">Round History &amp; Wallet Audit</h3>
+          <p class="mt-2 max-w-3xl text-sm leading-relaxed text-mist">Scan the last 8 finalized rounds (about 400 blocks) for a connected SubWallet account or any pasted SS58 <span class="font-mono text-slate-200">5...</span> address. Events are read in bounded RPC batches of 25 and cached in this browser so repeat loads stay fast.</p>
+          <form id="round-history-form" class="mt-5 grid gap-3 md:grid-cols-[1fr_auto_auto]">
+            <label class="block">
+              <span class="mb-2 block text-xs uppercase tracking-widest text-mist">Wallet address</span>
+              <input id="round-history-address" type="text" spellcheck="false" placeholder="5... SS58 address or connect SubWallet" class="w-full rounded-2xl border border-line bg-panel px-4 py-3 font-mono text-sm text-white placeholder:text-slate-500" />
+            </label>
+            <div class="flex items-end">
+              <button id="round-history-load" type="submit" class="w-full rounded-full bg-mint px-5 py-3 text-sm font-semibold text-ink hover:bg-emerald-300 md:w-auto">Load history</button>
+            </div>
+            <div class="flex items-end">
+              <button id="round-history-connected" type="button" class="w-full rounded-full border border-line px-5 py-3 text-sm font-semibold text-white hover:border-mint/50 md:w-auto">Use connected wallet</button>
+            </div>
+          </form>
+          <p id="round-history-status" class="mt-3 text-sm text-mist">Connect a wallet or paste a 5... address to audit recent rounds.</p>
+          <dl id="round-history-totals" class="mt-4 hidden grid gap-3 sm:grid-cols-2 xl:grid-cols-4 text-sm">
+            <div class="rounded-2xl border border-line bg-panel/80 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Mining Pool (84%)</dt><dd id="round-history-total-miner" class="mt-1 font-display text-xl text-mint">—</dd></div>
+            <div class="rounded-2xl border border-line bg-panel/80 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Validator Pool (15%)</dt><dd id="round-history-total-validator" class="mt-1 font-display text-xl text-mint">—</dd></div>
+            <div class="rounded-2xl border border-line bg-panel/80 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Paid Task Bounty</dt><dd id="round-history-total-bounty" class="mt-1 font-display text-xl text-gold">—</dd></div>
+            <div class="rounded-2xl border border-line bg-panel/80 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Cumulative total</dt><dd id="round-history-total-all" class="mt-1 font-display text-xl text-white">—</dd></div>
+          </dl>
+          <div class="mt-4 overflow-x-auto rounded-2xl border border-line">
+            <table class="min-w-full text-left text-sm">
+              <thead class="bg-ink/80 text-xs uppercase tracking-widest text-mist">
+                <tr>
+                  <th class="px-4 py-3 font-medium">Round</th>
+                  <th class="px-4 py-3 font-medium">Status &amp; Reason</th>
+                  <th class="px-4 py-3 font-medium">Verifier(s)</th>
+                  <th class="px-4 py-3 font-medium">Mining 84%</th>
+                  <th class="px-4 py-3 font-medium">Validator 15%</th>
+                  <th class="px-4 py-3 font-medium">Paid bounty</th>
+                </tr>
+              </thead>
+              <tbody id="round-history-rows" class="divide-y divide-line/80 bg-ink/40">
+                <tr><td colspan="6" class="px-4 py-6 text-mist">No wallet audit loaded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
 
         <div class="mt-8">
           <div class="flex items-center justify-between gap-3">
@@ -1626,6 +1695,9 @@ cargo build --release</pre>
       api.setSigner(injector.signer);
       setWalletStatus(`Connected ${signerAccount.meta.name || "wallet"} · ${shortAddr(address)}`);
       fillFaucetAddress(address);
+      const historyInput = document.getElementById("round-history-address");
+      if (historyInput) historyInput.value = address;
+      loadRoundHistory(address).catch(() => {});
     }
 
     async function useAlice() {
@@ -1933,7 +2005,7 @@ cargo build --release</pre>
       if (value == null) return 0n;
       if (typeof value === "bigint") return value;
       if (typeof value.toBigInt === "function") return value.toBigInt();
-      return BigInt(value.toString());
+      return BigInt(String(value.toString()).replace(/,/g, ""));
     }
 
     function asNumber(value) {
@@ -2341,7 +2413,14 @@ cargo build --release</pre>
           return;
         }
         if (isSs58Address(query)) {
-          await inspectAddress(encodeAddress(decodeAddress(query), 42));
+          const address = encodeAddress(decodeAddress(query), 42);
+          await inspectAddress(address);
+          const historyInput = document.getElementById("round-history-address");
+          if (historyInput) historyInput.value = address;
+          loadRoundHistory(address).catch((err) => {
+            const status = document.getElementById("round-history-status");
+            if (status) status.textContent = err.message || "Round history scan failed.";
+          });
           return;
         }
         throw new Error("Enter a block number or a valid SS58 wallet address.");
@@ -2401,10 +2480,458 @@ cargo build --release</pre>
 
     setInterval(refreshTimeAgoLabels, 5000);
 
+    const HISTORY_ROUNDS = 8;
+    const HISTORY_BATCH_SIZE = 25;
+    const HISTORY_CACHE_PREFIX = "bitai.blkEv.v2.";
+    const HISTORY_CACHE_INDEX = "bitai.blkEv.v2.index";
+    const SIMILARITY_THRESHOLD_PPM = 995_000;
+    // Field indexes match #[pallet::event] in pallets/bitai-pouw/src/lib.rs exactly.
+    const POUW_EVENT_FIELDS = {
+      ProofCommitted: ["round", "miner"],
+      ProofRevealed: ["round", "miner", "work"],
+      ProofVerified: ["round", "miner", "validator", "similarity_ppm"],
+      ProofRejected: ["round", "miner", "validator"],
+      ProofRejectRecorded: ["round", "miner", "validator", "reject_count"],
+      MinerSlashed: ["miner", "amount"],
+      RoundSettled: ["round", "miner_reward", "validator_reward", "founder_reward", "rewarded_miners", "best_model_cid"],
+      TaskBountyPaid: ["task_id", "miner", "amount"],
+      CoinbaseMatured: ["who", "amount"],
+      CanaryInstalled: ["round"],
+      CanaryRejected: ["round", "validator"],
+      CanaryAccepted: ["round", "validator", "slashed"],
+      ValidatorSlashed: ["validator", "amount"],
+      BestModelPublished: ["round", "miner", "model_cid", "work"],
+    };
+    let roundHistoryLoading = false;
+    let roundHistoryQueuedAddress = "";
+
+    function historyUi() {
+      return {
+        form: document.getElementById("round-history-form"),
+        address: document.getElementById("round-history-address"),
+        load: document.getElementById("round-history-load"),
+        connected: document.getElementById("round-history-connected"),
+        status: document.getElementById("round-history-status"),
+        totals: document.getElementById("round-history-totals"),
+        totalMiner: document.getElementById("round-history-total-miner"),
+        totalValidator: document.getElementById("round-history-total-validator"),
+        totalBounty: document.getElementById("round-history-total-bounty"),
+        totalAll: document.getElementById("round-history-total-all"),
+        rows: document.getElementById("round-history-rows"),
+      };
+    }
+
+    function normalizeSs58(value) {
+      return encodeAddress(decodeAddress(String(value || "")), 42);
+    }
+
+    function sameSs58(left, right) {
+      try {
+        return normalizeSs58(left) === normalizeSs58(right);
+      } catch {
+        return String(left || "") === String(right || "");
+      }
+    }
+
+    function codecText(value) {
+      if (value == null) return "";
+      if (typeof value.toBigInt === "function") {
+        try { return value.toBigInt().toString(); } catch { /* fall through */ }
+      }
+      if (typeof value.toHex === "function" && value.toHex.length === 0) {
+        try {
+          const hex = value.toHex();
+          if (typeof hex === "string" && hex.startsWith("0x") && hex.length === 66) return hex;
+        } catch { /* fall through */ }
+      }
+      const raw = typeof value.toString === "function" ? value.toString() : String(value);
+      return /^-?[\d,]+$/.test(raw) ? raw.replace(/,/g, "") : raw;
+    }
+
+    function eventField(event, name, index) {
+      const data = event && event.data;
+      if (!data) return null;
+      if (name && data[name] != null) return data[name];
+      if (typeof index === "number" && data[index] != null) return data[index];
+      return null;
+    }
+
+    function compactPouwEvent(event) {
+      const method = String(event.method || "");
+      const fields = POUW_EVENT_FIELDS[method];
+      if (!fields) return null;
+      const compact = { method };
+      fields.forEach((name, index) => {
+        compact[name] = codecText(eventField(event, name, index));
+      });
+      return compact;
+    }
+
+    function readHistoryCache(hash) {
+      try {
+        const raw = localStorage.getItem(HISTORY_CACHE_PREFIX + hash);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function writeHistoryCache(hash, events) {
+      try {
+        localStorage.setItem(HISTORY_CACHE_PREFIX + hash, JSON.stringify(events));
+        const index = JSON.parse(localStorage.getItem(HISTORY_CACHE_INDEX) || "[]");
+        if (!index.includes(hash)) index.push(hash);
+        while (index.length > 480) {
+          const stale = index.shift();
+          localStorage.removeItem(HISTORY_CACHE_PREFIX + stale);
+        }
+        localStorage.setItem(HISTORY_CACHE_INDEX, JSON.stringify(index));
+      } catch {
+        /* quota or private mode: continue without cache */
+      }
+    }
+
+    async function mapBatches(items, batchSize, worker) {
+      const out = new Array(items.length);
+      for (let i = 0; i < items.length; i += batchSize) {
+        const slice = items.slice(i, i + batchSize);
+        const part = await Promise.all(slice.map((item, offset) => worker(item, i + offset)));
+        for (let j = 0; j < part.length; j += 1) out[i + j] = part[j];
+      }
+      return out;
+    }
+
+    function isDiscardedStateError(err) {
+      return /discarded|unknown Block|4003/i.test(String(err && err.message ? err.message : err || ""));
+    }
+
+    async function loadCompactBlockEvents(number) {
+      const hashCodec = await api.rpc.chain.getBlockHash(number);
+      const hash = hashCodec.toHex();
+      const cached = readHistoryCache(hash);
+      if (cached) return { number, hash, events: cached, cached: true, unavailable: false };
+      let records;
+      try {
+        // Query storage at the block hash directly. api.at() asks the pruned public
+        // RPC for historical runtime state and fails once that state is discarded.
+        records = await api.query.system.events.at(hashCodec);
+      } catch (err) {
+        if (isDiscardedStateError(err)) {
+          return { number, hash, events: [], cached: false, unavailable: true };
+        }
+        throw err;
+      }
+      const events = [];
+      for (const record of records) {
+        const event = record.event;
+        const section = String(event.section || "");
+        if (section !== "bitaiPouw" && section !== "bitai_pouw") continue;
+        const compact = compactPouwEvent(event);
+        if (compact) events.push(compact);
+      }
+      writeHistoryCache(hash, events);
+      return { number, hash, events, cached: false, unavailable: false };
+    }
+
+    function emptyRoundBucket(round) {
+      return {
+        round,
+        settled: null,
+        settleBlock: 0,
+        commits: new Set(),
+        reveals: new Map(),
+        verified: new Map(),
+        rejectVotes: new Map(),
+        rejected: new Set(),
+        slashed: new Set(),
+        bounties: new Map(),
+        canaryInstalled: false,
+        canaryRejected: new Set(),
+        canaryAccepted: new Set(),
+        validatorCounts: new Map(),
+      };
+    }
+
+    function roundBucket(map, round) {
+      const key = Number(round);
+      if (!map.has(key)) map.set(key, emptyRoundBucket(key));
+      return map.get(key);
+    }
+
+    function addAmount(map, address, amount) {
+      const key = String(address || "");
+      map.set(key, (map.get(key) || 0n) + asBigInt(amount));
+    }
+
+    function ingestHistoryEvents(blocks) {
+      const rounds = new Map();
+      for (const block of blocks) {
+        let settledRound = null;
+        for (const event of block.events) {
+          if (event.method === "RoundSettled") {
+            const bucket = roundBucket(rounds, event.round);
+            bucket.settled = event;
+            bucket.settleBlock = block.number;
+            settledRound = Number(event.round);
+          }
+        }
+        for (const event of block.events) {
+          if (event.method === "ProofCommitted") {
+            roundBucket(rounds, event.round).commits.add(normalizeSs58(event.miner));
+          } else if (event.method === "ProofRevealed") {
+            roundBucket(rounds, event.round).reveals.set(normalizeSs58(event.miner), asBigInt(event.work));
+          } else if (event.method === "ProofVerified") {
+            const bucket = roundBucket(rounds, event.round);
+            const miner = normalizeSs58(event.miner);
+            const validator = normalizeSs58(event.validator);
+            bucket.verified.set(miner, {
+              validator,
+              similarity_ppm: Number(event.similarity_ppm || 0),
+            });
+            bucket.validatorCounts.set(validator, (bucket.validatorCounts.get(validator) || 0) + 1);
+          } else if (event.method === "ProofRejectRecorded") {
+            const bucket = roundBucket(rounds, event.round);
+            const miner = normalizeSs58(event.miner);
+            const votes = bucket.rejectVotes.get(miner) || [];
+            votes.push({
+              validator: normalizeSs58(event.validator),
+              reject_count: Number(event.reject_count || 0),
+            });
+            bucket.rejectVotes.set(miner, votes);
+          } else if (event.method === "ProofRejected") {
+            roundBucket(rounds, event.round).rejected.add(normalizeSs58(event.miner));
+          } else if (event.method === "MinerSlashed") {
+            const miner = normalizeSs58(event.miner);
+            if (settledRound != null) roundBucket(rounds, settledRound).slashed.add(miner);
+            else {
+              for (const bucket of rounds.values()) {
+                if (bucket.rejected.has(miner)) bucket.slashed.add(miner);
+              }
+            }
+          } else if (event.method === "TaskBountyPaid") {
+            const miner = normalizeSs58(event.miner);
+            const round = settledRound != null
+              ? settledRound
+              : Math.max(0, Math.floor((block.number - 1) / BLOCKS_PER_ROUND));
+            addAmount(roundBucket(rounds, round).bounties, miner, event.amount);
+          } else if (event.method === "CanaryInstalled") {
+            roundBucket(rounds, event.round).canaryInstalled = true;
+          } else if (event.method === "CanaryRejected") {
+            roundBucket(rounds, event.round).canaryRejected.add(normalizeSs58(event.validator));
+          } else if (event.method === "CanaryAccepted") {
+            roundBucket(rounds, event.round).canaryAccepted.add(normalizeSs58(event.validator));
+          }
+        }
+      }
+      return rounds;
+    }
+
+    function proportionAmount(amount, part, total) {
+      if (!total || total === 0n) return 0n;
+      return (asBigInt(amount) * asBigInt(part)) / asBigInt(total);
+    }
+
+    function honestValidatorCounts(bucket) {
+      const honest = new Map();
+      for (const [validator, count] of bucket.validatorCounts.entries()) {
+        if (bucket.canaryAccepted.has(validator)) continue;
+        if (bucket.canaryInstalled && !bucket.canaryRejected.has(validator)) continue;
+        honest.set(validator, count);
+      }
+      return honest;
+    }
+
+    function classifyWalletRound(bucket, address, currentRound, finalizedRound) {
+      const verified = bucket.verified.get(address);
+      const validated = bucket.validatorCounts.get(address) || 0;
+      const bounty = bucket.bounties.get(address) || 0n;
+      const inProgress = bucket.round >= currentRound || (!bucket.settled && bucket.round >= finalizedRound);
+      let mining = 0n;
+      let validating = 0n;
+      if (bucket.settled && verified) {
+        let totalWork = 0n;
+        let myWork = bucket.reveals.get(address) || 0n;
+        for (const miner of bucket.verified.keys()) {
+          totalWork += bucket.reveals.get(miner) || 0n;
+        }
+        mining = proportionAmount(bucket.settled.miner_reward, myWork, totalWork);
+      }
+      if (bucket.settled && validated > 0) {
+        const honest = honestValidatorCounts(bucket);
+        let totalValidations = 0;
+        for (const count of honest.values()) totalValidations += count;
+        if (honest.has(address)) {
+          validating = proportionAmount(bucket.settled.validator_reward, honest.get(address), BigInt(totalValidations));
+        }
+      }
+
+      let status = "Missed";
+      let reason = "No commit/reveal submitted";
+      if (verified) {
+        status = "Verified";
+        reason = `ProofVerified · similarity ${verified.similarity_ppm} ppm`;
+      } else if (validated > 0 && !bucket.commits.has(address) && !bucket.reveals.has(address)) {
+        status = `Validated ${validated} Proofs`;
+        reason = "Validator checks recorded for this round";
+      } else if (inProgress) {
+        status = "Missed";
+        reason = "Round in progress";
+      } else if (bucket.rejected.has(address) || bucket.slashed.has(address)) {
+        status = "Missed";
+        reason = "Rejected by validator quorum";
+      } else if ((bucket.rejectVotes.get(address) || []).length > 0) {
+        status = "Missed";
+        reason = "Cosine similarity below threshold";
+      } else if (bucket.commits.has(address) && !bucket.reveals.has(address)) {
+        status = "Missed";
+        reason = inProgress ? "Round in progress" : "No commit/reveal submitted";
+      } else if (bucket.reveals.has(address) && !verified) {
+        status = "Missed";
+        reason = inProgress ? "Round in progress" : "Cosine similarity below threshold";
+      }
+
+      if (verified && validated > 0) {
+        status = `Verified · Validated ${validated} Proofs`;
+      } else if (!verified && validated > 0 && status === "Missed" && reason !== "Round in progress") {
+        status = `Validated ${validated} Proofs`;
+      } else if (!verified && validated > 0 && reason === "Round in progress") {
+        status = `Validated ${validated} Proofs`;
+        reason = "Round in progress";
+      }
+
+      const verifiers = [];
+      if (verified) verifiers.push(verified.validator);
+      const verifierLabel = validated > 0
+        ? `${verifiers.map(shortAddr).join(", ") || "—"} · verified ${validated} proof${validated === 1 ? "" : "s"}`
+        : (verifiers.map(shortAddr).join(", ") || "—");
+
+      return {
+        round: bucket.round,
+        status,
+        reason,
+        verifiers: verifierLabel,
+        mining,
+        validating,
+        bounty,
+      };
+    }
+
+    function renderRoundHistory(address, rows, elapsedMs, scanned, cached) {
+      const ui = historyUi();
+      let minerTotal = 0n;
+      let validatorTotal = 0n;
+      let bountyTotal = 0n;
+      ui.rows.innerHTML = rows.map((row) => {
+        minerTotal += row.mining;
+        validatorTotal += row.validating;
+        bountyTotal += row.bounty;
+        const statusClass = row.status.startsWith("Verified") || row.status.startsWith("Validated")
+          ? "text-mint"
+          : "text-gold";
+        return `
+          <tr class="hover:bg-white/5">
+            <td class="px-4 py-3 font-mono">#${row.round}</td>
+            <td class="px-4 py-3"><span class="${statusClass} font-semibold">${escapeHtml(row.status)}</span><span class="mt-1 block text-xs text-mist">${escapeHtml(row.reason)}</span></td>
+            <td class="px-4 py-3 font-mono text-xs">${escapeHtml(row.verifiers)}</td>
+            <td class="px-4 py-3 font-mono text-mint">${btaiAmountHtml(formatBtai(row.mining, 4))}</td>
+            <td class="px-4 py-3 font-mono text-mint">${btaiAmountHtml(formatBtai(row.validating, 4))}</td>
+            <td class="px-4 py-3 font-mono text-gold">${btaiAmountHtml(formatBtai(row.bounty, 4))}</td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="6" class="px-4 py-6 text-mist">No rounds found in the scanned window.</td></tr>`;
+      ui.totals.classList.remove("hidden");
+      ui.totalMiner.innerHTML = btaiAmountHtml(formatBtai(minerTotal, 4));
+      ui.totalValidator.innerHTML = btaiAmountHtml(formatBtai(validatorTotal, 4));
+      ui.totalBounty.innerHTML = btaiAmountHtml(formatBtai(bountyTotal, 4));
+      ui.totalAll.innerHTML = btaiAmountHtml(formatBtai(minerTotal + validatorTotal + bountyTotal, 4));
+      ui.status.textContent = `Audited ${shortAddr(address)} · ${rows.length} rounds · ${scanned} blocks · ${cached} cached · ${elapsedMs} ms`;
+    }
+
+    async function loadRoundHistory(rawAddress) {
+      const ui = historyUi();
+      const typed = String(rawAddress || ui.address.value || "").trim();
+      if (!typed) {
+        ui.status.textContent = "Enter a 5... SS58 address or connect SubWallet.";
+        return;
+      }
+      if (!isSs58Address(typed)) {
+        ui.status.textContent = "Enter a valid SS58 wallet address.";
+        return;
+      }
+      const address = normalizeSs58(typed);
+      ui.address.value = address;
+      if (roundHistoryLoading) {
+        roundHistoryQueuedAddress = address;
+        return;
+      }
+      roundHistoryLoading = true;
+      const started = Date.now();
+      ui.status.textContent = `Scanning the last ${HISTORY_ROUNDS} rounds for ${shortAddr(address)}…`;
+      try {
+        await connectApi();
+        const finalizedHash = await api.rpc.chain.getFinalizedHead();
+        const finalizedHeader = await api.rpc.chain.getHeader(finalizedHash);
+        const finalized = asNumber(finalizedHeader.number);
+        const currentRound = asNumber(await api.query.bitaiPouw.currentRound());
+        const finalizedRound = Math.floor(finalized / BLOCKS_PER_ROUND);
+        const startRound = Math.max(0, Math.max(currentRound, finalizedRound) - (HISTORY_ROUNDS - 1));
+        const startBlock = Math.max(1, startRound * BLOCKS_PER_ROUND);
+        const numbers = [];
+        for (let number = startBlock; number <= finalized; number += 1) numbers.push(number);
+        let cached = 0;
+        let done = 0;
+        const blocks = await mapBatches(numbers, HISTORY_BATCH_SIZE, async (number) => {
+          const block = await loadCompactBlockEvents(number);
+          if (block.cached) cached += 1;
+          done += 1;
+          if (done === numbers.length || done % HISTORY_BATCH_SIZE === 0) {
+            ui.status.textContent = `Scanning blocks ${done}/${numbers.length} · ${cached} from local cache…`;
+          }
+          return block;
+        });
+        const readable = blocks.filter((block) => !block.unavailable);
+        if (!readable.length) {
+          throw new Error("This RPC discarded historical state for the requested rounds. Connect an archive or local node and retry.");
+        }
+        const firstReadable = readable[0].number;
+        const rounds = ingestHistoryEvents(readable);
+        const rows = [];
+        const firstCompleteRound = firstReadable <= startBlock
+          ? startRound
+          : Math.ceil(firstReadable / BLOCKS_PER_ROUND);
+        for (let round = firstCompleteRound; round <= Math.max(currentRound, finalizedRound); round += 1) {
+          rows.push(classifyWalletRound(roundBucket(rounds, round), address, currentRound, finalizedRound));
+        }
+        rows.sort((a, b) => b.round - a.round);
+        renderRoundHistory(address, rows, Date.now() - started, readable.length, cached);
+        if (readable.length < numbers.length) {
+          ui.status.textContent += ` · RPC kept state for blocks #${firstReadable}–#${finalized}`;
+        }
+      } catch (err) {
+        ui.status.textContent = err.message || "Round history scan failed.";
+        ui.rows.innerHTML = `<tr><td colspan="6" class="px-4 py-6 text-gold">${escapeHtml(err.message || "Round history scan failed.")}</td></tr>`;
+      } finally {
+        roundHistoryLoading = false;
+        if (roundHistoryQueuedAddress) {
+          const next = roundHistoryQueuedAddress;
+          roundHistoryQueuedAddress = "";
+          loadRoundHistory(next);
+        }
+      }
+    }
+
     async function handleWalletConnect() {
       try {
         setWalletStatus("Connecting wallet…");
         await connectWallet();
+        const signer = currentSigner();
+        if (signer && signer.address) {
+          const historyInput = document.getElementById("round-history-address");
+          if (historyInput) historyInput.value = signer.address;
+          loadRoundHistory(signer.address).catch(() => {});
+        }
       } catch (err) {
         setWalletStatus(err.message);
       }
@@ -2434,6 +2961,27 @@ cargo build --release</pre>
         await selectInjectedAccount(ui.picker.value);
       } catch (err) {
         setWalletStatus(err.message);
+      }
+    });
+
+    const roundHistoryForm = document.getElementById("round-history-form");
+    if (roundHistoryForm) {
+      roundHistoryForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        loadRoundHistory(document.getElementById("round-history-address")?.value || "");
+      });
+    }
+    document.getElementById("round-history-connected")?.addEventListener("click", async () => {
+      try {
+        if (!currentSigner()) await connectWallet();
+        const signer = currentSigner();
+        if (!signer || !signer.address) throw new Error("Connect SubWallet, Talisman, or Polkadot.js first.");
+        const historyInput = document.getElementById("round-history-address");
+        if (historyInput) historyInput.value = signer.address;
+        await loadRoundHistory(signer.address);
+      } catch (err) {
+        const status = document.getElementById("round-history-status");
+        if (status) status.textContent = err.message;
       }
     });
 
