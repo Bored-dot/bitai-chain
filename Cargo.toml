@@ -78,7 +78,7 @@ sc-network = { version = "0.62.0", default-features = false }
 sc-offchain = { version = "57.0.0", default-features = false }
 sc-service = { version = "0.64.0", default-features = false }
 sc-telemetry = { version = "34.0.0", default-features = false }
-sc-transaction-pool = { version = "50.0.0", default-features = false }
+sc-transaction-pool = { version = "51.0.0", default-features = false }
 sc-transaction-pool-api = { version = "49.0.0", default-features = false }
 sp-api = { version = "45.0.0", default-features = false }
 sp-block-builder = { version = "45.0.0", default-features = false }
