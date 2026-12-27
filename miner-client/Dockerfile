@@ -1,5 +1,5 @@
 # bitAI miner: CUDA-enabled PyTorch that falls back to CPU when no GPU is visible.
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
