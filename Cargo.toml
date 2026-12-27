@@ -89,7 +89,7 @@ sp-genesis-builder = { version = "0.26.0", default-features = false }
 sp-inherents = { version = "45.0.0", default-features = false }
 sp-io = { version = "50.0.0", default-features = false }
 sp-keyring = { version = "50.0.0", default-features = false }
-sp-runtime = { version = "50.0.0", default-features = false }
+sp-runtime = { version = "51.0.0", default-features = false }
 sp-timestamp = { version = "45.0.0", default-features = false }
 substrate-frame-rpc-system = { version = "57.0.0", default-features = false }
 substrate-build-script-utils = { version = "11.0.3", default-features = false }
