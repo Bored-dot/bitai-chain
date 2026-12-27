@@ -14,14 +14,17 @@ from fastapi.testclient import TestClient
 from substrateinterface import Keypair
 
 from faucet import (
+    DEFAULT_FOUNDER_ADDRESS,
     UNIT,
     ClaimStore,
     FaucetConfig,
     FaucetError,
     FaucetService,
     SubstrateChain,
+    canonical_news_payload,
     client_ip,
     create_app,
+    founder_address,
     load_hmac_secret,
     validate_ss58_address,
 )
@@ -522,3 +525,188 @@ def test_active_miners_unreadable_returns_503(client: TestClient, chain: FakeCha
         json={"address": EVE, "tier": "miner", "challenge_token": token, "answer": answer},
     )
     assert claim_resp.status_code == 503
+
+
+def _news_signature(keypair: Keypair, payload: dict) -> str:
+    message = canonical_news_payload(
+        action=payload["action"],
+        title=payload.get("title", ""),
+        category=payload.get("category", ""),
+        body=payload.get("body", ""),
+        timestamp=int(payload["timestamp"]),
+        nonce=payload["nonce"],
+        post_id=payload.get("id"),
+    )
+    return "0x" + keypair.sign(message).hex()
+
+
+def _publish_body(
+    *,
+    address: str,
+    keypair: Keypair,
+    timestamp: int,
+    nonce: str,
+    title: str = "Mainnet is live",
+    category: str = "Live",
+    body: str = "The Raspberry Pi 5 Mainnet node is producing blocks.",
+) -> dict:
+    payload = {
+        "action": "publish",
+        "title": title,
+        "category": category,
+        "body": body,
+        "timestamp": timestamp,
+        "nonce": nonce,
+    }
+    return {
+        "address": address,
+        "signature": _news_signature(keypair, payload),
+        **payload,
+    }
+
+
+def test_default_founder_address_is_hardcoded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FOUNDER_ADDRESS", raising=False)
+    assert DEFAULT_FOUNDER_ADDRESS == "5HW4bZgvQk5ZVBbyF5iXJgyiQoNqdLcQfL1HmeHu9LorE12p"
+    assert founder_address() == DEFAULT_FOUNDER_ADDRESS
+
+
+def test_public_get_news_returns_latest_posts(
+    client: TestClient, service: FaucetService, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FOUNDER_ADDRESS", ALICE)
+    founder = Keypair.create_from_uri("//Alice", ss58_format=42)
+    empty = client.get("/news")
+    assert empty.status_code == 200
+    assert empty.json() == {"posts": []}
+
+    first = client.post(
+        "/news",
+        json=_publish_body(
+            address=ALICE,
+            keypair=founder,
+            timestamp=int(clock.now),
+            nonce="nonce-1",
+            title="First",
+        ),
+    )
+    assert first.status_code == 200
+    clock.now += 1
+    second = client.post(
+        "/news",
+        json=_publish_body(
+            address=ALICE,
+            keypair=founder,
+            timestamp=int(clock.now),
+            nonce="nonce-2",
+            title="Second",
+            category="Update",
+        ),
+    )
+    assert second.status_code == 200
+
+    listed = client.get("/news", headers={"Origin": "https://bitaichain.org"})
+    assert listed.status_code == 200
+    assert listed.headers.get("access-control-allow-origin") == "https://bitaichain.org"
+    posts = listed.json()["posts"]
+    assert [post["title"] for post in posts] == ["Second", "First"]
+    assert posts[0]["category"] == "Update"
+    assert "created_at" in posts[0]
+    assert service.store.list_news_posts()[0]["title"] == "Second"
+
+
+def test_founder_signature_can_publish_and_delete_news(
+    client: TestClient, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FOUNDER_ADDRESS", ALICE)
+    founder = Keypair.create_from_uri("//Alice", ss58_format=42)
+    published = client.post(
+        "/news",
+        json=_publish_body(
+            address=ALICE,
+            keypair=founder,
+            timestamp=int(clock.now),
+            nonce="publish-ok",
+        ),
+    )
+    assert published.status_code == 200
+    post_id = published.json()["post"]["id"]
+
+    delete_payload = {
+        "action": "delete",
+        "title": "",
+        "category": "",
+        "body": "",
+        "timestamp": int(clock.now),
+        "nonce": "delete-ok",
+        "id": post_id,
+    }
+    deleted = client.request(
+        "DELETE",
+        f"/news/{post_id}",
+        json={
+            "address": ALICE,
+            "signature": _news_signature(founder, delete_payload),
+            "action": "delete",
+            "title": "",
+            "category": "",
+            "body": "",
+            "timestamp": int(clock.now),
+            "nonce": "delete-ok",
+        },
+    )
+    assert deleted.status_code == 200
+    assert client.get("/news").json()["posts"] == []
+
+
+def test_non_founder_news_publish_is_rejected(
+    client: TestClient, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FOUNDER_ADDRESS", ALICE)
+    bob = Keypair.create_from_uri("//Bob", ss58_format=42)
+    response = client.post(
+        "/news",
+        json=_publish_body(
+            address=BOB,
+            keypair=bob,
+            timestamp=int(clock.now),
+            nonce="bob-nonce",
+        ),
+    )
+    assert response.status_code == 403
+    assert client.get("/news").json()["posts"] == []
+
+
+def test_tampered_news_payload_and_replayed_nonce_are_rejected(
+    client: TestClient, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FOUNDER_ADDRESS", ALICE)
+    founder = Keypair.create_from_uri("//Alice", ss58_format=42)
+    body = _publish_body(
+        address=ALICE,
+        keypair=founder,
+        timestamp=int(clock.now),
+        nonce="replay-nonce",
+        title="Original title",
+    )
+    tampered = dict(body)
+    tampered["title"] = "Tampered title"
+    tampered_resp = client.post("/news", json=tampered)
+    assert tampered_resp.status_code == 403
+
+    accepted = client.post("/news", json=body)
+    assert accepted.status_code == 200
+
+    replay = client.post("/news", json=body)
+    assert replay.status_code == 403
+    assert len(client.get("/news").json()["posts"]) == 1
+
+    stale = _publish_body(
+        address=ALICE,
+        keypair=founder,
+        timestamp=int(clock.now) - 301,
+        nonce="stale-nonce",
+        title="Too old",
+    )
+    stale_resp = client.post("/news", json=stale)
+    assert stale_resp.status_code == 403

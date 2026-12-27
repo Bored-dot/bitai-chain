@@ -49,6 +49,13 @@ DEFAULT_CHALLENGE_TTL_S = 300
 IP_COOLDOWN_S = 24 * 60 * 60
 STATUS_CACHE_TTL_S = 10.0
 FEE_RESERVE_PLANCK = UNIT // 10  # keep 0.1 BTAI for fees
+DEFAULT_FOUNDER_ADDRESS = "5HW4bZgvQk5ZVBbyF5iXJgyiQoNqdLcQfL1HmeHu9LorE12p"
+NEWS_TTL_S = 300
+NEWS_LIST_LIMIT = 20
+NEWS_TITLE_MAX = 200
+NEWS_BODY_MAX = 8000
+NEWS_NONCE_MAX = 128
+NEWS_CATEGORIES = ("Live", "Update", "Roadmap", "Maintenance")
 T = TypeVar("T")
 RPC_RECONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, OSError, WebSocketException)
 DATA_DIR = Path.home() / ".local" / "share" / "bitai-faucet"
@@ -168,6 +175,68 @@ def validate_ss58_address(address: str) -> str:
     if encoded != candidate:
         raise FaucetError("Invalid SS58 address for prefix 42")
     return candidate
+
+
+def founder_address() -> str:
+    configured = os.environ.get("FOUNDER_ADDRESS", "").strip()
+    return configured or DEFAULT_FOUNDER_ADDRESS
+
+
+def canonical_news_payload(
+    *,
+    action: str,
+    title: str,
+    category: str,
+    body: str,
+    timestamp: int,
+    nonce: str,
+    post_id: Optional[int] = None,
+) -> str:
+    payload: dict[str, Any] = {
+        "action": action,
+        "body": body,
+        "category": category,
+        "nonce": nonce,
+        "timestamp": int(timestamp),
+        "title": title,
+    }
+    if post_id is not None:
+        payload["id"] = int(post_id)
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+
+
+def normalize_news_signature(signature: str) -> str:
+    text = (signature or "").strip()
+    if not text:
+        raise FaucetError("Founder signature is required", 403)
+    if not text.startswith("0x"):
+        text = "0x" + text
+    return text
+
+
+def verify_founder_news_auth(
+    *,
+    address: str,
+    signature: str,
+    payload_json: str,
+) -> str:
+    founder = founder_address()
+    try:
+        wallet = validate_ss58_address(address)
+    except FaucetError as exc:
+        raise FaucetError("Only the Founder wallet can publish or delete news", 403) from exc
+    if wallet != founder:
+        raise FaucetError("Only the Founder wallet can publish or delete news", 403)
+    try:
+        keypair = Keypair(ss58_address=founder, ss58_format=SS58_FORMAT)
+        verified = keypair.verify(payload_json, normalize_news_signature(signature))
+    except FaucetError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise FaucetError("Invalid Founder signature", 403) from exc
+    if not verified:
+        raise FaucetError("Invalid Founder signature", 403)
+    return wallet
 
 
 def cors_origins() -> list[str]:
@@ -307,6 +376,18 @@ class ClaimStore:
                 CREATE INDEX IF NOT EXISTS idx_claims_time ON claims(created_at);
                 CREATE TABLE IF NOT EXISTS used_challenges (
                     challenge_id TEXT PRIMARY KEY,
+                    used_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS news_posts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_news_posts_created ON news_posts(created_at DESC, id DESC);
+                CREATE TABLE IF NOT EXISTS used_news_nonces (
+                    nonce TEXT PRIMARY KEY,
                     used_at REAL NOT NULL
                 );
                 """
@@ -542,6 +623,84 @@ class ClaimStore:
             nonce_before=0,
         )
         self.confirm_claim(wallet, block_hash)
+
+    def list_news_posts(self, limit: int = NEWS_LIST_LIMIT) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, title, category, body, created_at
+                FROM news_posts
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def news_nonce_used(self, nonce: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM used_news_nonces WHERE nonce = ?",
+                (nonce,),
+            ).fetchone()
+            return row is not None
+
+    def consume_news_nonce(self, nonce: str, used_at: float) -> None:
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                existing = self._conn.execute(
+                    "SELECT 1 FROM used_news_nonces WHERE nonce = ?",
+                    (nonce,),
+                ).fetchone()
+                if existing is not None:
+                    raise FaucetError("This news nonce was already used", 403)
+                self._conn.execute(
+                    "INSERT INTO used_news_nonces (nonce, used_at) VALUES (?, ?)",
+                    (nonce, used_at),
+                )
+                cutoff = float(used_at) - (NEWS_TTL_S * 2)
+                self._conn.execute("DELETE FROM used_news_nonces WHERE used_at < ?", (cutoff,))
+                self._conn.commit()
+            except FaucetError:
+                self._rollback_quietly()
+                raise
+            except sqlite3.IntegrityError as exc:
+                self._rollback_quietly()
+                raise FaucetError("This news nonce was already used", 403) from exc
+            except Exception:
+                self._rollback_quietly()
+                raise
+
+    def insert_news_post(
+        self,
+        *,
+        title: str,
+        category: str,
+        body: str,
+        created_at: float,
+    ) -> dict[str, Any]:
+        with self._lock:
+            cursor = self._conn.execute(
+                """
+                INSERT INTO news_posts (title, category, body, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (title, category, body, created_at),
+            )
+            self._conn.commit()
+            post_id = int(cursor.lastrowid)
+            row = self._conn.execute(
+                "SELECT id, title, category, body, created_at FROM news_posts WHERE id = ?",
+                (post_id,),
+            ).fetchone()
+            return dict(row)
+
+    def delete_news_post(self, post_id: int) -> bool:
+        with self._lock:
+            cursor = self._conn.execute("DELETE FROM news_posts WHERE id = ?", (int(post_id),))
+            self._conn.commit()
+            return cursor.rowcount > 0
 
 
 class SubstrateChain:
@@ -883,12 +1042,168 @@ class FaucetService:
             "faucet_address": self.chain.address,
         }
 
+    def list_news(self) -> dict[str, Any]:
+        posts = []
+        for row in self.store.list_news_posts(NEWS_LIST_LIMIT):
+            posts.append(
+                {
+                    "id": int(row["id"]),
+                    "title": str(row["title"]),
+                    "category": str(row["category"]),
+                    "body": str(row["body"]),
+                    "created_at": float(row["created_at"]),
+                }
+            )
+        return {"posts": posts}
+
+    def _require_fresh_news_auth(
+        self,
+        *,
+        address: str,
+        signature: str,
+        action: str,
+        title: str,
+        category: str,
+        body: str,
+        timestamp: Any,
+        nonce: str,
+        post_id: Optional[int] = None,
+    ) -> tuple[str, int, str]:
+        try:
+            ts = int(timestamp)
+        except (TypeError, ValueError) as exc:
+            raise FaucetError("News timestamp must be a unix timestamp", 403) from exc
+        nonce_value = str(nonce or "").strip()
+        if not nonce_value or len(nonce_value) > NEWS_NONCE_MAX:
+            raise FaucetError("A fresh news nonce is required", 403)
+        now = self.clock()
+        if abs(now - ts) > NEWS_TTL_S:
+            raise FaucetError("News signature timestamp is expired or too far in the future", 403)
+        payload_json = canonical_news_payload(
+            action=action,
+            title=title,
+            category=category,
+            body=body,
+            timestamp=ts,
+            nonce=nonce_value,
+            post_id=post_id,
+        )
+        wallet = verify_founder_news_auth(
+            address=address,
+            signature=signature,
+            payload_json=payload_json,
+        )
+        if self.store.news_nonce_used(nonce_value):
+            raise FaucetError("This news nonce was already used", 403)
+        return wallet, ts, nonce_value
+
+    def publish_news(
+        self,
+        *,
+        address: str,
+        signature: str,
+        title: str,
+        category: str,
+        body: str,
+        timestamp: Any,
+        nonce: str,
+        action: str = "publish",
+    ) -> dict[str, Any]:
+        action_name = (action or "").strip().lower()
+        if action_name != "publish":
+            raise FaucetError("News action must be publish", 403)
+        title_text = (title or "").strip()
+        category_text = (category or "").strip()
+        body_text = (body or "").strip()
+        _, ts, nonce_value = self._require_fresh_news_auth(
+            address=address,
+            signature=signature,
+            action="publish",
+            title=title_text,
+            category=category_text,
+            body=body_text,
+            timestamp=timestamp,
+            nonce=nonce,
+        )
+        if not title_text or len(title_text) > NEWS_TITLE_MAX:
+            raise FaucetError("News title is required", 400)
+        if category_text not in NEWS_CATEGORIES:
+            raise FaucetError("News category must be Live, Update, Roadmap, or Maintenance", 400)
+        if not body_text or len(body_text) > NEWS_BODY_MAX:
+            raise FaucetError("News body is required", 400)
+        self.store.consume_news_nonce(nonce_value, self.clock())
+        post = self.store.insert_news_post(
+            title=title_text,
+            category=category_text,
+            body=body_text,
+            created_at=float(ts),
+        )
+        return {"ok": True, "post": post}
+
+    def delete_news(
+        self,
+        *,
+        post_id: int,
+        address: str,
+        signature: str,
+        timestamp: Any,
+        nonce: str,
+        action: str = "delete",
+        title: str = "",
+        category: str = "",
+        body: str = "",
+    ) -> dict[str, Any]:
+        action_name = (action or "").strip().lower()
+        if action_name != "delete":
+            raise FaucetError("News action must be delete", 403)
+        title_text = title or ""
+        category_text = category or ""
+        body_text = body or ""
+        _, _, nonce_value = self._require_fresh_news_auth(
+            address=address,
+            signature=signature,
+            action="delete",
+            title=title_text,
+            category=category_text,
+            body=body_text,
+            timestamp=timestamp,
+            nonce=nonce,
+            post_id=int(post_id),
+        )
+        self.store.consume_news_nonce(nonce_value, self.clock())
+        deleted = self.store.delete_news_post(int(post_id))
+        if not deleted:
+            raise FaucetError("News post not found", 404)
+        return {"ok": True, "id": int(post_id)}
+
 
 class ClaimRequest(BaseModel):
     address: str = Field(..., min_length=1)
     tier: str = Field(..., min_length=1)
     challenge_token: str = Field(..., min_length=1)
     answer: str | int
+
+
+class NewsPublishRequest(BaseModel):
+    address: str = Field(..., min_length=1)
+    signature: str = Field(..., min_length=1)
+    action: str = "publish"
+    title: str = Field(..., min_length=1)
+    category: str = Field(..., min_length=1)
+    body: str = Field(..., min_length=1)
+    timestamp: int | float
+    nonce: str = Field(..., min_length=1)
+
+
+class NewsDeleteRequest(BaseModel):
+    address: str = Field(..., min_length=1)
+    signature: str = Field(..., min_length=1)
+    action: str = "delete"
+    title: str = ""
+    category: str = ""
+    body: str = ""
+    timestamp: int | float
+    nonce: str = Field(..., min_length=1)
 
 
 def create_app(service: Optional[FaucetService] = None) -> FastAPI:
@@ -913,7 +1228,7 @@ def create_app(service: Optional[FaucetService] = None) -> FastAPI:
         allow_origins=cors_origins(),
         allow_origin_regex=r"https://.*\.github\.io|https://([a-z0-9-]+\.)*bitaichain\.org",
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
 
@@ -960,6 +1275,61 @@ def create_app(service: Optional[FaucetService] = None) -> FastAPI:
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/news")
+    def list_news() -> dict[str, Any]:
+        try:
+            return get_service().list_news()
+        except HTTPException:
+            raise
+        except FaucetError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("news list failed")
+            raise HTTPException(status_code=502, detail=f"Unable to load news: {exc}") from exc
+
+    @app.post("/news")
+    def publish_news(body: NewsPublishRequest) -> dict[str, Any]:
+        try:
+            return get_service().publish_news(
+                address=body.address,
+                signature=body.signature,
+                title=body.title,
+                category=body.category,
+                body=body.body,
+                timestamp=body.timestamp,
+                nonce=body.nonce,
+                action=body.action,
+            )
+        except HTTPException:
+            raise
+        except FaucetError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("news publish failed")
+            raise HTTPException(status_code=502, detail=f"Unable to publish news: {exc}") from exc
+
+    @app.delete("/news/{post_id}")
+    def delete_news(post_id: int, body: NewsDeleteRequest) -> dict[str, Any]:
+        try:
+            return get_service().delete_news(
+                post_id=post_id,
+                address=body.address,
+                signature=body.signature,
+                timestamp=body.timestamp,
+                nonce=body.nonce,
+                action=body.action,
+                title=body.title,
+                category=body.category,
+                body=body.body,
+            )
+        except HTTPException:
+            raise
+        except FaucetError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("news delete failed")
+            raise HTTPException(status_code=502, detail=f"Unable to delete news: {exc}") from exc
 
     return app
 

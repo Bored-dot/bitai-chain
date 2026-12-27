@@ -98,6 +98,7 @@
         <span class="font-display text-lg font-bold tracking-tight">bitAI <span class="text-mist">BTAI</span></span>
       </a>
       <nav class="hidden items-center gap-5 text-sm text-mist lg:flex">
+        <a class="hover:text-white" href="#news">News</a>
         <a class="hover:text-white" href="#about">About</a>
         <a class="hover:text-white" href="#start">How to start</a>
         <a class="hover:text-white" href="#faucet">Faucet</a>
@@ -119,6 +120,7 @@
     </div>
     <nav id="mobile-nav" class="hidden border-t border-line/80 px-5 py-4 text-sm text-mist lg:hidden">
       <div class="mx-auto flex max-w-6xl flex-col gap-3">
+        <a class="hover:text-white" href="#news">News &amp; Updates</a>
         <a class="hover:text-white" href="#about">About bitAI</a>
         <a class="hover:text-white" href="#start">How to start mining</a>
         <a class="hover:text-white" href="#faucet">Starter Faucet</a>
@@ -172,6 +174,49 @@
           <div class="rounded-2xl border border-line bg-ink/60 p-3"><dt class="text-mist">Public RPC</dt><dd class="mt-1 truncate font-mono text-xs text-mint">wss://rpc.bitaichain.org</dd></div>
         </dl>
       </aside>
+    </section>
+
+    <section id="news" class="mx-auto max-w-6xl px-5 py-12">
+      <div class="rounded-[2rem] border border-line bg-panel p-6 md:p-8">
+        <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+          <div>
+            <p class="mb-3 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Official</p>
+            <h2 class="font-display text-3xl font-bold">News &amp; Protocol Updates</h2>
+            <p class="mt-2 max-w-3xl text-sm text-mist">Signed announcements from the bitAI Founder wallet. Posts are published with SubWallet message signing and stored by the faucet service.</p>
+          </div>
+          <p id="news-status" class="text-sm text-mist">Loading updates…</p>
+        </div>
+
+        <div id="founder-news-panel" class="mt-6 hidden rounded-3xl border border-gold/30 bg-ink/70 p-5">
+          <h3 class="font-display text-xl text-white">Founder Post Update</h3>
+          <p class="mt-2 text-sm text-mist">Connect the Founder wallet, then sign a message to publish or delete. No on-chain transaction is required.</p>
+          <form id="founder-news-form" class="mt-5 grid gap-4">
+            <div>
+              <label class="mb-2 block text-sm font-medium" for="founder-news-title">Title</label>
+              <input id="founder-news-title" name="title" maxlength="200" required class="w-full rounded-2xl border border-line bg-panel px-4 py-3 text-sm text-white placeholder:text-slate-500" placeholder="Mainnet maintenance window" />
+            </div>
+            <div>
+              <label class="mb-2 block text-sm font-medium" for="founder-news-category">Category</label>
+              <select id="founder-news-category" name="category" class="w-full rounded-2xl border border-line bg-panel px-4 py-3 text-sm text-white">
+                <option value="Live">Live</option>
+                <option value="Update" selected>Update</option>
+                <option value="Roadmap">Roadmap</option>
+                <option value="Maintenance">Maintenance</option>
+              </select>
+            </div>
+            <div>
+              <label class="mb-2 block text-sm font-medium" for="founder-news-body">Body</label>
+              <textarea id="founder-news-body" name="body" rows="5" maxlength="8000" required class="w-full rounded-2xl border border-line bg-panel px-4 py-3 text-sm text-white placeholder:text-slate-500" placeholder="Markdown or plain text"></textarea>
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+              <button id="founder-news-publish-btn" type="submit" class="rounded-full bg-mint px-5 py-3 text-sm font-semibold text-ink hover:bg-emerald-300">Sign &amp; Publish</button>
+              <p id="founder-news-form-status" class="text-sm text-mist">Ready to sign with SubWallet.</p>
+            </div>
+          </form>
+        </div>
+
+        <div id="news-list" class="mt-6 grid gap-4"></div>
+      </div>
     </section>
 
     <section id="about" class="mx-auto max-w-6xl px-5 py-12">
@@ -1698,6 +1743,7 @@ cargo build --release</pre>
       const historyInput = document.getElementById("round-history-address");
       if (historyInput) historyInput.value = address;
       loadRoundHistory(address).catch(() => {});
+      syncFounderNewsUi();
     }
 
     async function useAlice() {
@@ -1714,6 +1760,7 @@ cargo build --release</pre>
       ui.pickerWrap.classList.add("hidden");
       setWalletStatus(`Development account //Alice · ${shortAddr(alicePair.address)}`);
       fillFaucetAddress(alicePair.address);
+      syncFounderNewsUi();
     }
 
     function readForm() {
@@ -3311,10 +3358,227 @@ cargo build --release</pre>
       }
     });
 
+    const FOUNDER_ADDRESS = "5HW4bZgvQk5ZVBbyF5iXJgyiQoNqdLcQfL1HmeHu9LorE12p";
+    const NEWS_CATEGORIES = ["Live", "Update", "Roadmap", "Maintenance"];
+    let newsPosts = [];
+
+    function newsApiBase() {
+      return faucetBaseUrl() || "https://faucet.bitaichain.org";
+    }
+
+    function canonicalNewsPayload(payload) {
+      const ordered = {};
+      Object.keys(payload).sort().forEach((key) => {
+        ordered[key] = payload[key];
+      });
+      return JSON.stringify(ordered);
+    }
+
+    function newsBytesToHex(bytes) {
+      return `0x${Array.from(bytes).map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+    }
+
+    function formatNewsTime(value) {
+      const ts = Number(value);
+      if (!Number.isFinite(ts) || ts <= 0) return "";
+      const date = new Date(ts * 1000);
+      if (Number.isNaN(date.getTime())) return "";
+      return date.toLocaleString();
+    }
+
+    function newsCategoryClass(category) {
+      if (category === "Live") return "border-mint/40 bg-mint/10 text-mint";
+      if (category === "Maintenance") return "border-gold/40 bg-gold/10 text-gold";
+      if (category === "Roadmap") return "border-sky-400/40 bg-sky-400/10 text-sky-300";
+      return "border-line bg-white/5 text-slate-200";
+    }
+
+    function renderNewsMarkdown(text) {
+      return escapeHtml(text)
+        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+        .replace(/\n/g, "<br />");
+    }
+
+    function isFounderConnected() {
+      const signer = currentSigner();
+      return Boolean(signer && signer.address === FOUNDER_ADDRESS);
+    }
+
+    function syncFounderNewsUi() {
+      const panel = document.getElementById("founder-news-panel");
+      if (panel) panel.classList.toggle("hidden", !isFounderConnected());
+      renderNewsPosts();
+    }
+
+    function renderNewsPosts() {
+      const list = document.getElementById("news-list");
+      if (!list) return;
+      const founder = isFounderConnected();
+      if (!newsPosts.length) {
+        list.innerHTML = `<p class="rounded-2xl border border-line bg-ink/60 px-4 py-5 text-sm text-mist">No protocol updates yet.</p>`;
+        return;
+      }
+      list.innerHTML = newsPosts.map((post) => {
+        const category = NEWS_CATEGORIES.includes(post.category) ? post.category : "Update";
+        const deleteBtn = founder
+          ? `<button type="button" data-news-delete="${escapeHtml(String(post.id))}" class="rounded-full border border-line px-3 py-1.5 text-xs font-semibold text-white hover:border-gold/50">Delete</button>`
+          : "";
+        return `<article class="rounded-3xl border border-line bg-ink/60 p-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex rounded-full border px-2.5 py-1 text-[11px] font-semibold ${newsCategoryClass(category)}">${escapeHtml(category)}</span>
+              <h3 class="font-display text-xl text-white">${escapeHtml(post.title || "")}</h3>
+            </div>
+            <div class="flex items-center gap-3">
+              <time class="font-mono text-xs text-mist">${escapeHtml(formatNewsTime(post.created_at))}</time>
+              ${deleteBtn}
+            </div>
+          </div>
+          <div class="mt-3 text-sm leading-relaxed text-mist">${renderNewsMarkdown(post.body || "")}</div>
+        </article>`;
+      }).join("");
+    }
+
+    async function loadNewsPosts() {
+      const status = document.getElementById("news-status");
+      try {
+        const response = await fetch(`${newsApiBase()}/news`, { method: "GET" });
+        if (!response.ok) throw new Error(`News request failed (${response.status})`);
+        const data = await response.json();
+        newsPosts = Array.isArray(data.posts) ? data.posts : [];
+        if (status) {
+          status.textContent = newsPosts.length
+            ? `${newsPosts.length} update${newsPosts.length === 1 ? "" : "s"}`
+            : "No updates yet";
+        }
+        renderNewsPosts();
+      } catch (err) {
+        newsPosts = [];
+        if (status) status.textContent = "Unable to load news right now.";
+        renderNewsPosts();
+      }
+    }
+
+    async function signNewsPayload(payload) {
+      const signer = currentSigner();
+      if (!signer || signer.address !== FOUNDER_ADDRESS) {
+        throw new Error("Connect the Founder wallet to publish news.");
+      }
+      if (!injector || !injector.signer || typeof injector.signer.signRaw !== "function") {
+        throw new Error("SubWallet message signing is required.");
+      }
+      const message = canonicalNewsPayload(payload);
+      const result = await injector.signer.signRaw({
+        address: signer.address,
+        data: newsBytesToHex(new TextEncoder().encode(message)),
+        type: "bytes",
+      });
+      if (!result || !result.signature) throw new Error("Wallet did not return a signature.");
+      return result.signature;
+    }
+
+    function freshNewsNonce() {
+      if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+      return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    }
+
+    async function publishFounderNews(event) {
+      event.preventDefault();
+      const status = document.getElementById("founder-news-form-status");
+      const title = (document.getElementById("founder-news-title")?.value || "").trim();
+      const category = (document.getElementById("founder-news-category")?.value || "").trim();
+      const body = (document.getElementById("founder-news-body")?.value || "").trim();
+      try {
+        if (!title || !body) throw new Error("Title and body are required.");
+        if (status) status.textContent = "Waiting for SubWallet signature…";
+        const payload = {
+          action: "publish",
+          title,
+          category,
+          body,
+          timestamp: Math.floor(Date.now() / 1000),
+          nonce: freshNewsNonce(),
+        };
+        const signature = await signNewsPayload(payload);
+        const response = await fetch(`${newsApiBase()}/news`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            address: FOUNDER_ADDRESS,
+            signature,
+            action: payload.action,
+            title: payload.title,
+            category: payload.category,
+            body: payload.body,
+            timestamp: payload.timestamp,
+            nonce: payload.nonce,
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || `Publish failed (${response.status})`);
+        document.getElementById("founder-news-form")?.reset();
+        const categorySelect = document.getElementById("founder-news-category");
+        if (categorySelect) categorySelect.value = "Update";
+        if (status) status.textContent = "Published.";
+        await loadNewsPosts();
+      } catch (err) {
+        if (status) status.textContent = err.message || "Publish failed.";
+      }
+    }
+
+    async function deleteFounderNews(postId) {
+      const status = document.getElementById("founder-news-form-status") || document.getElementById("news-status");
+      try {
+        if (status) status.textContent = "Waiting for SubWallet signature…";
+        const payload = {
+          action: "delete",
+          title: "",
+          category: "",
+          body: "",
+          timestamp: Math.floor(Date.now() / 1000),
+          nonce: freshNewsNonce(),
+          id: Number(postId),
+        };
+        const signature = await signNewsPayload(payload);
+        const response = await fetch(`${newsApiBase()}/news/${encodeURIComponent(postId)}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            address: FOUNDER_ADDRESS,
+            signature,
+            action: payload.action,
+            title: payload.title,
+            category: payload.category,
+            body: payload.body,
+            timestamp: payload.timestamp,
+            nonce: payload.nonce,
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || `Delete failed (${response.status})`);
+        if (status) status.textContent = "Deleted.";
+        await loadNewsPosts();
+      } catch (err) {
+        if (status) status.textContent = err.message || "Delete failed.";
+      }
+    }
+
+    function startNewsBoard() {
+      document.getElementById("founder-news-form")?.addEventListener("submit", publishFounderNews);
+      document.getElementById("news-list")?.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-news-delete]");
+        if (!button) return;
+        deleteFounderNews(button.getAttribute("data-news-delete"));
+      });
+      syncFounderNewsUi();
+      loadNewsPosts();
+    }
+
     updateBountyPreview();
     paintRpcButtons();
     poolUi.rpc.value = displayedRpcUrl();
     startFaucetWidget();
+    startNewsBoard();
     startBitpool().then(() => {
       if (api && api.isConnected) {
         setWalletStatus(`RPC ready · ${rpcUrl}`);
