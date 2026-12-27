@@ -47,6 +47,8 @@ submitter_x25519.key
 !miner-client/.env.example
 
 # Faucet signing secret, local claim DB, and virtualenv
+hmac.secret
+**/hmac.secret
 /faucet-service/.faucet.env
 .faucet.env*
 **/.faucet.env*

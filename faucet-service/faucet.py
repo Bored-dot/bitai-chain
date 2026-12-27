@@ -188,23 +188,24 @@ def ensure_data_dir(path: Path) -> None:
         pass
 
 
-def load_or_create_hmac_secret(data_dir: Path) -> bytes:
+def load_hmac_secret() -> bytes:
+    """Load the challenge HMAC key from the environment or derive an in-memory secret.
+
+    Never writes unencrypted secret material to disk. Prefer FAUCET_HMAC_SECRET from
+    the process environment / .faucet.env. If that is unset, derive a stable
+    in-memory key from FAUCET_SURI, otherwise use an ephemeral os.urandom(32) key.
+    """
     configured = os.environ.get("FAUCET_HMAC_SECRET", "").strip()
     if configured:
         return configured.encode("utf-8")
-    ensure_data_dir(data_dir)
-    secret_path = data_dir / "hmac.secret"
-    if secret_path.is_file():
-        secret = secret_path.read_bytes().strip()
-        if secret:
-            return secret
-    secret = secrets.token_hex(32).encode("utf-8")
-    secret_path.write_bytes(secret)
-    try:
-        os.chmod(secret_path, 0o600)
-    except OSError:
-        pass
-    return secret
+    suri = os.environ.get("FAUCET_SURI", "").strip()
+    if suri:
+        return hmac.new(
+            b"bitai-faucet-hmac-v1",
+            suri.encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
+    return os.urandom(32)
 
 
 LOOPBACK_PEERS = {"127.0.0.1", "::1"}
@@ -264,7 +265,7 @@ class FaucetConfig:
             miner_pause_at=int(os.environ.get("FAUCET_MINER_PAUSE_AT", DEFAULT_MINER_PAUSE_AT)),
             challenge_ttl_s=int(os.environ.get("FAUCET_CHALLENGE_TTL_S", DEFAULT_CHALLENGE_TTL_S)),
             db_path=db_path,
-            hmac_secret=load_or_create_hmac_secret(data_dir),
+            hmac_secret=load_hmac_secret(),
             suri=suri,
         )
 

@@ -22,6 +22,7 @@ from faucet import (
     SubstrateChain,
     client_ip,
     create_app,
+    load_hmac_secret,
     validate_ss58_address,
 )
 
@@ -136,6 +137,39 @@ def claim(service: FaucetService, address: str, tier: str, ip: str = "203.0.113.
         answer=answer,
         ip=ip,
     )
+
+
+def test_hmac_secret_loaded_from_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("faucet.load_env_files", lambda: None)
+    monkeypatch.setenv("FAUCET_HMAC_SECRET", "env-hmac-secret-value")
+    monkeypatch.setenv("FAUCET_SURI", "//Ferdie")
+    monkeypatch.setenv("FAUCET_DATA_DIR", str(tmp_path))
+    secret = load_hmac_secret()
+    assert secret == b"env-hmac-secret-value"
+    config = FaucetConfig.from_env(require_suri=True)
+    assert config.hmac_secret == b"env-hmac-secret-value"
+    assert not (tmp_path / "hmac.secret").exists()
+    assert list(tmp_path.glob("**/hmac.secret")) == []
+
+
+def test_hmac_secret_derived_in_memory_without_writing_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("faucet.load_env_files", lambda: None)
+    monkeypatch.delenv("FAUCET_HMAC_SECRET", raising=False)
+    monkeypatch.setenv("FAUCET_SURI", "//Ferdie")
+    monkeypatch.setenv("FAUCET_DATA_DIR", str(tmp_path))
+    first = load_hmac_secret()
+    second = load_hmac_secret()
+    assert first == second
+    assert len(first) == 32
+    config = FaucetConfig.from_env(require_suri=True)
+    assert config.hmac_secret == first
+    assert not (tmp_path / "hmac.secret").exists()
+    source = Path(__file__).resolve().parent / "faucet.py"
+    text = source.read_text(encoding="utf-8")
+    assert "hmac.secret" not in text
+    assert "write_bytes" not in text
 
 
 def test_ss58_prefix_42_validation() -> None:

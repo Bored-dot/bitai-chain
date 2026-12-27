@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-node-latest
@@ -23,9 +23,11 @@ jobs:
   release-node:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Free disk space
         uses: ./.github/actions/free-disk-space
@@ -57,7 +59,7 @@ jobs:
           ls -lh bitai-node-linux-x86_64.tar.gz bitai-node-linux-x86_64.tar.gz.sha256
 
       - name: Publish latest GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: latest
           name: latest
