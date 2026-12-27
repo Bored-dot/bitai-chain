@@ -1,4 +1,4 @@
-fastapi>=0.115.0
+fastapi>=0.168.4
 uvicorn[standard]>=0.32.0
 substrate-interface>=1.7.11
 python-dotenv>=1.2.2
