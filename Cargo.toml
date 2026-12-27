@@ -65,7 +65,7 @@ frame-metadata-hash-extension = { version = "0.18.0", default-features = false }
 frame-system = { version = "50.0.0", default-features = false }
 futures = { version = "0.3.34" }
 jsonrpsee = { version = "0.24.11" }
-pallet-transaction-payment = { version = "51.0.0", default-features = false }
+pallet-transaction-payment = { version = "52.0.0", default-features = false }
 pallet-transaction-payment-rpc = { version = "54.0.0", default-features = false }
 sc-basic-authorship = { version = "0.59.0", default-features = false }
 sc-cli = { version = "0.65.0", default-features = false }
