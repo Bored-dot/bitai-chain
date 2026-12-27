@@ -3,6 +3,6 @@ torch>=2.13.0
 safetensors>=0.4.5
 numpy>=1.26.0
 rich>=13.7.0
-nvidia-ml-py>=12.535.0
+nvidia-ml-py>=13.620.70
 requests>=2.33.0
 PyNaCl>=1.6.2
