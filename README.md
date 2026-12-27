@@ -7,12 +7,12 @@
 Decentralized Layer-1 blockchain on the Polkadot SDK (Substrate) with **Proof of Useful Work** consensus. GPU and CPU miners train AI models, validators check proofs, and rewards are split according to Fair Launch rules.
 
 <p align="center">
-  <a href="https://bored-dot.github.io/bitai-chain/website/"><img src="https://img.shields.io/badge/Live%20Explorer-bitAI-3dffb0?style=for-the-badge" alt="Live Explorer" /></a>
+  <a href="https://bitaichain.org"><img src="https://img.shields.io/badge/Live%20Explorer-bitAI-3dffb0?style=for-the-badge" alt="Live Explorer" /></a>
   <a href="https://t.me/bitai_network"><img src="https://img.shields.io/badge/Telegram-bitai__network-2CA5E0?style=for-the-badge&logo=telegram&logoColor=white" alt="Official Telegram" /></a>
   <a href="https://github.com/Bored-dot/bitai-chain"><img src="https://img.shields.io/badge/GitHub-Bored--dot%2Fbitai--chain-181717?style=for-the-badge&logo=github" alt="GitHub repository" /></a>
 </p>
 
-- **Live Explorer:** [https://bored-dot.github.io/bitai-chain/website/](https://bored-dot.github.io/bitai-chain/website/)
+- **Live Explorer:** [https://bitaichain.org](https://bitaichain.org) · [https://www.bitaichain.org](https://www.bitaichain.org)
 - **Official Telegram:** [https://t.me/bitai_network](https://t.me/bitai_network)
 - **Source code:** [https://github.com/Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain)
 - **Technical specification:** [ARCHITECTURE.md](./ARCHITECTURE.md)
