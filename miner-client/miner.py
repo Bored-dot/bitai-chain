@@ -2897,13 +2897,25 @@ def resolve_round_model(
         download_ipfs_safetensors(cid, dest)
         state = read_safetensors_state(dest)
     except requests.RequestException as exc:
-        LOG.warning("IPFS model fetch failed (%s); falling back to synthetic weights", exc)
-        return tiny
+        LOG.warning(
+            "paid task model CID %s IPFS fetch failed (%s); skipping round",
+            cid,
+            exc,
+        )
+        raise RuntimeError(
+            f"paid task model CID {cid} unavailable from IPFS; skipping round"
+        ) from exc
     except RuntimeError as exc:
         message = str(exc).lower()
         if "cannot fetch ipfs cid" in message:
-            LOG.warning("IPFS model %s unavailable (%s); falling back to synthetic weights", cid, exc)
-            return tiny
+            LOG.warning(
+                "paid task model CID %s unavailable (%s); skipping round",
+                cid,
+                exc,
+            )
+            raise RuntimeError(
+                f"paid task model CID {cid} unavailable from IPFS; skipping round"
+            ) from exc
         raise
     model = load_state_dict(
         state,
@@ -2955,16 +2967,56 @@ def maybe_load_task_dataset(
     return features, labels
 
 
+def safetensors_has_dataset_keys(path: Path) -> bool:
+    """True when a `.safetensors` payload includes both feature and label tensors."""
+    assert_safe_model_path(path, must_exist=True)
+    tensors = load_file(str(path), device="cpu")
+    has_features = any(key in tensors for key in DATASET_FEATURE_KEYS)
+    has_labels = any(key in tensors for key in DATASET_LABEL_KEYS)
+    return has_features and has_labels
+
+
+def safetensors_has_float_weights(path: Path) -> bool:
+    """True when a `.safetensors` payload contains at least one non-empty float tensor."""
+    assert_safe_model_path(path, must_exist=True)
+    tensors = load_file(str(path), device="cpu")
+    return any(
+        torch.is_tensor(tensor) and tensor.is_floating_point() and int(tensor.numel()) > 0
+        for tensor in tensors.values()
+    )
+
+
 def maybe_load_universal_dataset(
     data_cid: str,
     artifact_dir: Path,
+    *,
+    model_cid: str = "",
 ) -> Optional[tuple[torch.Tensor, torch.Tensor]]:
-    """Load a paid custom-task dataset, preserving original label dtypes."""
+    """Load a paid custom-task dataset, preserving original label dtypes.
+
+    When `data_cid` matches `model_cid`, or the downloaded payload is a weights-only
+    checkpoint without feature/label tensors, return None so training falls back to
+    deterministic `projection_loss` on the loaded model weights.
+    """
     cid = (data_cid or "").strip()
+    model = (model_cid or "").strip()
     if is_placeholder_cid(cid):
+        return None
+    if model and cid == model:
+        LOG.info(
+            "data_cid equals model_cid (%s); falling back to projection_loss on the loaded model weights",
+            cid,
+        )
         return None
     dest = artifact_dir / "task_data.safetensors"
     download_ipfs_safetensors(cid, dest)
+    if not safetensors_has_dataset_keys(dest) and safetensors_has_float_weights(dest):
+        LOG.info(
+            "data_cid %s contains float model weights without feature/label keys; "
+            "falling back to projection_loss on the loaded model weights",
+            cid,
+        )
+        return None
     features, labels = load_dataset_safetensors(
         dest,
         preserve_label_dtype=True,
@@ -3514,7 +3566,11 @@ def train_round(
         raise
     paid_dataset: Optional[tuple[torch.Tensor, torch.Tensor]] = None
     if universal and not fallback:
-        paid_dataset = maybe_load_universal_dataset(data_cid, artifact_dir)
+        paid_dataset = maybe_load_universal_dataset(
+            data_cid,
+            artifact_dir,
+            model_cid=model_cid,
+        )
     if universal:
         optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
         criterion = None
