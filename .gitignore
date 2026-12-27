@@ -30,6 +30,13 @@ _verify_task.py
 *.tmp
 *.log
 
+# Submitter X25519 private keys for encrypted model outputs
+*.x25519
+**/*.x25519
+submitter_x25519.key
+**/submitter_x25519.key
+**/.bitai-submitter/
+
 # Local chain data
 /my-chain-state/
 

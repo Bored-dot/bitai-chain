@@ -43,6 +43,15 @@ from substrateinterface import Keypair, SubstrateInterface
 from substrateinterface.exceptions import SubstrateRequestException
 
 try:
+    from nacl.exceptions import CryptoError
+    from nacl.public import PrivateKey, PublicKey, SealedBox
+except ImportError:  # pragma: no cover - installed via requirements.txt
+    CryptoError = Exception  # type: ignore[misc,assignment]
+    PrivateKey = None  # type: ignore[assignment]
+    PublicKey = None  # type: ignore[assignment]
+    SealedBox = None  # type: ignore[assignment]
+
+try:
     from rich import box
     from rich.console import Console, Group
     from rich.live import Live
@@ -141,7 +150,11 @@ DEFAULT_BASELINE_MODEL_MAX_BYTES = 32 * 1024 * 1024
 DEFAULT_BASELINE_DOWNLOAD_TIMEOUT_S = 60.0
 DEFAULT_BASELINE_LOAD_LOG = "loaded default baseline Hugging Face model (bert-tiny .safetensors)"
 OUTPUT_KEEP_COUNT = 10
-OUTPUT_CHECKPOINT_RE = re.compile(r"^round_\d+_[A-Za-z0-9]+\.safetensors$")
+OUTPUT_CHECKPOINT_RE = re.compile(r"^round_\d+_[A-Za-z0-9]+\.(?:safetensors|bitai\.enc)$")
+BITAI_ENC_MAGIC = b"BITAIENC"
+BITAI_ENCRYPT_TO_META = "bitai_encrypt_to"
+BITAI_ENC_SUFFIX = ".bitai.enc"
+X25519_KEY_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 KUBO_VERSION = "v0.43.2"
 KUBO_SHA256 = {
     "linux-amd64": "94b3199660350530438be8bebf51e1e995d0bfae57184294c2f35b9a128378ca",
@@ -2055,9 +2068,200 @@ def load_model_safetensors(model: nn.Module, path: Path) -> None:
     model.load_state_dict(state)
 
 
+def _nacl_available() -> bool:
+    return PrivateKey is not None and PublicKey is not None and SealedBox is not None
+
+
+def normalize_x25519_key_hex(value: Any) -> Optional[str]:
+    """Return a lowercase 64-char hex X25519 key, or None when the value is unusable."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower()
+    if text.startswith("0x"):
+        text = text[2:]
+    if not X25519_KEY_HEX_RE.fullmatch(text):
+        return None
+    try:
+        raw = bytes.fromhex(text)
+    except ValueError:
+        return None
+    if len(raw) != 32:
+        return None
+    return text
+
+
+def generate_submitter_x25519_keypair() -> tuple[str, str]:
+    """Create a submitter X25519 keypair as `(private_hex, public_hex)`."""
+    if not _nacl_available():
+        raise RuntimeError("PyNaCl is required to generate an X25519 submitter keypair")
+    secret = PrivateKey.generate()
+    return secret.encode().hex(), secret.public_key.encode().hex()
+
+
+def parse_safetensors_header(data: bytes) -> tuple[dict[str, Any], int]:
+    """Parse the safetensors JSON header and return `(header, header_len)`."""
+    assert_safe_safetensors_bytes(data, name="safetensors-header")
+    header_len = int.from_bytes(data[:8], "little")
+    raw = data[8 : 8 + header_len]
+    try:
+        header = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("safetensors header is not valid JSON") from exc
+    if not isinstance(header, dict):
+        raise RuntimeError("safetensors header must be a JSON object")
+    return header, header_len
+
+
+def read_safetensors_metadata(data: bytes) -> dict[str, str]:
+    """Return string `__metadata__` entries from a `.safetensors` payload."""
+    header, _ = parse_safetensors_header(data)
+    meta = header.get("__metadata__") or {}
+    if not isinstance(meta, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in meta.items():
+        if isinstance(key, str) and isinstance(value, str):
+            out[key] = value
+    return out
+
+
+def inject_bitai_encrypt_to(data: bytes, pubkey_hex: str) -> bytes:
+    """Embed `bitai_encrypt_to` in `__metadata__` while keeping tensor bytes identical."""
+    key = normalize_x25519_key_hex(pubkey_hex)
+    if key is None:
+        raise ValueError("bitai_encrypt_to must be a 64-character hex X25519 public key")
+    header, header_len = parse_safetensors_header(data)
+    payload = data[8 + header_len :]
+    meta = header.get("__metadata__")
+    clean_meta: dict[str, str] = {}
+    if isinstance(meta, dict):
+        for item_key, item_value in meta.items():
+            clean_meta[str(item_key)] = str(item_value)
+    clean_meta[BITAI_ENCRYPT_TO_META] = key
+    header["__metadata__"] = clean_meta
+    new_header = json.dumps(header, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    pad = (8 - (len(new_header) % 8)) % 8
+    if pad:
+        new_header += b" " * pad
+    rewritten = len(new_header).to_bytes(8, "little") + new_header + payload
+    assert_parsed_safetensors_bytes(rewritten, name="encrypted-metadata-model")
+    original_tensors = load_safetensors_bytes(data)
+    rewritten_tensors = load_safetensors_bytes(rewritten)
+    if set(original_tensors) != set(rewritten_tensors):
+        raise RuntimeError("metadata rewrite changed tensor names")
+    for name, tensor in original_tensors.items():
+        if not torch.equal(tensor, rewritten_tensors[name]):
+            raise RuntimeError(f"metadata rewrite changed tensor weights for {name}")
+    return rewritten
+
+
+def read_bitai_encrypt_to(data: bytes) -> Optional[str]:
+    """Read a valid submitter X25519 public key from model metadata, else None."""
+    try:
+        metadata = read_safetensors_metadata(data)
+    except (RuntimeError, OSError, ValueError) as exc:
+        LOG.warning("cannot read safetensors metadata for private-task encryption: %s", exc)
+        return None
+    raw = metadata.get(BITAI_ENCRYPT_TO_META)
+    if raw is None or str(raw).strip() == "":
+        return None
+    key = normalize_x25519_key_hex(raw)
+    if key is None:
+        LOG.warning("ignoring invalid bitai_encrypt_to metadata; publishing open-source weights")
+        return None
+    return key
+
+
+def is_encrypted_model_bytes(data: bytes) -> bool:
+    return bool(data) and data.startswith(BITAI_ENC_MAGIC)
+
+
+def encrypt_safetensors_for_submitter(plaintext: bytes, pubkey_hex: str) -> bytes:
+    """Seal trained `.safetensors` bytes to the submitter X25519 public key."""
+    assert_parsed_safetensors_bytes(plaintext, name="plaintext-trained-model")
+    key = normalize_x25519_key_hex(pubkey_hex)
+    if key is None:
+        raise ValueError("submitter X25519 public key must be 64 hex characters")
+    if not _nacl_available():
+        raise RuntimeError("PyNaCl is required to encrypt private model outputs")
+    sealed = SealedBox(PublicKey(bytes.fromhex(key))).encrypt(plaintext)
+    return BITAI_ENC_MAGIC + sealed
+
+
+def decrypt_safetensors_for_submitter(payload: bytes, private_hex: str) -> bytes:
+    """Open a `BITAIENC` artifact with the submitter X25519 private key."""
+    if not is_encrypted_model_bytes(payload):
+        raise ValueError("encrypted model is missing the BITAIENC header")
+    secret_hex = normalize_x25519_key_hex(private_hex)
+    if secret_hex is None:
+        raise ValueError("submitter X25519 private key must be 64 hex characters")
+    if not _nacl_available():
+        raise RuntimeError("PyNaCl is required to decrypt private model outputs")
+    box = SealedBox(PrivateKey(bytes.fromhex(secret_hex)))
+    plaintext = box.decrypt(payload[len(BITAI_ENC_MAGIC) :])
+    assert_parsed_safetensors_bytes(plaintext, name="decrypted-trained-model")
+    return plaintext
+
+
+def encryption_target_from_artifact_dir(artifact_dir: Path) -> Optional[str]:
+    """Read `bitai_encrypt_to` from the downloaded task input checkpoint."""
+    path = Path(artifact_dir) / "task_model.safetensors"
+    if not path.is_file():
+        return None
+    try:
+        return read_bitai_encrypt_to(path.read_bytes())
+    except OSError as exc:
+        LOG.warning("cannot read task model metadata from %s: %s", path, exc)
+        return None
+
+
+def encrypted_output_path(round_index: int, account: str) -> Path:
+    safe_account = re.sub(r"[^A-Za-z0-9]", "", account or "") or "unknown"
+    return ipfs_cache_dir() / "outputs" / f"round_{int(round_index)}_{safe_account}{BITAI_ENC_SUFFIX}"
+
+
+def prepare_round_publish_path(
+    plaintext_path: Path,
+    artifact_dir: Path,
+    *,
+    round_index: int,
+    account: str,
+) -> Path:
+    """Export trained weights and encrypt them when the input task requested privacy."""
+    output_path = export_round_output_safetensors(
+        plaintext_path,
+        round_index=round_index,
+        account=account,
+    )
+    encrypt_to = encryption_target_from_artifact_dir(artifact_dir)
+    if not encrypt_to:
+        return output_path
+    encrypted = encrypt_safetensors_for_submitter(plaintext_path.read_bytes(), encrypt_to)
+    enc_path = encrypted_output_path(round_index, account)
+    atomic_write_bytes(enc_path, encrypted)
+    LOG.info("encrypted trained weights for the submitter X25519 public key")
+    prune_round_outputs()
+    return enc_path
+
+
+def assert_publishable_model_path(path: Path, *, must_exist: bool = False) -> None:
+    """Allow plaintext `.safetensors` or `BITAIENC` `.bitai.enc` artifacts."""
+    dest = Path(path)
+    name = dest.name.lower()
+    if name.endswith(BITAI_ENC_SUFFIX):
+        if must_exist or dest.exists():
+            if not dest.is_file():
+                raise RuntimeError(f"model is not a file: {dest}")
+            payload = dest.read_bytes()
+            if not is_encrypted_model_bytes(payload) or len(payload) <= len(BITAI_ENC_MAGIC):
+                raise RuntimeError(f"encrypted artifact is missing the BITAIENC header: {dest.name}")
+        return
+    assert_safe_model_path(dest, must_exist=must_exist)
+
+
 def model_cid_from_file(path: Path) -> str:
-    """Deterministic public CID derived from the safetensors payload."""
-    assert_safe_model_path(path, must_exist=True)
+    """Deterministic public CID derived from the published payload."""
+    assert_publishable_model_path(path, must_exist=True)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     return f"bafy{digest[:56]}"
 
@@ -2353,7 +2557,12 @@ def _download_gateway_bytes(
         return b"".join(chunks)
 
 
-def fetch_ipfs_bytes(cid: str, *, max_bytes: Optional[int] = None) -> bytes:
+def fetch_ipfs_bytes(
+    cid: str,
+    *,
+    max_bytes: Optional[int] = None,
+    allow_encrypted: bool = False,
+) -> bytes:
     """Download a CID from cache or configured IPFS gateways with a hard size cap."""
     value = (cid or "").strip()
     if not is_safe_cid(value):
@@ -2378,6 +2587,10 @@ def fetch_ipfs_bytes(cid: str, *, max_bytes: Optional[int] = None) -> bytes:
                 payload = _download_gateway_bytes(
                     url, gateway, cid=value, limit=limit, deadline=deadline
                 )
+                if allow_encrypted and is_encrypted_model_bytes(payload):
+                    if len(payload) <= len(BITAI_ENC_MAGIC):
+                        raise RuntimeError(f"encrypted IPFS payload for {value} is truncated")
+                    return payload
                 assert_parsed_safetensors_bytes(payload, name=f"ipfs:{value}")
                 write_ipfs_cache(value, payload)
                 return payload
@@ -3097,14 +3310,17 @@ def ensure_local_ipfs_daemon() -> bool:
 
 def _remember_uploaded_checkpoint(path: Path, cid: str) -> None:
     try:
-        write_ipfs_cache(cid, path.read_bytes())
+        payload = path.read_bytes()
+        if is_encrypted_model_bytes(payload):
+            return
+        write_ipfs_cache(cid, payload)
     except OSError as exc:
         LOG.warning("cannot cache uploaded checkpoint %s: %s", cid, exc)
 
 
 def upload_to_local_ipfs(path: Path) -> Optional[str]:
-    """Pin a local `.safetensors` checkpoint and return the daemon CID."""
-    assert_safe_model_path(path, must_exist=True)
+    """Pin a local `.safetensors` or encrypted `.bitai.enc` artifact and return the daemon CID."""
+    assert_publishable_model_path(path, must_exist=True)
     api = ipfs_api_url()
     try:
         with path.open("rb") as handle:
@@ -3133,11 +3349,11 @@ def upload_to_local_ipfs(path: Path) -> Optional[str]:
 
 
 def upload_to_pinata(path: Path) -> Optional[str]:
-    """Pin a `.safetensors` checkpoint through Pinata and return the IPFS CID."""
+    """Pin a `.safetensors` or encrypted `.bitai.enc` artifact through Pinata and return the IPFS CID."""
     jwt = pinata_jwt()
     if not jwt:
         return None
-    assert_safe_model_path(path, must_exist=True)
+    assert_publishable_model_path(path, must_exist=True)
     headers = {"Authorization": f"Bearer {jwt}"}
     metadata = json.dumps({"name": path.name})
     try:
@@ -4615,11 +4831,18 @@ def mine_one_round(
         gradient = result.gradient
         iterations_done = result.iterations
         nonce = secrets.randbits(64)
-        output_path = export_round_output_safetensors(
-            result.model_path,
-            round_index=int(state["round"]),
-            account=keypair.ss58_address,
-        )
+        try:
+            output_path = prepare_round_publish_path(
+                result.model_path,
+                artifact_dir,
+                round_index=int(state["round"]),
+                account=keypair.ss58_address,
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("skipping round %s: cannot prepare trained output (%s)", state["round"], exc)
+            if INTENSITY is not None:
+                INTENSITY.end_round_work()
+            return
         model_cid = publish_model_cid(output_path)
         prune_round_outputs()
         commitment = proof_commitment(

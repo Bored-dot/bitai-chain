@@ -101,6 +101,7 @@
         <a class="hover:text-white" href="#start">How to start</a>
         <a class="hover:text-white" href="#faucet">Faucet</a>
         <a class="hover:text-white" href="#submit">Submit task</a>
+        <a class="hover:text-white" href="#models">Models Hub</a>
         <a class="font-semibold text-mint hover:text-white" href="#bitpool">bitpool</a>
         <a class="hover:text-white" href="#status">Network</a>
         <a class="hover:text-white" href="#community">Community</a>
@@ -120,6 +121,7 @@
         <a class="hover:text-white" href="#start">How to start mining</a>
         <a class="hover:text-white" href="#faucet">Starter Faucet</a>
         <a class="hover:text-white" href="#submit">Submit AI Training Task</a>
+        <a class="hover:text-white" href="#models">Trained Models Hub</a>
         <a class="font-semibold text-mint hover:text-white" href="#bitpool">bitpool live explorer</a>
         <a class="hover:text-white" href="#status">Network status</a>
         <a class="hover:text-white" href="#community">Community</a>
@@ -140,6 +142,7 @@
           <a href="#about" class="rounded-full border border-line px-5 py-3 text-sm font-semibold text-white hover:border-mint/50">What is bitAI?</a>
           <a href="#faucet" class="rounded-full border border-mint/40 px-5 py-3 text-sm font-semibold text-mint hover:bg-mint/10">Starter Faucet</a>
           <a href="#submit" class="rounded-full border border-line px-5 py-3 text-sm font-semibold text-white hover:border-mint/50">Submit AI Training Task</a>
+          <a href="#models" class="rounded-full border border-line px-5 py-3 text-sm font-semibold text-white hover:border-mint/50">Trained Models Hub</a>
           <a href="#bitpool" class="rounded-full border border-line px-5 py-3 text-sm font-semibold text-white hover:border-mint/50">Open bitpool</a>
         </div>
       </div>
@@ -654,6 +657,76 @@ cargo build --release</pre>
             <button id="refresh-tasks-btn" type="button" class="rounded-full border border-line px-3 py-1.5 text-xs font-semibold">Refresh</button>
           </div>
           <div id="recent-tasks" class="mt-4 space-y-3 text-sm text-mist">Connect to the chain to load published tasks.</div>
+        </div>
+
+        <div class="mt-8 rounded-2xl border border-line bg-ink/70 p-4">
+          <h3 class="font-display text-xl">Private task helper</h3>
+          <p class="mt-2 text-sm text-mist">Generate a submitter X25519 keypair in this browser, embed <span class="font-mono text-slate-200">bitai_encrypt_to</span> in <span class="font-mono text-slate-200">model.safetensors</span> metadata, and keep the private key locally. Tensor weights stay unchanged.</p>
+          <div class="mt-4 grid gap-3 md:grid-cols-2">
+            <label class="block text-sm">
+              <span class="mb-2 block text-mist">Model .safetensors</span>
+              <input id="private-model-file" type="file" accept=".safetensors" class="w-full rounded-2xl border border-line bg-panel px-4 py-3 text-sm text-white" />
+            </label>
+            <div class="flex flex-wrap items-end gap-2">
+              <button id="prepare-private-btn" type="button" class="rounded-full bg-mint px-4 py-2 text-sm font-semibold text-ink hover:bg-emerald-300">Prepare private model</button>
+            </div>
+          </div>
+          <p id="private-prepare-status" class="mt-3 text-sm text-mist">The private key never leaves this browser unless you download it.</p>
+          <pre id="private-prepare-keys" class="mt-3 hidden overflow-x-auto rounded-2xl border border-line bg-panel p-3 font-mono text-xs text-mint"></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="models" class="mx-auto max-w-6xl px-5 py-12">
+      <div class="rounded-[2rem] border border-line bg-panel p-6 md:p-8">
+        <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+          <div>
+            <p class="mb-3 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Completed rounds</p>
+            <h2 class="font-display text-3xl font-bold">Trained Models Hub</h2>
+            <p class="mt-2 max-w-3xl text-sm text-mist">Recent completed rounds with task type, privacy status, verified work score, and a download or decrypt action. Loss progress is taken from verified miner reveals.</p>
+          </div>
+          <button id="refresh-hub-btn" type="button" class="rounded-full border border-line px-3 py-1.5 text-xs font-semibold">Refresh hub</button>
+        </div>
+
+        <div class="mt-6 overflow-x-auto rounded-2xl border border-line">
+          <table class="min-w-full text-left text-sm">
+            <thead class="bg-ink/80 text-xs uppercase tracking-widest text-mist">
+              <tr>
+                <th class="px-4 py-3 font-medium">Round</th>
+                <th class="px-4 py-3 font-medium">Task type</th>
+                <th class="px-4 py-3 font-medium">Privacy</th>
+                <th class="px-4 py-3 font-medium">Verified work score</th>
+                <th class="px-4 py-3 font-medium">Download / Decrypt</th>
+              </tr>
+            </thead>
+            <tbody id="models-hub-body" class="divide-y divide-line/80 bg-ink/40">
+              <tr><td colspan="5" class="px-4 py-6 text-mist">Connect to the chain to load completed rounds.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="mt-8">
+          <h3 class="font-display text-xl">Loss progress feed</h3>
+          <div id="loss-progress-feed" class="mt-4 space-y-3 text-sm text-mist">Waiting for verified round losses.</div>
+        </div>
+
+        <div class="mt-8 rounded-2xl border border-line bg-ink/70 p-4">
+          <h3 class="font-display text-xl">Decrypt Private Model</h3>
+          <p class="mt-2 text-sm text-mist">Decrypt a downloaded <span class="font-mono text-slate-200">.bitai.enc</span> artifact locally with your X25519 private key. The file never leaves this browser. The helper checks the <span class="font-mono text-slate-200">BITAIENC</span> header, opens the NaCl SealedBox, and saves a <span class="font-mono text-slate-200">.safetensors</span> checkpoint.</p>
+          <div class="mt-4 grid gap-3 md:grid-cols-2">
+            <label class="block text-sm">
+              <span class="mb-2 block text-mist">Encrypted artifact</span>
+              <input id="decrypt-file" type="file" class="w-full rounded-2xl border border-line bg-panel px-4 py-3 text-sm text-white" />
+            </label>
+            <label class="block text-sm">
+              <span class="mb-2 block text-mist">X25519 private key (64 hex chars)</span>
+              <input id="decrypt-key" type="password" spellcheck="false" autocomplete="off" placeholder="submitter private key" class="w-full rounded-2xl border border-line bg-panel px-4 py-3 font-mono text-sm text-white placeholder:text-slate-500" />
+            </label>
+          </div>
+          <div class="mt-4 flex flex-wrap items-center gap-3">
+            <button id="decrypt-model-btn" type="button" class="rounded-full bg-mint px-4 py-2 text-sm font-semibold text-ink hover:bg-emerald-300">Decrypt locally</button>
+            <p id="decrypt-status" class="text-sm text-mist">Choose a .bitai.enc file and paste the submitter private key.</p>
+          </div>
         </div>
       </div>
     </section>
@@ -2349,6 +2422,7 @@ cargo build --release</pre>
         setWalletStatus("Loading //Alice…");
         await useAlice();
         await refreshTasks();
+        await refreshModelsHub();
       } catch (err) {
         setWalletStatus(err.message);
       }
@@ -2378,6 +2452,316 @@ cargo build --release</pre>
     ui.form.addEventListener("submit", submitTask);
     ui.refreshTasks.addEventListener("click", refreshTasks);
 
+    const BITAIENC_MAGIC = "BITAIENC";
+    const LOSS_SCALE = 1_000_000_000;
+    let sodiumLib = null;
+
+    function hexToBytes(hex) {
+      const clean = String(hex || "").trim().toLowerCase().replace(/^0x/, "");
+      if (!/^[0-9a-f]{64}$/.test(clean)) {
+        throw new Error("X25519 keys must be 64 hexadecimal characters.");
+      }
+      const out = new Uint8Array(32);
+      for (let i = 0; i < 32; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+      return out;
+    }
+
+    function bytesToHex(bytes) {
+      return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    async function loadSodium() {
+      if (sodiumLib) return sodiumLib;
+      const mod = await import("https://cdn.jsdelivr.net/npm/libsodium-wrappers@0.7.15/+esm");
+      const sodium = mod.default || mod;
+      await sodium.ready;
+      sodiumLib = sodium;
+      return sodiumLib;
+    }
+
+    function downloadBytes(bytes, filename) {
+      const blob = new Blob([bytes], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    function readSafetensorsHeader(bytes) {
+      if (bytes.length < 9) throw new Error("File is too small to be a .safetensors checkpoint.");
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const headerLen = Number(view.getBigUint64(0, true));
+      if (!Number.isFinite(headerLen) || headerLen < 2 || 8 + headerLen > bytes.length) {
+        throw new Error("Invalid safetensors header length.");
+      }
+      const headerText = new TextDecoder().decode(bytes.slice(8, 8 + headerLen));
+      const header = JSON.parse(headerText);
+      return { header, headerLen, payload: bytes.slice(8 + headerLen) };
+    }
+
+    function injectEncryptToMetadata(bytes, publicHex) {
+      const { header, payload } = readSafetensorsHeader(bytes);
+      const meta = header.__metadata__ && typeof header.__metadata__ === "object" ? { ...header.__metadata__ } : {};
+      meta.bitai_encrypt_to = publicHex;
+      header.__metadata__ = meta;
+      let encoded = new TextEncoder().encode(JSON.stringify(header));
+      const pad = (8 - (encoded.length % 8)) % 8;
+      if (pad) {
+        const padded = new Uint8Array(encoded.length + pad);
+        padded.set(encoded, 0);
+        padded.fill(0x20, encoded.length);
+        encoded = padded;
+      }
+      const out = new Uint8Array(8 + encoded.length + payload.length);
+      const view = new DataView(out.buffer);
+      view.setBigUint64(0, BigInt(encoded.length), true);
+      out.set(encoded, 8);
+      out.set(payload, 8 + encoded.length);
+      return out;
+    }
+
+    function looksLikeSafetensors(bytes) {
+      try {
+        const { header } = readSafetensorsHeader(bytes);
+        return header && typeof header === "object" && Object.keys(header).some((key) => key !== "__metadata__");
+      } catch {
+        return false;
+      }
+    }
+
+    async function fetchCidBytes(cid, { timeoutMs = 12000, range = "" } = {}) {
+      const urls = [
+        `${IPFS_GATEWAY}${encodeURIComponent(cid)}`,
+        `${PINATA_GATEWAY}${encodeURIComponent(cid)}`,
+        `https://cloudflare-ipfs.com/ipfs/${encodeURIComponent(cid)}`,
+        `https://dweb.link/ipfs/${encodeURIComponent(cid)}`,
+      ];
+      let lastError = null;
+      for (const url of urls) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const headers = range ? { Range: range } : {};
+          const response = await fetch(url, { signal: controller.signal, headers });
+          if (!response.ok && response.status !== 206) throw new Error(`HTTP ${response.status}`);
+          return new Uint8Array(await response.arrayBuffer());
+        } catch (err) {
+          lastError = err;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      throw lastError || new Error("Unable to download CID from IPFS gateways.");
+    }
+
+    async function detectEncryptedCid(cid) {
+      try {
+        let bytes = await fetchCidBytes(cid, { timeoutMs: 6000, range: "bytes=0-7" });
+        if (bytes.length < 8) bytes = await fetchCidBytes(cid, { timeoutMs: 8000 });
+        const magic = new TextDecoder().decode(bytes.slice(0, 8));
+        return magic === BITAIENC_MAGIC;
+      } catch {
+        return null;
+      }
+    }
+
+    function formatLoss(value) {
+      const raw = Number(value || 0);
+      if (!Number.isFinite(raw)) return "—";
+      return (raw / LOSS_SCALE).toFixed(6);
+    }
+
+    async function refreshModelsHub() {
+      const body = document.getElementById("models-hub-body");
+      const feed = document.getElementById("loss-progress-feed");
+      if (!body || !feed) return;
+      body.innerHTML = `<tr><td colspan="5" class="px-4 py-6 text-mist">Loading completed rounds…</td></tr>`;
+      feed.textContent = "Loading verified round losses…";
+      try {
+        await connectApi();
+        const currentRound = (await api.query.bitaiPouw.currentRound()).toNumber();
+        const fallbackCodec = await api.query.bitaiPouw.fallbackActive();
+        const fallbackActive = Boolean(fallbackCodec.isTrue ?? fallbackCodec.toJSON?.() ?? fallbackCodec.value);
+        const currentTaskId = (await api.query.bitaiPouw.currentTaskId()).toNumber();
+        const nextTaskId = (await api.query.bitaiPouw.nextTaskId()).toNumber();
+        const startRound = Math.max(0, currentRound - 12);
+        const rows = [];
+        const losses = [];
+        const pendingPrivacy = [];
+        for (let round = currentRound; round >= startRound; round--) {
+          const settled = await api.query.bitaiPouw.roundSettledAt(round);
+          const best = await api.query.bitaiPouw.bestModelCid(round);
+          const completed = round < currentRound || (settled && !settled.isNone);
+          if (!completed && best.isNone) continue;
+          let cid = "";
+          if (!best.isNone) cid = cidToString(best.unwrap());
+          const reveals = api.query.bitaiPouw.reveals.entries
+            ? await api.query.bitaiPouw.reveals.entries(round)
+            : [];
+          let bestWork = 0n;
+          let bestLossBefore = null;
+          let bestLossAfter = null;
+          let verifiedCount = 0;
+          for (const [, recordCodec] of reveals) {
+            const record = recordCodec.toJSON ? recordCodec.toJSON() : recordCodec;
+            const verified = Boolean(record.verified);
+            const work = BigInt(record.work || 0);
+            if (verified) verifiedCount += 1;
+            if (verified && work >= bestWork) {
+              bestWork = work;
+              bestLossBefore = record.lossBefore ?? record.loss_before;
+              bestLossAfter = record.lossAfter ?? record.loss_after;
+              if (!cid && record.modelCid) cid = cidToString(record.modelCid);
+              if (!cid && record.model_cid) cid = cidToString(record.model_cid);
+            }
+          }
+          if (bestWork === 0n && api.query.bitaiPouw.minerWork?.entries) {
+            try {
+              const workEntries = await api.query.bitaiPouw.minerWork.entries(round);
+              for (const [, workCodec] of workEntries) {
+                const work = BigInt(workCodec.toString());
+                if (work > bestWork) bestWork = work;
+              }
+            } catch {
+              /* pruned rounds may no longer expose minerWork */
+            }
+          }
+          if (!cid && bestWork === 0n && verifiedCount === 0) continue;
+          let taskType = "Custom Task";
+          if (round === currentRound) {
+            taskType = fallbackActive || currentTaskId === 0 ? "Baseline" : "Custom Task";
+          } else if (nextTaskId <= 1 || ((fallbackActive || currentTaskId === 0) && round >= currentRound - 3)) {
+            taskType = "Baseline";
+          }
+          const privacy = cid && isDownloadableIpfsCid(cid) ? "Checking…" : "No downloadable CID";
+          const gateway = cid ? ipfsGatewayUrls(cid).ipfsio : "";
+          const action = !cid
+            ? "—"
+            : `<div class="flex flex-wrap gap-2">
+                <a class="rounded-full border border-mint/40 px-3 py-1.5 text-xs font-semibold text-mint" href="${escapeHtml(gateway)}" target="_blank" rel="noreferrer" download="round-${round}-model">Download</a>
+                <button type="button" data-hub-decrypt="${escapeHtml(cid)}" class="rounded-full bg-mint px-3 py-1.5 text-xs font-semibold text-ink">Decrypt</button>
+              </div>`;
+          rows.push(`
+            <tr data-hub-round="${round}">
+              <td class="px-4 py-3 font-mono">#${round}</td>
+              <td class="px-4 py-3">${escapeHtml(taskType)}</td>
+              <td class="px-4 py-3" data-hub-privacy="${escapeHtml(cid)}">${privacy}</td>
+              <td class="px-4 py-3 font-mono">${bestWork === 0n ? "—" : bestWork.toString()}</td>
+              <td class="px-4 py-3">${action}<div class="mt-1 break-all font-mono text-[11px] text-mist">${cid ? escapeHtml(cid) : "—"}</div></td>
+            </tr>
+          `);
+          if (cid && isDownloadableIpfsCid(cid)) pendingPrivacy.push(cid);
+          if (bestLossBefore != null && bestLossAfter != null) {
+            losses.push(`
+              <article class="rounded-2xl border border-line bg-ink/70 p-4">
+                <p class="font-medium text-white">Round #${round} · ${escapeHtml(taskType)}</p>
+                <p class="mt-2 text-xs text-mist">Verified loss ${formatLoss(bestLossBefore)} → ${formatLoss(bestLossAfter)} · work ${bestWork.toString()} · ${verifiedCount} verified reveal(s)</p>
+              </article>
+            `);
+          }
+        }
+        body.innerHTML = rows.join("") || `<tr><td colspan="5" class="px-4 py-6 text-mist">No completed rounds with published models yet.</td></tr>`;
+        feed.innerHTML = losses.join("") || "No verified loss progress yet.";
+        pendingPrivacy.forEach(async (cid) => {
+          const encrypted = await detectEncryptedCid(cid);
+          const cell = body.querySelector(`[data-hub-privacy="${cid}"]`);
+          if (!cell) return;
+          cell.textContent = encrypted === true
+            ? "🔒 Encrypted for Submitter"
+            : encrypted === false
+              ? "🌐 Open-Source"
+              : "Privacy unknown";
+        });
+      } catch (err) {
+        body.innerHTML = `<tr><td colspan="5" class="px-4 py-6 text-gold">Unable to load the models hub: ${escapeHtml(err.message)}</td></tr>`;
+        feed.textContent = `Unable to load loss progress: ${err.message}`;
+      }
+    }
+
+    async function preparePrivateModel() {
+      const status = document.getElementById("private-prepare-status");
+      const keys = document.getElementById("private-prepare-keys");
+      const input = document.getElementById("private-model-file");
+      try {
+        const file = input && input.files && input.files[0];
+        if (!file) throw new Error("Choose a model.safetensors file first.");
+        if (!file.name.toLowerCase().endsWith(".safetensors")) {
+          throw new Error("Only .safetensors models are accepted.");
+        }
+        status.textContent = "Generating X25519 keypair and rewriting metadata…";
+        const sodium = await loadSodium();
+        const keypair = sodium.crypto_box_keypair();
+        const publicHex = bytesToHex(keypair.publicKey);
+        const privateHex = bytesToHex(keypair.privateKey);
+        const original = new Uint8Array(await file.arrayBuffer());
+        const rewritten = injectEncryptToMetadata(original, publicHex);
+        downloadBytes(rewritten, "model.safetensors");
+        downloadBytes(new TextEncoder().encode(privateHex + "\n"), "submitter_x25519.key");
+        keys.classList.remove("hidden");
+        keys.textContent = `public  ${publicHex}\nprivate ${privateHex}\nKeep the private key offline. Upload the downloaded model.safetensors to IPFS.`;
+        status.textContent = "Private model prepared. Tensor payload bytes were preserved; only __metadata__ changed.";
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    }
+
+    async function decryptPrivateModel(preloadedBytes) {
+      const status = document.getElementById("decrypt-status");
+      const fileInput = document.getElementById("decrypt-file");
+      const keyInput = document.getElementById("decrypt-key");
+      try {
+        const privateHex = (keyInput && keyInput.value) || "";
+        const secret = hexToBytes(privateHex);
+        let payload = preloadedBytes;
+        if (!payload) {
+          const file = fileInput && fileInput.files && fileInput.files[0];
+          if (!file) throw new Error("Choose a downloaded .bitai.enc artifact first.");
+          payload = new Uint8Array(await file.arrayBuffer());
+        }
+        const magic = new TextDecoder().decode(payload.slice(0, 8));
+        if (magic !== BITAIENC_MAGIC) throw new Error("Encrypted artifact is missing the BITAIENC header.");
+        status.textContent = "Decrypting locally with X25519 SealedBox…";
+        const sodium = await loadSodium();
+        const publicKey = sodium.crypto_scalarmult_base(secret);
+        const opened = sodium.crypto_box_seal_open(payload.slice(8), publicKey, secret);
+        if (!opened) throw new Error("Decryption failed. Check that this private key belongs to the submitter.");
+        if (!looksLikeSafetensors(opened)) throw new Error("Decrypted bytes are not a valid .safetensors checkpoint.");
+        downloadBytes(opened, "decrypted-model.safetensors");
+        status.textContent = "Decrypted model downloaded as decrypted-model.safetensors.";
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    }
+
+    document.getElementById("prepare-private-btn")?.addEventListener("click", preparePrivateModel);
+    document.getElementById("decrypt-model-btn")?.addEventListener("click", () => decryptPrivateModel());
+    document.getElementById("refresh-hub-btn")?.addEventListener("click", refreshModelsHub);
+    document.getElementById("models-hub-body")?.addEventListener("click", async (event) => {
+      const downloadBtn = event.target.closest("[data-hub-download]");
+      const decryptBtn = event.target.closest("[data-hub-decrypt]");
+      try {
+        if (downloadBtn) {
+          const cid = downloadBtn.getAttribute("data-hub-download");
+          const bytes = await fetchCidBytes(cid);
+          downloadBytes(bytes, `round-model-${cid.slice(0, 12)}.safetensors`);
+        } else if (decryptBtn) {
+          const cid = decryptBtn.getAttribute("data-hub-decrypt");
+          const bytes = await fetchCidBytes(cid);
+          document.getElementById("models")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          await decryptPrivateModel(bytes);
+        }
+      } catch (err) {
+        const status = document.getElementById("decrypt-status");
+        if (status) {
+          status.textContent = `${err.message} Download the artifact first, then decrypt the local .bitai.enc file below.`;
+        }
+      }
+    });
+
     updateBountyPreview();
     paintRpcButtons();
     poolUi.rpc.value = displayedRpcUrl();
@@ -2386,6 +2770,7 @@ cargo build --release</pre>
       if (api && api.isConnected) {
         setWalletStatus(`RPC ready · ${rpcUrl}`);
         refreshTasks();
+        refreshModelsHub();
       } else {
         setWalletStatus("RPC unavailable · bitpool could not connect.");
       }
