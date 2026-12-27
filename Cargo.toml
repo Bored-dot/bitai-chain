@@ -84,7 +84,7 @@ sp-api = { version = "45.0.0", default-features = false }
 sp-block-builder = { version = "45.0.0", default-features = false }
 sp-blockchain = { version = "48.0.0", default-features = false }
 sp-consensus-aura = { version = "0.51.0", default-features = false }
-sp-core = { version = "44.0.0", default-features = false }
+sp-core = { version = "45.0.0", default-features = false }
 sp-genesis-builder = { version = "0.26.0", default-features = false }
 sp-inherents = { version = "45.0.0", default-features = false }
 sp-io = { version = "50.0.0", default-features = false }

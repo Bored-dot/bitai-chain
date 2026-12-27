@@ -1030,7 +1030,7 @@ version = "16.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d532b8e9bc2f4d2e2aa50ec786042e62d8edbaaf547797d1377ebb1ca2e53a55"
 dependencies = [
- "hash-db",
+ "hash-db 0.16.0",
  "log",
  "parity-scale-codec",
 ]
@@ -1240,9 +1240,9 @@ dependencies = [
 
 [[package]]
 name = "bounded-collections"
-version = "0.3.2"
+version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dee8eddd066a8825ec5570528e6880471210fd5d88cb6abbe1cfdd51ca249c33"
+checksum = "9925fbf573449ebca0338fb4fb2b674a2955455769ced4ca1b79bc79eafc47c9"
 dependencies = [
  "jam-codec",
  "log",
@@ -2160,9 +2160,9 @@ dependencies = [
  "scale-info",
  "sp-api",
  "sp-consensus-babe",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing",
- "sp-externalities",
+ "sp-externalities 0.35.0",
  "sp-inherents",
  "sp-io",
  "sp-runtime",
@@ -2215,7 +2215,7 @@ dependencies = [
  "cumulus-primitives-core",
  "parity-scale-codec",
  "scale-info",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-inherents",
  "sp-trie",
 ]
@@ -2226,7 +2226,7 @@ version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a8435f432d9f2d065d578cf5da920b02012352312ec22dab965ea87c4393cf90"
 dependencies = [
- "sp-externalities",
+ "sp-externalities 0.35.0",
  "sp-runtime-interface",
  "sp-trie",
 ]
@@ -2263,7 +2263,7 @@ dependencies = [
  "parity-scale-codec",
  "polkadot-primitives",
  "sp-consensus-babe",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-keyring",
  "sp-runtime",
@@ -3333,7 +3333,7 @@ dependencies = [
  "serde",
  "sp-api",
  "sp-application-crypto",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-runtime",
  "sp-runtime-interface",
@@ -3388,10 +3388,10 @@ dependencies = [
  "sp-api",
  "sp-block-builder",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing",
  "sp-database",
- "sp-externalities",
+ "sp-externalities 0.35.0",
  "sp-genesis-builder",
  "sp-inherents",
  "sp-io",
@@ -3454,7 +3454,7 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "sp-arithmetic",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-npos-elections",
  "sp-runtime",
 ]
@@ -3472,7 +3472,7 @@ dependencies = [
  "log",
  "parity-scale-codec",
  "scale-info",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-runtime",
  "sp-tracing",
@@ -3515,7 +3515,7 @@ checksum = "98e17172fda84b10b2f4e354a97c38afdf2d3e2243305db394652cc76c7e4824"
 dependencies = [
  "cumulus-pallet-parachain-system",
  "parity-scale-codec",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
  "sp-state-machine",
  "sp-trie",
@@ -3548,7 +3548,7 @@ dependencies = [
  "serde_json",
  "sp-api",
  "sp-arithmetic",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing-proc-macro",
  "sp-debug-derive",
  "sp-genesis-builder",
@@ -3622,7 +3622,7 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "serde",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-runtime",
  "sp-version",
@@ -3640,7 +3640,7 @@ dependencies = [
  "frame-system",
  "parity-scale-codec",
  "scale-info",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
 ]
 
@@ -4052,6 +4052,12 @@ name = "hash-db"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e7d7786361d7425ae2fe4f9e407eb0efaa0840f5212d109cc018c40c35c6ab4"
+
+[[package]]
+name = "hash-db"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8f310bc3dffea73a56cd6d9e0cf9dab130e6f117d47903f382b962eb96886da"
 
 [[package]]
 name = "hash256-std-hasher"
@@ -6267,7 +6273,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e300c54e3239a86f9c61cc63ab0f03862eb40b1c6e065dc6fd6ceaeff6da93d"
 dependencies = [
  "foldhash 0.1.5",
- "hash-db",
+ "hash-db 0.16.0",
  "hashbrown 0.15.5",
 ]
 
@@ -7011,7 +7017,7 @@ dependencies = [
  "scale-info",
  "sp-api",
  "sp-arithmetic",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-runtime",
 ]
@@ -7080,7 +7086,7 @@ dependencies = [
  "scale-info",
  "sp-application-crypto",
  "sp-consensus-babe",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-runtime",
  "sp-session",
@@ -7100,7 +7106,7 @@ dependencies = [
  "log",
  "parity-scale-codec",
  "scale-info",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
 ]
 
@@ -7115,7 +7121,7 @@ dependencies = [
  "pallet-session",
  "parity-scale-codec",
  "scale-info",
- "sp-core",
+ "sp-core 45.0.0",
  "sp-io",
  "sp-runtime",
  "sp-staking",
@@ -7136,7 +7142,7 @@ dependencies = [
  "scale-info",
  "sp-api",
  "sp-arithmetic",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
 ]
 
@@ -7156,7 +7162,7 @@ dependencies = [
  "scale-info",
  "sp-application-crypto",
  "sp-consensus-grandpa",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-runtime",
  "sp-session",
@@ -7177,7 +7183,7 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "sp-arithmetic",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-runtime",
  "sp-weights",
@@ -7226,7 +7232,7 @@ dependencies = [
  "pallet-timestamp",
  "parity-scale-codec",
  "scale-info",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-runtime",
  "sp-session",
@@ -7300,7 +7306,7 @@ dependencies = [
  "frame-system",
  "parity-scale-codec",
  "scale-info",
- "sp-core",
+ "sp-core 45.0.0",
  "sp-io",
  "sp-runtime",
 ]
@@ -7352,7 +7358,7 @@ dependencies = [
  "parity-scale-codec",
  "sp-api",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-rpc",
  "sp-runtime",
  "sp-weights",
@@ -7394,9 +7400,9 @@ dependencies = [
 
 [[package]]
 name = "parity-scale-codec"
-version = "3.7.5"
+version = "3.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "799781ae679d79a948e13d4824a40970bfa500058d245760dd857301059810fa"
+checksum = "2a15486ac3b3e700d322ae8528a4f2da4e15f21e4db68ecc2ad7b7978eeba432"
 dependencies = [
  "arrayvec 0.7.8",
  "bitvec",
@@ -7411,9 +7417,9 @@ dependencies = [
 
 [[package]]
 name = "parity-scale-codec-derive"
-version = "3.7.5"
+version = "3.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34b4653168b563151153c9e4c08ebed57fb8262bebfa79711552fa983c623e7a"
+checksum = "21235ed2021b62c17968d8504a222be274eef05c4fcbed33c3fc19327f928b12"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -7707,7 +7713,7 @@ checksum = "53750a73f3bc2cf081cdb8da62f429e1fea1e1403d255155b3dce3db66be2d39"
 dependencies = [
  "parity-scale-codec",
  "scale-info",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
 ]
 
@@ -7826,7 +7832,7 @@ dependencies = [
  "polkadot-node-subsystem-types",
  "polkadot-primitives",
  "sc-client-api",
- "sp-core",
+ "sp-core 44.0.0",
  "tikv-jemalloc-ctl",
  "tracing-gum",
 ]
@@ -7844,7 +7850,7 @@ dependencies = [
  "polkadot-core-primitives",
  "scale-info",
  "serde",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
  "sp-weights",
 ]
@@ -7869,7 +7875,7 @@ dependencies = [
  "sp-arithmetic",
  "sp-authority-discovery",
  "sp-consensus-slots",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-inherents",
  "sp-io",
  "sp-keystore",
@@ -7929,7 +7935,7 @@ dependencies = [
  "sp-api",
  "sp-application-crypto",
  "sp-arithmetic",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-inherents",
  "sp-io",
  "sp-keystore",
@@ -7965,7 +7971,7 @@ dependencies = [
  "sp-block-builder",
  "sp-consensus-aura",
  "sp-consensus-grandpa",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-genesis-builder",
  "sp-inherents",
  "sp-io",
@@ -9260,7 +9266,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a489e679a09e7b65ffd942df4d3fd2014fcaecf0df1db20338fd46551c9df"
 dependencies = [
  "log",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-wasm-interface",
  "thiserror 1.0.69",
 ]
@@ -9290,7 +9296,7 @@ dependencies = [
  "sp-api",
  "sp-authority-discovery",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-keystore",
  "sp-runtime",
  "substrate-prometheus-endpoint",
@@ -9314,7 +9320,7 @@ dependencies = [
  "sp-api",
  "sp-blockchain",
  "sp-consensus",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-inherents",
  "sp-runtime",
  "sp-state-machine",
@@ -9332,8 +9338,8 @@ dependencies = [
  "sp-api",
  "sp-block-builder",
  "sp-blockchain",
- "sp-core",
- "sp-externalities",
+ "sp-core 44.0.0",
+ "sp-externalities 0.35.0",
  "sp-inherents",
  "sp-runtime",
 ]
@@ -9356,7 +9362,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing",
  "sp-genesis-builder",
  "sp-io",
@@ -9410,7 +9416,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-keyring",
  "sp-keystore",
  "sp-panic-handler",
@@ -9437,9 +9443,9 @@ dependencies = [
  "sp-api",
  "sp-blockchain",
  "sp-consensus",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-database",
- "sp-externalities",
+ "sp-externalities 0.35.0",
  "sp-runtime",
  "sp-state-machine",
  "sp-storage",
@@ -9453,7 +9459,7 @@ version = "0.57.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc824442f81acf1e45364e85c0a11c89e9ddd2205c11fb0dc6937d3f2e1a9906"
 dependencies = [
- "hash-db",
+ "hash-db 0.16.0",
  "kvdb",
  "kvdb-memorydb",
  "kvdb-rocksdb",
@@ -9467,7 +9473,7 @@ dependencies = [
  "schnellru",
  "sp-arithmetic",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-database",
  "sp-runtime",
  "sp-state-machine",
@@ -9493,7 +9499,7 @@ dependencies = [
  "serde",
  "sp-blockchain",
  "sp-consensus",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
  "sp-state-machine",
  "substrate-prometheus-endpoint",
@@ -9524,7 +9530,7 @@ dependencies = [
  "sp-consensus",
  "sp-consensus-aura",
  "sp-consensus-slots",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-inherents",
  "sp-keystore",
  "sp-runtime",
@@ -9560,7 +9566,7 @@ dependencies = [
  "sp-consensus",
  "sp-consensus-babe",
  "sp-consensus-slots",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing",
  "sp-inherents",
  "sp-keystore",
@@ -9622,7 +9628,7 @@ dependencies = [
  "sp-blockchain",
  "sp-consensus",
  "sp-consensus-grandpa",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing",
  "sp-keystore",
  "sp-runtime",
@@ -9648,7 +9654,7 @@ dependencies = [
  "sp-blockchain",
  "sp-consensus",
  "sp-consensus-slots",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-inherents",
  "sp-runtime",
  "sp-state-machine",
@@ -9668,8 +9674,8 @@ dependencies = [
  "sc-executor-wasmtime",
  "schnellru",
  "sp-api",
- "sp-core",
- "sp-externalities",
+ "sp-core 44.0.0",
+ "sp-externalities 0.35.0",
  "sp-io",
  "sp-panic-handler",
  "sp-runtime-interface",
@@ -9750,7 +9756,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "serde_json",
  "sp-application-crypto",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-keystore",
  "thiserror 1.0.69",
 ]
@@ -9777,7 +9783,7 @@ dependencies = [
  "sc-transaction-pool-api",
  "sp-api",
  "sp-consensus",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-keystore",
  "sp-mixnet",
  "sp-runtime",
@@ -9825,7 +9831,7 @@ dependencies = [
  "smallvec",
  "sp-arithmetic",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
  "substrate-prometheus-endpoint",
  "thiserror 1.0.69",
@@ -9856,7 +9862,7 @@ dependencies = [
  "sc-network-sync",
  "slotmap",
  "smallvec",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
  "substrate-prometheus-endpoint",
  "thiserror 1.0.69",
@@ -9911,7 +9917,7 @@ dependencies = [
  "sc-network",
  "sc-network-types",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
  "substrate-prometheus-endpoint",
  "thiserror 1.0.69",
@@ -9971,7 +9977,7 @@ dependencies = [
  "sp-arithmetic",
  "sp-blockchain",
  "sp-consensus",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
  "substrate-prometheus-endpoint",
  "thiserror 1.0.69",
@@ -10047,8 +10053,8 @@ dependencies = [
  "sc-transaction-pool-api",
  "sc-utils",
  "sp-api",
- "sp-core",
- "sp-externalities",
+ "sp-core 44.0.0",
+ "sp-externalities 0.35.0",
  "sp-keystore",
  "sp-offchain",
  "sp-runtime",
@@ -10090,7 +10096,7 @@ dependencies = [
  "serde_json",
  "sp-api",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-keystore",
  "sp-offchain",
  "sp-rpc",
@@ -10115,7 +10121,7 @@ dependencies = [
  "scale-info",
  "serde",
  "serde_json",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-rpc",
  "sp-runtime",
  "sp-statement-store",
@@ -10144,7 +10150,7 @@ dependencies = [
  "sc-utils",
  "serde",
  "serde_json",
- "sp-core",
+ "sp-core 44.0.0",
  "substrate-prometheus-endpoint",
  "tokio",
  "tower 0.4.13",
@@ -10179,7 +10185,7 @@ dependencies = [
  "sp-api",
  "sp-blockchain",
  "sp-consensus",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-rpc",
  "sp-runtime",
  "sp-statement-store",
@@ -10199,7 +10205,7 @@ dependencies = [
  "parity-scale-codec",
  "sc-executor",
  "sc-executor-common",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing",
  "sp-state-machine",
  "sp-wasm-interface",
@@ -10252,8 +10258,8 @@ dependencies = [
  "sp-api",
  "sp-blockchain",
  "sp-consensus",
- "sp-core",
- "sp-externalities",
+ "sp-core 44.0.0",
+ "sp-externalities 0.35.0",
  "sp-keystore",
  "sp-runtime",
  "sp-session",
@@ -10281,7 +10287,7 @@ dependencies = [
  "log",
  "parity-scale-codec",
  "parking_lot 0.12.5",
- "sp-core",
+ "sp-core 44.0.0",
 ]
 
 [[package]]
@@ -10304,7 +10310,7 @@ dependencies = [
  "schnellru",
  "sp-api",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
  "sp-statement-store",
  "sp-storage",
@@ -10328,7 +10334,7 @@ dependencies = [
  "sc-telemetry",
  "serde",
  "serde_json",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing",
  "sp-io",
 ]
@@ -10372,7 +10378,7 @@ dependencies = [
  "serde",
  "sp-api",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-rpc",
  "sp-runtime",
  "sp-tracing",
@@ -10414,7 +10420,7 @@ dependencies = [
  "serde",
  "sp-api",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing",
  "sp-runtime",
  "sp-tracing",
@@ -10440,7 +10446,7 @@ dependencies = [
  "parity-scale-codec",
  "serde",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
  "strum 0.26.3",
  "thiserror 1.0.69",
@@ -11397,7 +11403,7 @@ dependencies = [
  "sp-block-builder",
  "sp-blockchain",
  "sp-consensus-aura",
- "sp-core",
+ "sp-core 45.0.0",
  "sp-genesis-builder",
  "sp-inherents",
  "sp-io",
@@ -11438,7 +11444,7 @@ dependencies = [
  "sp-block-builder",
  "sp-consensus-aura",
  "sp-consensus-grandpa",
- "sp-core",
+ "sp-core 45.0.0",
  "sp-genesis-builder",
  "sp-inherents",
  "sp-io",
@@ -11460,13 +11466,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ea15de2cefa0ad4d7042a577fd2b5984049b535ebe34a72b3b764ed9888e73c"
 dependencies = [
  "docify",
- "hash-db",
+ "hash-db 0.16.0",
  "log",
  "parity-scale-codec",
  "scale-info",
  "sp-api-proc-macro",
- "sp-core",
- "sp-externalities",
+ "sp-core 44.0.0",
+ "sp-externalities 0.35.0",
  "sp-metadata-ir",
  "sp-runtime",
  "sp-runtime-interface",
@@ -11500,7 +11506,7 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "serde",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
 ]
 
@@ -11556,7 +11562,7 @@ dependencies = [
  "schnellru",
  "sp-api",
  "sp-consensus",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-database",
  "sp-runtime",
  "sp-state-machine",
@@ -11574,7 +11580,7 @@ dependencies = [
  "futures",
  "log",
  "sp-api",
- "sp-externalities",
+ "sp-externalities 0.35.0",
  "sp-inherents",
  "sp-runtime",
  "sp-state-machine",
@@ -11612,7 +11618,7 @@ dependencies = [
  "sp-api",
  "sp-application-crypto",
  "sp-consensus-slots",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-inherents",
  "sp-runtime",
  "sp-timestamp",
@@ -11631,7 +11637,7 @@ dependencies = [
  "serde",
  "sp-api",
  "sp-application-crypto",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-keystore",
  "sp-runtime",
 ]
@@ -11664,7 +11670,7 @@ dependencies = [
  "dyn-clone",
  "ed25519-zebra",
  "futures",
- "hash-db",
+ "hash-db 0.16.0",
  "hash256-std-hasher",
  "impl-serde",
  "itertools 0.11.0",
@@ -11684,7 +11690,54 @@ dependencies = [
  "sha2 0.10.9",
  "sp-crypto-hashing",
  "sp-debug-derive",
- "sp-externalities",
+ "sp-externalities 0.35.0",
+ "sp-std",
+ "sp-storage",
+ "ss58-registry",
+ "substrate-bip39",
+ "thiserror 1.0.69",
+ "tracing",
+ "w3f-bls",
+ "zeroize",
+]
+
+[[package]]
+name = "sp-core"
+version = "45.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1567fec9ceac2495c333aaae28f71e3cb7ff80d8d9c3009b4566021ea48aed04"
+dependencies = [
+ "ark-vrf",
+ "array-bytes 6.2.3",
+ "bip39",
+ "bitflags 1.3.2",
+ "blake2 0.10.6",
+ "bounded-collections",
+ "bs58",
+ "dyn-clone",
+ "ed25519-zebra",
+ "futures",
+ "hash-db 0.17.0",
+ "hash256-std-hasher",
+ "impl-serde",
+ "itertools 0.11.0",
+ "k256",
+ "libsecp256k1",
+ "log",
+ "merlin",
+ "parity-scale-codec",
+ "parking_lot 0.12.5",
+ "paste",
+ "primitive-types",
+ "rand 0.8.8",
+ "scale-info",
+ "schnorrkel",
+ "secrecy 0.8.0",
+ "serde",
+ "sha2 0.10.9",
+ "sp-crypto-hashing",
+ "sp-debug-derive",
+ "sp-externalities 0.36.0",
  "sp-std",
  "sp-storage",
  "ss58-registry",
@@ -11755,6 +11808,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sp-externalities"
+version = "0.36.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91cd6ddd0261a615609e07562bfe1103ef014921e475aa406d4e6ff201806c08"
+dependencies = [
+ "environmental",
+ "parity-scale-codec",
+ "sp-storage",
+]
+
+[[package]]
 name = "sp-genesis-builder"
 version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11796,9 +11860,9 @@ dependencies = [
  "polkavm-derive",
  "rustversion",
  "secp256k1 0.28.2",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing",
- "sp-externalities",
+ "sp-externalities 0.35.0",
  "sp-keystore",
  "sp-runtime-interface",
  "sp-state-machine",
@@ -11814,7 +11878,7 @@ version = "50.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df67c687ffbb81eccff173d46789bab6617df074b987a0ecf0c72d9b0ef408af"
 dependencies = [
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
  "strum 0.26.3",
 ]
@@ -11827,8 +11891,8 @@ checksum = "d2ea0f1d7787ac95005f561d72b0a38cc501d979718526d607f35dc64c3ee48e"
 dependencies = [
  "parity-scale-codec",
  "parking_lot 0.12.5",
- "sp-core",
- "sp-externalities",
+ "sp-core 44.0.0",
+ "sp-externalities 0.35.0",
 ]
 
 [[package]]
@@ -11877,7 +11941,7 @@ dependencies = [
  "scale-info",
  "serde",
  "sp-api",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-debug-derive",
  "sp-runtime",
  "thiserror 1.0.69",
@@ -11894,7 +11958,7 @@ dependencies = [
  "scale-info",
  "serde",
  "sp-arithmetic",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
 ]
 
@@ -11905,7 +11969,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "061d83e423dd382ab4c78acc30bb3e17c4697385ab097e81d37e0ec16dec0bc2"
 dependencies = [
  "sp-api",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
 ]
 
@@ -11927,7 +11991,7 @@ checksum = "55b39cecfc426eb1b89e20ee651e74d1c0ddf24142495e00255a07c5512f9f92"
 dependencies = [
  "rustc-hash 1.1.0",
  "serde",
- "sp-core",
+ "sp-core 44.0.0",
 ]
 
 [[package]]
@@ -11952,7 +12016,7 @@ dependencies = [
  "simple-mermaid",
  "sp-application-crypto",
  "sp-arithmetic",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-std",
  "sp-trie",
@@ -11972,7 +12036,7 @@ dependencies = [
  "impl-trait-for-tuples",
  "parity-scale-codec",
  "polkavm-derive",
- "sp-externalities",
+ "sp-externalities 0.35.0",
  "sp-runtime-interface-proc-macro",
  "sp-std",
  "sp-storage",
@@ -12003,7 +12067,7 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "sp-api",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-keystore",
  "sp-runtime",
  "sp-staking",
@@ -12019,7 +12083,7 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "serde",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
 ]
 
@@ -12029,14 +12093,14 @@ version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d29315dbc05062ca4198997b692c592f679e70ea8b1c486bccb616f8adfa5a42"
 dependencies = [
- "hash-db",
+ "hash-db 0.16.0",
  "log",
  "parity-scale-codec",
  "parking_lot 0.12.5",
  "rand 0.8.8",
  "smallvec",
- "sp-core",
- "sp-externalities",
+ "sp-core 44.0.0",
+ "sp-externalities 0.35.0",
  "sp-panic-handler",
  "sp-trie",
  "thiserror 1.0.69",
@@ -12063,9 +12127,9 @@ dependencies = [
  "sha2 0.10.9",
  "sp-api",
  "sp-application-crypto",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing",
- "sp-externalities",
+ "sp-externalities 0.35.0",
  "sp-runtime",
  "sp-runtime-interface",
  "thiserror 1.0.69",
@@ -12137,7 +12201,7 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "sp-api",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing",
  "sp-inherents",
  "sp-runtime",
@@ -12152,7 +12216,7 @@ checksum = "a774aee4bfc6ecb05ebabb4d8d3fc57f0e4d030d77ac43213f1c3a1ffa8afd88"
 dependencies = [
  "ahash 0.8.14",
  "foldhash 0.1.5",
- "hash-db",
+ "hash-db 0.16.0",
  "hashbrown 0.15.5",
  "memory-db",
  "nohash-hasher",
@@ -12161,8 +12225,8 @@ dependencies = [
  "rand 0.8.8",
  "scale-info",
  "schnellru",
- "sp-core",
- "sp-externalities",
+ "sp-core 44.0.0",
+ "sp-externalities 0.35.0",
  "substrate-prometheus-endpoint",
  "thiserror 1.0.69",
  "tracing",
@@ -12181,7 +12245,7 @@ dependencies = [
  "parity-wasm",
  "scale-info",
  "serde",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-crypto-hashing-proc-macro",
  "sp-runtime",
  "sp-std",
@@ -12211,7 +12275,7 @@ dependencies = [
  "log",
  "num_enum",
  "parity-scale-codec",
- "sp-externalities",
+ "sp-externalities 0.35.0",
  "sp-runtime-interface",
  "sp-storage",
  "strum 0.26.3",
@@ -12350,7 +12414,7 @@ dependencies = [
  "polkadot-parachain-primitives",
  "scale-info",
  "sp-arithmetic",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-runtime",
  "sp-weights",
@@ -12372,7 +12436,7 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "sp-arithmetic",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-runtime",
  "sp-weights",
@@ -12546,7 +12610,7 @@ dependencies = [
  "sp-api",
  "sp-block-builder",
  "sp-blockchain",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-runtime",
 ]
 
@@ -12584,7 +12648,7 @@ dependencies = [
  "polkavm-linker",
  "sc-executor",
  "shlex 1.3.0",
- "sp-core",
+ "sp-core 44.0.0",
  "sp-io",
  "sp-maybe-compressed-blob",
  "sp-tracing",
@@ -13425,7 +13489,7 @@ version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "559b3902fbd74c14b64ea1690792be25bd5ccd3820f8b6b6228754e00fe3c1d6"
 dependencies = [
- "hash-db",
+ "hash-db 0.16.0",
  "log",
  "rustc-hex",
  "smallvec",
@@ -13437,7 +13501,7 @@ version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4ed310ef5ab98f5fa467900ed906cb9232dd5376597e00fd4cba2a449d06c0b"
 dependencies = [
- "hash-db",
+ "hash-db 0.16.0",
 ]
 
 [[package]]
