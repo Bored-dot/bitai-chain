@@ -8,7 +8,10 @@ use pallet_session::SessionManager;
 use frame_support::{
     assert_noop, assert_ok,
     dispatch::{GetDispatchInfo, Pays},
-    traits::{ConstU32, Currency, GetStorageVersion, Hooks, ReservableCurrency, StorageVersion},
+    traits::{
+        ConstU32, Currency, GetCallIndex, GetStorageVersion, Hooks, ReservableCurrency,
+        StorageVersion,
+    },
     BoundedVec,
 };
 
@@ -17,20 +20,39 @@ fn cid(bytes: &[u8]) -> BoundedVec<u8, ConstU32<128>> {
 }
 
 fn gradient() -> BoundedVec<i32, ConstU32<64>> {
-    BoundedVec::try_from(vec![1, 2, 3, 4]).unwrap()
+    BoundedVec::try_from((0..64).map(|i| (i as i32) + 1).collect::<Vec<_>>()).unwrap()
 }
 
 fn fake_gradient() -> BoundedVec<i32, ConstU32<64>> {
-    BoundedVec::try_from(vec![99, -40, 7, 1234]).unwrap()
+    BoundedVec::try_from((0..64).map(|i| 1_000 - (i as i32) * 7).collect::<Vec<_>>()).unwrap()
+}
+
+fn short_gradient() -> BoundedVec<i32, ConstU32<64>> {
+    BoundedVec::try_from(vec![1, 2, 3, 4]).unwrap()
 }
 
 fn honest_canary_gradient() -> BoundedVec<i32, ConstU32<64>> {
     let canary = Canary::<Test>::get().expect("canary");
     let mut values: Vec<i32> = canary.gradient.iter().map(|v| v.saturating_neg()).collect();
     if values.iter().all(|v| *v == 0) {
-        values = vec![1, 0, 0, 0];
+        values = (0..64).map(|i| (i as i32) + 1).collect();
     }
     BoundedVec::try_from(values).unwrap()
+}
+
+fn confirm_fraud(round: u64, miner: u64, reporter_gradient: BoundedVec<i32, ConstU32<64>>) {
+    for validator in [4u64, 5u64] {
+        if Balances::free_balance(validator) < 100 * UNIT {
+            let _ = Balances::deposit_creating(&validator, 100 * UNIT);
+        }
+        register_validator(validator);
+        assert_ok!(Pouw::verify_proof(
+            RuntimeOrigin::signed(validator),
+            miner,
+            reporter_gradient.clone()
+        ));
+    }
+    let _ = round;
 }
 
 fn model_cid() -> BoundedVec<u8, ConstU32<128>> {
@@ -78,8 +100,12 @@ fn verify_honest(validator: u64, miner: u64) {
 }
 
 fn settle_round() {
-    System::set_block_number(50);
-    Pouw::on_initialize(50);
+    settle_round_at(50);
+}
+
+fn settle_round_at(block: u64) {
+    System::set_block_number(block);
+    Pouw::on_initialize(block);
 }
 
 #[test]
@@ -113,7 +139,11 @@ fn submit_paid_task_disables_fallback() {
             10 * UNIT,
             1,
         ));
+        assert!(FallbackActive::<Test>::get());
+        assert_eq!(crate::CurrentTaskId::<Test>::get(), 0);
+        settle_round();
         assert!(!FallbackActive::<Test>::get());
+        assert_eq!(crate::CurrentTaskId::<Test>::get(), 1);
         assert_eq!(Balances::reserved_balance(1), 10 * UNIT);
         let task = Tasks::<Test>::get(1).expect("paid task");
         assert_eq!(task.bounty, 10 * UNIT);
@@ -243,6 +273,9 @@ fn report_fraud_pays_reporter_half_and_burns_half() {
         // Colluding validator attests the same fake sketch, so on-chain similarity is high.
         assert_ok!(Pouw::verify_proof(RuntimeOrigin::signed(2), 1, grad));
         settle_round();
+        for validator in [4u64, 5u64] {
+            let _ = Balances::deposit_creating(&validator, 100 * UNIT);
+        }
 
         let reporter_before = Balances::free_balance(3);
         let issuance_before = Balances::total_issuance();
@@ -253,6 +286,8 @@ fn report_fraud_pays_reporter_half_and_burns_half() {
             1,
             gradient()
         ));
+        assert!(Reveals::<Test>::get(0, 1).unwrap().valid);
+        confirm_fraud(0, 1, gradient());
 
         let seized = 1 * UNIT + immature;
         assert_eq!(Balances::free_balance(3), reporter_before + seized / 2);
@@ -478,6 +513,7 @@ fn close_task_refunds_escrowed_bounty() {
         assert_ok!(Pouw::close_task(RuntimeOrigin::signed(1), 1));
         assert_eq!(Balances::reserved_balance(1), 0);
         assert_eq!(Balances::free_balance(1), before);
+        settle_round();
         assert!(FallbackActive::<Test>::get());
         System::assert_has_event(
             Event::TaskBountyRefunded {
@@ -501,10 +537,32 @@ fn completed_paid_task_pays_winning_miner() {
             40 * UNIT,
             1,
         ));
-        let miner_before = Balances::free_balance(3);
-        commit_and_reveal(3);
-        verify_honest(2, 3);
         settle_round();
+        let miner_before = Balances::free_balance(3);
+        let merkle = [7u8; 32].into();
+        let grad = gradient();
+        let cid = model_cid();
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(3),
+            VramTier::Tier1
+        ));
+        let commitment = crate::Pallet::<Test>::proof_commitment(
+            &3, 1, &merkle, 1_000, 800, &grad, 100, 42, &cid,
+        );
+        assert_ok!(Pouw::commit_proof(RuntimeOrigin::signed(3), commitment));
+        System::set_block_number(52);
+        assert_ok!(Pouw::reveal_proof(
+            RuntimeOrigin::signed(3),
+            merkle,
+            1_000,
+            800,
+            grad,
+            100,
+            42,
+            cid,
+        ));
+        verify_honest(2, 3);
+        settle_round_at(100);
 
         assert!(Balances::free_balance(3) >= miner_before + 40 * UNIT);
         assert_eq!(Balances::reserved_balance(1), 0);
@@ -535,6 +593,7 @@ fn unfulfilled_paid_task_refunds_owner_after_epochs() {
             1,
         ));
         settle_round();
+        settle_round_at(100);
         assert_eq!(Balances::reserved_balance(1), 0);
         assert_eq!(Balances::free_balance(1), before);
         let task = Tasks::<Test>::get(1).expect("paid task");
@@ -1159,6 +1218,230 @@ fn submit_task_enforces_one_btai_per_round_minimum_bounty() {
             3 * UNIT,
             3,
         ));
+    });
+}
+
+#[test]
+fn v21_rejects_short_and_one_element_gradient_vectors() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(1),
+            VramTier::Tier1
+        ));
+        let merkle = [7u8; 32].into();
+        let short = short_gradient();
+        let one = BoundedVec::<i32, ConstU32<64>>::try_from(vec![1]).unwrap();
+        let cid = model_cid();
+        let commitment = crate::Pallet::<Test>::proof_commitment(
+            &1, 0, &merkle, 1_000, 800, &short, 100, 42, &cid,
+        );
+        assert_ok!(Pouw::commit_proof(RuntimeOrigin::signed(1), commitment));
+        System::set_block_number(2);
+        assert_noop!(
+            Pouw::reveal_proof(
+                RuntimeOrigin::signed(1),
+                merkle,
+                1_000,
+                800,
+                short,
+                100,
+                42,
+                cid.clone(),
+            ),
+            Error::<Test>::InvalidGradientLen
+        );
+
+        let commitment = crate::Pallet::<Test>::proof_commitment(
+            &1, 0, &merkle, 1_000, 800, &one, 100, 43, &cid,
+        );
+        crate::Commits::<Test>::insert(
+            0,
+            1,
+            crate::CommitRecord {
+                commitment,
+                block: 1,
+            },
+        );
+        assert_noop!(
+            Pouw::reveal_proof(
+                RuntimeOrigin::signed(1),
+                merkle,
+                1_000,
+                800,
+                one.clone(),
+                100,
+                43,
+                cid,
+            ),
+            Error::<Test>::InvalidGradientLen
+        );
+        assert_eq!(
+            crate::Pallet::<Test>::cosine_similarity_ppm(&[1], &gradient()),
+            0
+        );
+        assert_eq!(
+            crate::Pallet::<Test>::cosine_similarity_ppm(&gradient(), &short_gradient()),
+            0
+        );
+        assert_eq!(Canary::<Test>::get().unwrap().gradient.len(), 64);
+    });
+}
+
+#[test]
+fn v21_score_work_ignores_self_reported_loss_extremes() {
+    new_test_ext().execute_with(|| {
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(1),
+            VramTier::Tier1
+        ));
+        let merkle = [7u8; 32].into();
+        let grad = gradient();
+        let cid = model_cid();
+        let commitment = crate::Pallet::<Test>::proof_commitment(
+            &1,
+            0,
+            &merkle,
+            u64::MAX,
+            0,
+            &grad,
+            100,
+            42,
+            &cid,
+        );
+        assert_ok!(Pouw::commit_proof(RuntimeOrigin::signed(1), commitment));
+        System::set_block_number(2);
+        assert_ok!(Pouw::reveal_proof(
+            RuntimeOrigin::signed(1),
+            merkle,
+            u64::MAX,
+            0,
+            grad,
+            100,
+            42,
+            cid,
+        ));
+        let reveal = Reveals::<Test>::get(0, 1).expect("reveal");
+        assert_eq!(reveal.work, 100);
+        verify_honest(2, 1);
+        assert_eq!(crate::MinerWork::<Test>::get(0, 1), 100);
+    });
+}
+
+#[test]
+fn v21_single_validator_reject_does_not_slash() {
+    new_test_ext().execute_with(|| {
+        BondRequired::<Test>::put(true);
+        commit_and_reveal(1);
+        register_validator(2);
+        assert_ok!(Pouw::verify_proof(
+            RuntimeOrigin::signed(2),
+            1,
+            fake_gradient()
+        ));
+        let reveal = Reveals::<Test>::get(0, 1).expect("reveal");
+        assert!(!reveal.verified);
+        assert!(Miners::<Test>::get(1).unwrap().active);
+        assert_eq!(Miners::<Test>::get(1).unwrap().bonded, 1 * UNIT);
+
+        register_validator(3);
+        assert_ok!(Pouw::verify_proof(
+            RuntimeOrigin::signed(3),
+            1,
+            fake_gradient()
+        ));
+        let reveal = Reveals::<Test>::get(0, 1).expect("reveal");
+        assert!(reveal.verified);
+        assert!(!reveal.valid);
+        assert!(!Miners::<Test>::get(1).unwrap().active);
+    });
+}
+
+#[test]
+fn v21_bogus_fraud_report_does_not_slash_without_quorum() {
+    new_test_ext().execute_with(|| {
+        BondRequired::<Test>::put(true);
+        commit_and_reveal(1);
+        verify_honest(2, 1);
+        settle_round();
+
+        let miner_before = Miners::<Test>::get(1).unwrap();
+        assert_ok!(Pouw::report_fraud(
+            RuntimeOrigin::signed(3),
+            0,
+            1,
+            fake_gradient()
+        ));
+        assert!(Reveals::<Test>::get(0, 1).unwrap().valid);
+        assert_eq!(Miners::<Test>::get(1).unwrap(), miner_before);
+        assert!(!SlashedValidators::<Test>::get(2));
+
+        let _ = Balances::deposit_creating(&4, 100 * UNIT);
+        register_validator(4);
+        assert_noop!(
+            Pouw::verify_proof(RuntimeOrigin::signed(4), 1, gradient()),
+            Error::<Test>::NoFraud
+        );
+        assert!(Miners::<Test>::get(1).unwrap().active);
+    });
+}
+
+#[test]
+fn v21_four_lane_canary_cannot_pass_against_full_vector() {
+    new_test_ext().execute_with(|| {
+        let canary = Canary::<Test>::get().expect("canary");
+        assert_eq!(canary.gradient.len(), 64);
+        register_validator(2);
+        let four = BoundedVec::<i32, ConstU32<64>>::try_from(canary.gradient[..4].to_vec()).unwrap();
+        assert_noop!(
+            Pouw::verify_canary(RuntimeOrigin::signed(2), four),
+            Error::<Test>::InvalidGradientLen
+        );
+        assert!(!SlashedValidators::<Test>::get(2));
+        assert_ok!(Pouw::verify_canary(
+            RuntimeOrigin::signed(2),
+            honest_canary_gradient()
+        ));
+    });
+}
+
+#[test]
+fn v21_submit_and_close_task_do_not_mutate_active_round() {
+    new_test_ext().execute_with(|| {
+        assert_eq!(crate::CurrentTaskId::<Test>::get(), 0);
+        assert!(FallbackActive::<Test>::get());
+        assert_ok!(Pouw::submit_task(
+            RuntimeOrigin::signed(1),
+            cid(b"bafy-model"),
+            cid(b"bafy-data"),
+            VramTier::Tier2,
+            10 * UNIT,
+            1,
+        ));
+        assert_eq!(crate::CurrentTaskId::<Test>::get(), 0);
+        assert!(FallbackActive::<Test>::get());
+        settle_round();
+        assert_eq!(crate::CurrentTaskId::<Test>::get(), 1);
+        assert!(!FallbackActive::<Test>::get());
+        assert_ok!(Pouw::close_task(RuntimeOrigin::signed(1), 1));
+        assert_eq!(crate::CurrentTaskId::<Test>::get(), 1);
+        settle_round_at(100);
+        assert_eq!(crate::CurrentTaskId::<Test>::get(), 0);
+        assert!(FallbackActive::<Test>::get());
+    });
+}
+
+#[test]
+fn v21_call_index_order_keeps_unregister_validator_last() {
+    new_test_ext().execute_with(|| {
+        assert_eq!(
+            Call::<Test>::register_miner {
+                tier: VramTier::Tier1
+            }
+            .get_call_index(),
+            0
+        );
+        assert_eq!(Call::<Test>::unregister_miner {}.get_call_index(), 2);
+        assert_eq!(Call::<Test>::unregister_validator {}.get_call_index(), 13);
     });
 }
 

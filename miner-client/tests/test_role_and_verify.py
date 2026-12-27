@@ -19,8 +19,10 @@ ALICE = miner.Keypair.create_from_uri("//Alice", ss58_format=miner.SS58_FORMAT)
 BOB = miner.Keypair.create_from_uri("//Bob", ss58_format=miner.SS58_FORMAT)
 CHARLIE = miner.Keypair.create_from_uri("//Charlie", ss58_format=miner.SS58_FORMAT)
 
+HONEST_GRADIENT = miner.exact_gradient_sketch([1_000_000, 0, 0])
+
 REVEAL = {
-    "gradient": [1_000_000, 0, 0],
+    "gradient": list(HONEST_GRADIENT),
     "loss_before": 20,
     "loss_after": 10,
     "verified": False,
@@ -100,7 +102,7 @@ def _train_result() -> miner.TrainResult:
     return miner.TrainResult(
         loss_before=20,
         loss_after=10,
-        gradient=[1_000_000, 0, 0],
+        gradient=list(HONEST_GRADIENT),
         iterations=1,
         merkle=b"\x00" * 32,
         model_path=Path("unused.safetensors"),
@@ -249,7 +251,7 @@ def test_race_after_jitter_skips_duplicate_submit(
 def test_low_similarity_skips_verify_proof(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     chain = FakeChain()
     mismatched = dict(REVEAL)
-    mismatched["gradient"] = [0, 1_000_000, 0]
+    mismatched["gradient"] = list(reversed(HONEST_GRADIENT))
     chain.reveals[(7, BOB.ss58_address)] = mismatched
     monkeypatch.setattr(
         miner,

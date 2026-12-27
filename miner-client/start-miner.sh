@@ -100,6 +100,7 @@ while [[ $# -gt 0 ]]; do
       echo "Default RPC: $PUBLIC_URL"
       echo "Fast Start:  ./start-miner.sh          # [1], also the Enter / non-interactive default"
       echo "Full Node:   choose [2] at the prompt, or ./start-miner.sh --url $LOCAL_URL"
+      echo "The local node applies its embedded v2.1 WASM runtime automatically; no --wasm-override flag is required."
       echo "The default role is both: GPU mining plus PoUW proof checks. Pass --role miner or --role validator to use a single role."
       echo
       echo "Examples:"
@@ -486,6 +487,7 @@ ensure_local_node() {
   mkdir -p "$(dirname "$NODE_LOG")" "$(dirname "$NODE_PID_FILE")"
   echo "Starting local bitAI node in the background"
   echo "Node binary  $node_bin"
+  echo "WASM         embedded v2.1 runtime override (no --wasm-override flag)"
   echo "Node log     $NODE_LOG"
   if [[ "$DEV_MODE" == "1" ]]; then
     echo "Chain        --dev"

@@ -68,6 +68,15 @@ fn apply_lightweight_node_defaults(cli: &mut Cli) {
 	{
 		cli.run.network_params.node_key_params.unsafe_force_node_key_generation = true;
 	}
+
+	// v2.1 nodes execute the embedded runtime against the existing chain DB.
+	// Operators do not need to pass `--wasm-runtime-overrides` themselves.
+	if cli.run.import_params.wasm_runtime_overrides.is_none() {
+		let override_dir = std::env::temp_dir().join("bitai-wasm-overrides");
+		if service::write_embedded_wasm_overrides(&override_dir) {
+			cli.run.import_params.wasm_runtime_overrides = Some(override_dir);
+		}
+	}
 }
 
 fn is_local_or_dev_chain(cli: &Cli) -> bool {

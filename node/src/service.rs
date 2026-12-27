@@ -37,6 +37,40 @@ fn live_chain(config: &Configuration) -> bool {
 	matches!(config.chain_spec.chain_type(), ChainType::Live | ChainType::Custom(_))
 }
 
+/// Write the embedded v2.1 runtime blobs into `dir`.
+///
+/// Substrate applies an override only when the blob `spec_version` matches the
+/// on-chain runtime. Mainnet is still spec 106, so the live-compat blob is
+/// required for existing databases. The canonical 109 blob is kept for a later
+/// on-chain runtime.
+pub fn write_embedded_wasm_overrides(dir: &std::path::Path) -> bool {
+	if std::fs::create_dir_all(dir).is_err() {
+		return false;
+	}
+	let mut wrote = false;
+	if let Some(wasm) = solochain_template_runtime::WASM_BINARY {
+		wrote |= std::fs::write(dir.join("bitai-runtime.wasm"), wasm).is_ok();
+	}
+	if let Some(wasm) = solochain_template_runtime::WASM_BINARY_LIVE_COMPAT {
+		wrote |= std::fs::write(dir.join("bitai-runtime-live.wasm"), wasm).is_ok();
+	}
+	wrote
+}
+
+/// Write the embedded v2.1 runtime into a local overrides directory.
+///
+/// Full nodes then execute this WASM against the existing chain database without
+/// requiring a manual `--wasm-runtime-overrides` / `--wasm-override` flag.
+pub fn apply_embedded_wasm_override(config: &mut Configuration) {
+	if config.wasm_runtime_overrides.is_some() {
+		return;
+	}
+	let override_dir = config.base_path.path().join("wasm-overrides");
+	if write_embedded_wasm_overrides(&override_dir) {
+		config.wasm_runtime_overrides = Some(override_dir);
+	}
+}
+
 /// Fill in lightweight defaults that keep a full verifying node affordable.
 ///
 /// Full nodes verify every block locally. No stake or permission is required.
@@ -259,6 +293,7 @@ pub fn new_full<
 	mut config: Configuration,
 ) -> Result<TaskManager, ServiceError> {
 	apply_lightweight_service_defaults(&mut config);
+	apply_embedded_wasm_override(&mut config);
 	print_startup_banner(&config);
 	let sc_service::PartialComponents {
 		client,

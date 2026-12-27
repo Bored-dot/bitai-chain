@@ -72,9 +72,9 @@ impl<AccountId> SessionKeyOwner<AccountId> for () {
 pub const DEFAULT_GENESIS_MESSAGE: &[u8] =
     "NYT 22/Dec/2026: U.S. Seizes Second Oil Tanker Off Venezuela".as_bytes();
 
-/// Pallet storage layout version. v3 re-runs the excess-bond refund and
-/// rebuilds `MinerCount` / `ActiveMiners` from the `Miners` map.
-pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(3);
+/// Pallet storage layout version. v4 is the v2.1 upgrade: exact 64-element
+/// proofs, quorum slashing, frozen round tasks, and the excess-bond refund.
+pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(4);
 
 /// Consecutive rounds without `reveal_proof` after which an idle miner is evicted.
 pub const INACTIVITY_EVICTION_ROUNDS: u32 = 10;
@@ -84,6 +84,15 @@ pub const MINER_BOND_TIER_MID_MINERS: u32 = 100;
 
 /// Active miner count at which the staged bond rises from 100 BTAI to 1,000 BTAI.
 pub const MINER_BOND_TIER_HIGH_MINERS: u32 = 2_048;
+
+/// Independent validator rejections required before a reveal is marked invalid and slashed.
+pub const PROOF_REJECT_QUORUM: u32 = 2;
+
+/// Independent validator confirmations required before a fraud report can slash.
+pub const FRAUD_CONFIRM_QUORUM: u32 = 2;
+
+/// Upper bound on stored reject / fraud-confirm votes per miner per round.
+pub const MAX_PROOF_VOTES: u32 = 256;
 
 /// VRAM hardware class advertised by a miner or required by a task.
 #[derive(
@@ -209,6 +218,16 @@ pub struct CanaryChallenge<Hash, MaxGradientLen: frame_support::traits::Get<u32>
     pub loss_after: u64,
     pub gradient: frame_support::BoundedVec<i32, MaxGradientLen>,
     pub active: bool,
+}
+
+/// Pending fraud claim waiting for an independent validator quorum.
+#[derive(
+    Clone, Encode, Decode, DecodeWithMemTracking, Eq, PartialEq, Debug, TypeInfo, MaxEncodedLen,
+)]
+#[scale_info(skip_type_params(MaxGradientLen))]
+pub struct FraudClaim<AccountId, MaxGradientLen: frame_support::traits::Get<u32>> {
+    pub reporter: AccountId,
+    pub gradient: frame_support::BoundedVec<i32, MaxGradientLen>,
 }
 
 #[frame_support::pallet]
@@ -577,6 +596,42 @@ pub mod pallet {
     pub type MinerIdleRounds<T: Config> =
         StorageMap<_, Blake2_128Concat, T::AccountId, u32, ValueQuery>;
 
+    /// Validators that rejected a reveal, keyed by `(round, miner)`.
+    #[pallet::storage]
+    pub type ProofRejectors<T: Config> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        u64,
+        Blake2_128Concat,
+        T::AccountId,
+        BoundedVec<T::AccountId, ConstU32<MAX_PROOF_VOTES>>,
+        ValueQuery,
+    >;
+
+    /// Pending fraud claims keyed by `(round, miner)`.
+    #[pallet::storage]
+    pub type PendingFraud<T: Config> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        u64,
+        Blake2_128Concat,
+        T::AccountId,
+        FraudClaim<T::AccountId, T::MaxGradientLen>,
+        OptionQuery,
+    >;
+
+    /// Validators that confirmed a pending fraud claim, keyed by `(round, miner)`.
+    #[pallet::storage]
+    pub type FraudConfirmers<T: Config> = StorageDoubleMap<
+        _,
+        Twox64Concat,
+        u64,
+        Blake2_128Concat,
+        T::AccountId,
+        BoundedVec<T::AccountId, ConstU32<MAX_PROOF_VOTES>>,
+        ValueQuery,
+    >;
+
     #[pallet::genesis_config]
     pub struct GenesisConfig<T: Config> {
         /// Launch headline inscribed as the genesis timestamp proof.
@@ -788,6 +843,26 @@ pub mod pallet {
             who: T::AccountId,
             amount: BalanceOf<T>,
         },
+        /// A validator rejected a reveal; slashing waits for the quorum.
+        ProofRejectRecorded {
+            round: u64,
+            miner: T::AccountId,
+            validator: T::AccountId,
+            reject_count: u32,
+        },
+        /// A fraud claim was opened and now waits for validator confirmation.
+        FraudClaimOpened {
+            round: u64,
+            miner: T::AccountId,
+            reporter: T::AccountId,
+        },
+        /// A validator confirmed a pending fraud claim.
+        FraudClaimConfirmed {
+            round: u64,
+            miner: T::AccountId,
+            validator: T::AccountId,
+            confirm_count: u32,
+        },
     }
 
     /// Why a validator was jailed.
@@ -883,6 +958,12 @@ pub mod pallet {
         InsufficientBounty,
         /// Validator is jailed and cannot produce blocks or verify proofs.
         ValidatorJailed,
+        /// Gradient sketch length is not exactly `MaxGradientLen`.
+        InvalidGradientLen,
+        /// Validator already voted on this reveal or fraud claim.
+        AlreadyVoted,
+        /// Fraud claim is missing or not awaiting confirmation.
+        NoPendingFraud,
     }
 
     #[pallet::hooks]
@@ -1087,7 +1168,6 @@ pub mod pallet {
                 },
             );
             ActivePaidTasks::<T>::mutate(|c| *c = c.saturating_add(1));
-            Self::assign_round_task();
             Self::deposit_event(Event::TaskSubmitted {
                 task_id,
                 owner: who,
@@ -1112,7 +1192,6 @@ pub mod pallet {
                 Ok(())
             })?;
             ActivePaidTasks::<T>::mutate(|c| *c = c.saturating_sub(1));
-            Self::assign_round_task();
             Self::deposit_event(Event::TaskClosed { task_id });
             Ok(())
         }
@@ -1127,7 +1206,6 @@ pub mod pallet {
                 Error::<T>::PaidTasksAvailable
             );
             Self::install_fallback_task();
-            Self::assign_round_task();
             Self::deposit_event(Event::FallbackTaskActivated {
                 round: CurrentRound::<T>::get(),
             });
@@ -1201,11 +1279,11 @@ pub mod pallet {
 
         /// Report a fraudulent proof during the 100-block coinbase maturity window.
         ///
-        /// Only an already-verified proof may be challenged. Similarity is recomputed from the
-        /// stored miner sketch and the reporter's attested gradient. If that score is below the
-        /// threshold, or if `loss_after >= loss_before`, the miner and approving validator are
-        /// slashed: 50% of the seized amount goes to the reporter and 50% is burned. If the
-        /// proof is actually valid, the false reporter is slashed instead.
+        /// Only an already-verified proof may be challenged. A reporter sketch that merely
+        /// differs from the stored miner sketch is not enough to slash. The claim is stored
+        /// until an independent validator quorum confirms the reporter's recomputed gradient
+        /// against the miner's reveal. If the reporter attests the honest miner sketch, the
+        /// false reporter is slashed immediately.
         #[pallet::call_index(9)]
         #[pallet::weight(T::WeightInfo::report_fraud())]
         pub fn report_fraud(
@@ -1215,15 +1293,20 @@ pub mod pallet {
             gradient: Gradient<T>,
         ) -> DispatchResult {
             let reporter = ensure_signed(origin)?;
-            ensure!(!gradient.is_empty(), Error::<T>::InvalidGradient);
+            Self::ensure_exact_gradient(&gradient)?;
             ensure!(
                 Self::fraud_window_open(round),
                 Error::<T>::FraudWindowClosed
             );
             ensure!(!FraudReported::<T>::get(round, &miner), Error::<T>::NoFraud);
+            ensure!(
+                !PendingFraud::<T>::contains_key(round, &miner),
+                Error::<T>::NoFraud
+            );
 
-            let mut reveal = Reveals::<T>::get(round, &miner).ok_or(Error::<T>::NoFraud)?;
+            let reveal = Reveals::<T>::get(round, &miner).ok_or(Error::<T>::NoFraud)?;
             ensure!(reveal.verified && reveal.valid, Error::<T>::NoFraud);
+            Self::ensure_exact_gradient(&reveal.gradient)?;
 
             let similarity_ppm = Self::cosine_similarity_ppm(&reveal.gradient, &gradient);
             let loss_ok = reveal.loss_after < reveal.loss_before;
@@ -1239,22 +1322,18 @@ pub mod pallet {
                 return Ok(());
             }
 
-            reveal.valid = false;
-            Reveals::<T>::insert(round, &miner, reveal);
-            MinerWork::<T>::remove(round, &miner);
-            FraudReported::<T>::insert(round, &miner, true);
-
-            if let Some(approver) = ProofApprover::<T>::take(round, &miner) {
-                Self::slash_validator(&approver);
-            }
-
-            let (reporter_reward, burned) = Self::slash_miner(&miner, Some(&reporter));
-            Self::deposit_event(Event::FraudReported {
+            PendingFraud::<T>::insert(
+                round,
+                &miner,
+                FraudClaim {
+                    reporter: reporter.clone(),
+                    gradient,
+                },
+            );
+            Self::deposit_event(Event::FraudClaimOpened {
                 round,
                 miner,
                 reporter,
-                reporter_reward,
-                burned,
             });
             Ok(())
         }
@@ -1377,11 +1456,20 @@ pub mod pallet {
             ))
         }
 
-        fn score_work(tier: VramTier, iterations: u64, loss_before: u64, loss_after: u64) -> u128 {
-            let delta = loss_before.saturating_sub(loss_after) as u128;
-            (iterations as u128)
-                .saturating_mul(tier.work_multiplier() as u128)
-                .saturating_mul(delta.max(1))
+        /// Objective work score from on-chain difficulty and the miner's registered GPU tier.
+        /// Self-reported loss and iteration counts cannot inflate this value.
+        fn score_work(tier: VramTier) -> u128 {
+            let difficulty = Difficulty::<T>::get().max(1) as u128;
+            difficulty.saturating_mul(tier.work_multiplier() as u128)
+        }
+
+        fn ensure_exact_gradient(gradient: &Gradient<T>) -> DispatchResult {
+            ensure!(!gradient.is_empty(), Error::<T>::EmptyGradient);
+            ensure!(
+                gradient.len() as u32 == T::MaxGradientLen::get(),
+                Error::<T>::InvalidGradientLen
+            );
+            Ok(())
         }
 
         fn ensure_miner_ready(
@@ -1521,20 +1609,48 @@ pub mod pallet {
             let validator = ensure_signed(origin)?;
             Self::ensure_validator_ready(&validator)?;
             ensure!(validator != miner, Error::<T>::SelfVerification);
-            ensure!(!gradient.is_empty(), Error::<T>::InvalidGradient);
+            Self::ensure_exact_gradient(&gradient)?;
 
-            let round = CurrentRound::<T>::get();
+            let current = CurrentRound::<T>::get();
+            let oldest = current.saturating_sub(8);
+            for fraud_round in oldest..=current {
+                if !Self::fraud_window_open(fraud_round) {
+                    continue;
+                }
+                if let Some(reveal) = Reveals::<T>::get(fraud_round, &miner) {
+                    if reveal.verified
+                        && reveal.valid
+                        && PendingFraud::<T>::contains_key(fraud_round, &miner)
+                    {
+                        return Self::confirm_fraud_claim(
+                            fraud_round,
+                            miner,
+                            validator,
+                            gradient,
+                        );
+                    }
+                }
+            }
+
+            let round = current;
             Reveals::<T>::try_mutate(round, &miner, |maybe| -> DispatchResult {
                 let reveal = maybe.as_mut().ok_or(Error::<T>::CannotVerify)?;
                 ensure!(!reveal.verified, Error::<T>::CannotVerify);
+                Self::ensure_exact_gradient(&reveal.gradient)?;
+
+                let mut rejectors = ProofRejectors::<T>::get(round, &miner);
+                ensure!(
+                    !rejectors.iter().any(|who| who == &validator),
+                    Error::<T>::AlreadyVoted
+                );
 
                 let similarity_ppm = Self::cosine_similarity_ppm(&reveal.gradient, &gradient);
                 let loss_ok = reveal.loss_after < reveal.loss_before;
                 let similar = similarity_ppm >= T::SimilarityThresholdPpm::get();
-                reveal.verified = true;
-                reveal.valid = loss_ok && similar;
 
-                if reveal.valid {
+                if loss_ok && similar {
+                    reveal.verified = true;
+                    reveal.valid = true;
                     MinerWork::<T>::insert(round, &miner, reveal.work);
                     ValidatorWork::<T>::mutate(round, &validator, |c| *c = c.saturating_add(1));
                     CumulativeUsefulWork::<T>::mutate(|w| *w = w.saturating_add(reveal.work));
@@ -1545,25 +1661,121 @@ pub mod pallet {
                         validator: validator.clone(),
                         similarity_ppm,
                     });
-                } else {
+                    return Ok(());
+                }
+
+                rejectors
+                    .try_push(validator.clone())
+                    .map_err(|_| Error::<T>::Overflow)?;
+                let reject_count = rejectors.len() as u32;
+                ProofRejectors::<T>::insert(round, &miner, rejectors);
+                Self::deposit_event(Event::ProofRejectRecorded {
+                    round,
+                    miner: miner.clone(),
+                    validator: validator.clone(),
+                    reject_count,
+                });
+
+                if reject_count >= PROOF_REJECT_QUORUM {
+                    reveal.verified = true;
+                    reveal.valid = false;
                     Self::slash_miner(&miner, None);
                     Self::deposit_event(Event::ProofRejected {
                         round,
                         miner: miner.clone(),
-                        validator: validator.clone(),
+                        validator,
                     });
                 }
                 Ok(())
             })
         }
 
+        fn confirm_fraud_claim(
+            round: u64,
+            miner: T::AccountId,
+            validator: T::AccountId,
+            gradient: Gradient<T>,
+        ) -> DispatchResult {
+            ensure!(
+                Self::fraud_window_open(round),
+                Error::<T>::FraudWindowClosed
+            );
+            let claim = PendingFraud::<T>::get(round, &miner).ok_or(Error::<T>::NoPendingFraud)?;
+            ensure!(validator != claim.reporter, Error::<T>::SelfVerification);
+            let reveal = Reveals::<T>::get(round, &miner).ok_or(Error::<T>::NoFraud)?;
+            ensure!(reveal.verified && reveal.valid, Error::<T>::NoFraud);
+            Self::ensure_exact_gradient(&claim.gradient)?;
+            Self::ensure_exact_gradient(&reveal.gradient)?;
+
+            let matches_reporter =
+                Self::cosine_similarity_ppm(&claim.gradient, &gradient)
+                    >= T::SimilarityThresholdPpm::get();
+            let matches_miner = Self::cosine_similarity_ppm(&reveal.gradient, &gradient)
+                >= T::SimilarityThresholdPpm::get();
+            ensure!(matches_reporter && !matches_miner, Error::<T>::NoFraud);
+
+            let mut confirmers = FraudConfirmers::<T>::get(round, &miner);
+            ensure!(
+                !confirmers.iter().any(|who| who == &validator),
+                Error::<T>::AlreadyVoted
+            );
+            confirmers
+                .try_push(validator.clone())
+                .map_err(|_| Error::<T>::Overflow)?;
+            let confirm_count = confirmers.len() as u32;
+            FraudConfirmers::<T>::insert(round, &miner, confirmers);
+            ValidatorWork::<T>::mutate(round, &validator, |c| *c = c.saturating_add(1));
+            Self::deposit_event(Event::FraudClaimConfirmed {
+                round,
+                miner: miner.clone(),
+                validator,
+                confirm_count,
+            });
+
+            if confirm_count < FRAUD_CONFIRM_QUORUM {
+                return Ok(());
+            }
+
+            Self::finalize_fraud_slash(round, miner, claim.reporter)
+        }
+
+        fn finalize_fraud_slash(
+            round: u64,
+            miner: T::AccountId,
+            reporter: T::AccountId,
+        ) -> DispatchResult {
+            Reveals::<T>::try_mutate(round, &miner, |maybe| -> DispatchResult {
+                let reveal = maybe.as_mut().ok_or(Error::<T>::NoFraud)?;
+                reveal.valid = false;
+                Ok(())
+            })?;
+            MinerWork::<T>::remove(round, &miner);
+            PendingFraud::<T>::remove(round, &miner);
+            FraudReported::<T>::insert(round, &miner, true);
+
+            if let Some(approver) = ProofApprover::<T>::take(round, &miner) {
+                Self::slash_validator(&approver);
+            }
+
+            let (reporter_reward, burned) = Self::slash_miner(&miner, Some(&reporter));
+            Self::deposit_event(Event::FraudReported {
+                round,
+                miner,
+                reporter,
+                reporter_reward,
+                burned,
+            });
+            Ok(())
+        }
+
         fn do_verify_canary(origin: OriginFor<T>, gradient: Gradient<T>) -> DispatchResult {
             let validator = ensure_signed(origin)?;
             Self::ensure_validator_ready(&validator)?;
-            ensure!(!gradient.is_empty(), Error::<T>::InvalidGradient);
+            Self::ensure_exact_gradient(&gradient)?;
 
             let canary = Canary::<T>::get().ok_or(Error::<T>::NoCanary)?;
             ensure!(canary.active, Error::<T>::NoCanary);
+            Self::ensure_exact_gradient(&canary.gradient)?;
 
             let round = CurrentRound::<T>::get();
             ensure!(
@@ -1636,7 +1848,7 @@ pub mod pallet {
             let now = frame_system::Pallet::<T>::block_number();
             ensure!(now > commit.block, Error::<T>::RevealTooEarly);
 
-            ensure!(!gradient.is_empty(), Error::<T>::EmptyGradient);
+            Self::ensure_exact_gradient(&gradient)?;
             ensure!(loss_after < loss_before, Error::<T>::LossNotImproved);
             ensure!(
                 iterations >= Difficulty::<T>::get(),
@@ -1663,7 +1875,7 @@ pub mod pallet {
                 Error::<T>::TierTooLow
             );
 
-            let work = Self::score_work(miner.tier, iterations, loss_before, loss_after);
+            let work = Self::score_work(miner.tier);
             Reveals::<T>::insert(
                 round,
                 &who,
@@ -1705,11 +1917,13 @@ pub mod pallet {
         }
 
         /// Integer cosine similarity in parts-per-million, clamped to `[0, 1_000_000]`.
+        /// Both sketches must be exactly `MaxGradientLen`; short or mismatched vectors score 0.
         pub fn cosine_similarity_ppm(left: &[i32], right: &[i32]) -> u32 {
-            let n = left.len().min(right.len());
-            if n == 0 {
+            let expected = T::MaxGradientLen::get() as usize;
+            if left.len() != expected || right.len() != expected {
                 return 0;
             }
+            let n = left.len();
             let mut dot: i128 = 0;
             let mut norm_l: u128 = 0;
             let mut norm_r: u128 = 0;
@@ -2094,9 +2308,17 @@ pub mod pallet {
             let loss_after =
                 loss_before.saturating_add(1 + bytes.get(1).copied().unwrap_or(1) as u64);
             let mut gradient = Vec::new();
-            for i in 0..4 {
-                let v = bytes.get(2 + i).copied().unwrap_or(0) as i32;
-                gradient.push(v.saturating_sub(128));
+            let lanes = T::MaxGradientLen::get();
+            for i in 0..lanes {
+                let lane = T::Hashing::hash_of(&(b"bitai-canary-lane".as_slice(), hashed, i));
+                let lane_bytes = lane.as_ref();
+                let raw = i32::from_le_bytes([
+                    lane_bytes.first().copied().unwrap_or(0),
+                    lane_bytes.get(1).copied().unwrap_or(0),
+                    lane_bytes.get(2).copied().unwrap_or(0),
+                    lane_bytes.get(3).copied().unwrap_or(0),
+                ]);
+                gradient.push(raw);
             }
             let gradient = Gradient::<T>::truncate_from(gradient);
             Canary::<T>::put(CanaryChallenge {
@@ -2147,6 +2369,9 @@ pub mod pallet {
             let _ = ProofApprover::<T>::clear_prefix(round, u32::MAX, None);
             let _ = CanaryVotes::<T>::clear_prefix(round, u32::MAX, None);
             let _ = FraudReported::<T>::clear_prefix(round, u32::MAX, None);
+            let _ = ProofRejectors::<T>::clear_prefix(round, u32::MAX, None);
+            let _ = PendingFraud::<T>::clear_prefix(round, u32::MAX, None);
+            let _ = FraudConfirmers::<T>::clear_prefix(round, u32::MAX, None);
             RoundPruned::<T>::insert(round, true);
         }
 
@@ -2534,13 +2759,14 @@ pub mod pallet {
             active
         }
 
-        /// Idempotent v2/v3 migration: refund excess miner/validator bonds and bump storage.
+        /// Idempotent v2.1 migration: refund excess miner/validator bonds and bump storage.
         pub fn migrate_v2_refund_excess_bonds() -> Weight {
             let on_chain = Pallet::<T>::on_chain_storage_version();
             if on_chain >= STORAGE_VERSION {
                 return T::DbWeight::get().reads(1);
             }
 
+            Self::sync_active_miner_counts();
             let miner_target = Self::current_miner_bond();
             let miners: Vec<(T::AccountId, MinerInfo<BalanceOf<T>>)> =
                 Miners::<T>::iter().collect();
@@ -2589,6 +2815,12 @@ pub mod pallet {
             }
 
             Self::sync_active_miner_counts();
+            if let Some(canary) = Canary::<T>::get() {
+                if canary.gradient.len() as u32 != T::MaxGradientLen::get() {
+                    Self::install_canary();
+                    writes = writes.saturating_add(1);
+                }
+            }
             STORAGE_VERSION.put::<Pallet<T>>();
             T::DbWeight::get().reads_writes(writes.saturating_add(3), writes.saturating_add(3))
         }
@@ -2663,7 +2895,6 @@ pub mod pallet {
             if closed {
                 ActivePaidTasks::<T>::mutate(|c| *c = c.saturating_sub(1));
                 Self::deposit_event(Event::TaskClosed { task_id });
-                Self::assign_round_task();
             }
         }
     }

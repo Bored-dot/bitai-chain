@@ -310,11 +310,10 @@ def merkle_root(leaves: list[bytes]) -> bytes:
 
 
 def cosine_similarity_ppm(left: list[int], right: list[int]) -> int:
-    n = min(len(left), len(right))
-    if n == 0:
+    if len(left) != MAX_GRADIENT_LEN or len(right) != MAX_GRADIENT_LEN:
         return 0
-    a = np.asarray(left[:n], dtype=np.float64)
-    b = np.asarray(right[:n], dtype=np.float64)
+    a = np.asarray(left, dtype=np.float64)
+    b = np.asarray(right, dtype=np.float64)
     denom = float(np.linalg.norm(a) * np.linalg.norm(b))
     if denom == 0.0:
         return SIMILARITY_SCALE if np.array_equal(a, b) else 0
@@ -3475,6 +3474,20 @@ def _safe_linspace_indices(dim_size: int, count: int) -> torch.Tensor:
     return _bound_index_tensor(idx, size)
 
 
+def exact_gradient_sketch(values: list[int]) -> list[int]:
+    """Pad or trim a sketch to the v2.1 `MaxGradientLen` of 64 elements."""
+    cleaned = [int(v) for v in values] or [1]
+    if len(cleaned) > MAX_GRADIENT_LEN:
+        cleaned = cleaned[:MAX_GRADIENT_LEN]
+    seed = list(cleaned)
+    index = 0
+    while len(cleaned) < MAX_GRADIENT_LEN:
+        mixed = seed[index % len(seed)] + (index + 1) * 1_000_003
+        cleaned.append(max(-2_147_483_648, min(2_147_483_647, int(mixed))))
+        index += 1
+    return cleaned
+
+
 def gradient_sketch(model: nn.Module) -> list[int]:
     chunks: list[torch.Tensor] = []
     for param in model.parameters():
@@ -3482,7 +3495,7 @@ def gradient_sketch(model: nn.Module) -> list[int]:
             continue
         chunks.append(param.grad.detach().float().reshape(-1).cpu())
     if not chunks:
-        return [1]
+        return exact_gradient_sketch([1])
     flat = torch.cat(chunks)
     flat = torch.nan_to_num(flat, nan=0.0, posinf=0.0, neginf=0.0)
     flat = torch.clamp(flat, min=-1.0e6, max=1.0e6)
@@ -3498,7 +3511,7 @@ def gradient_sketch(model: nn.Module) -> list[int]:
         scaled = int(round(value * GRAD_SCALE))
         scaled = max(-2_147_483_648, min(2_147_483_647, scaled))
         values.append(scaled)
-    return values or [1]
+    return exact_gradient_sketch(values or [1])
 
 
 def loss_to_u64(loss: float) -> int:
@@ -5040,7 +5053,10 @@ def verify_canary_if_needed(
         return
     # Honest validators attest an independent recomputed gradient; copying the canary is slashed.
     canary_gradient = flatten_gradient((canary or {}).get("gradient"))
-    canary_similarity = cosine_similarity_ppm(gradient, canary_gradient) if canary_gradient else 0
+    local_gradient = exact_gradient_sketch(gradient)
+    canary_similarity = (
+        cosine_similarity_ppm(local_gradient, canary_gradient) if canary_gradient else 0
+    )
     if canary_similarity >= SIMILARITY_THRESHOLD_PPM:
         LOG.warning(
             "local gradient matches the canary (%s ppm); refusing verify_canary to avoid a slash",
@@ -5054,7 +5070,11 @@ def verify_canary_if_needed(
         int((canary or {}).get("loss_after") or 0),
     )
     try:
-        chain.submit(keypair, "verify_canary", {"gradient": bounded_vec_param(gradient)})
+        chain.submit(
+            keypair,
+            "verify_canary",
+            {"gradient": bounded_vec_param(exact_gradient_sketch(gradient))},
+        )
     except Exception as exc:  # noqa: BLE001
         LOG.warning("verify_canary failed: %s", exc)
 

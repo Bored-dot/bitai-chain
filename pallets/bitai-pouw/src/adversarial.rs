@@ -27,20 +27,33 @@ fn cid(bytes: &[u8]) -> BoundedVec<u8, ConstU32<128>> {
 }
 
 fn gradient() -> BoundedVec<i32, ConstU32<64>> {
-    BoundedVec::try_from(vec![1, 2, 3, 4]).expect("gradient fits")
+    BoundedVec::try_from((0..64).map(|i| (i as i32) + 1).collect::<Vec<_>>()).expect("gradient fits")
 }
 
 fn fake_gradient() -> BoundedVec<i32, ConstU32<64>> {
-    BoundedVec::try_from(vec![99, -40, 7, 1234]).expect("gradient fits")
+    BoundedVec::try_from((0..64).map(|i| 1_000 - (i as i32) * 7).collect::<Vec<_>>())
+        .expect("gradient fits")
 }
 
 fn honest_canary_gradient() -> BoundedVec<i32, ConstU32<64>> {
     let canary = Canary::<Test>::get().expect("canary");
     let mut values: Vec<i32> = canary.gradient.iter().map(|v| v.saturating_neg()).collect();
     if values.iter().all(|v| *v == 0) {
-        values = vec![1, 0, 0, 0];
+        values = (0..64).map(|i| (i as i32) + 1).collect();
     }
     BoundedVec::try_from(values).expect("gradient fits")
+}
+
+fn confirm_fraud(miner: u64, reporter_gradient: BoundedVec<i32, ConstU32<64>>) {
+    for validator in [4u64, 5u64] {
+        fund(validator, 100 * UNIT);
+        register_validator(validator);
+        assert_ok!(Pouw::verify_proof(
+            RuntimeOrigin::signed(validator),
+            miner,
+            reporter_gradient.clone()
+        ));
+    }
 }
 
 fn register_validator(who: u64) {
@@ -403,6 +416,12 @@ fn attack_slashed_miner_still_occupies_uid_slot() {
         register_validator(2);
         assert_ok!(Pouw::verify_proof(
             RuntimeOrigin::signed(2),
+            1,
+            fake_gradient()
+        ));
+        register_validator(3);
+        assert_ok!(Pouw::verify_proof(
+            RuntimeOrigin::signed(3),
             1,
             fake_gradient()
         ));
@@ -776,6 +795,8 @@ fn attack_fake_gradients_accepted_when_validator_lies_about_similarity() {
         // Honest validator attests the real training sketch; fake miner gradients are rejected.
         register_validator(2);
         let _ = Pouw::verify_proof(RuntimeOrigin::signed(2), 1, gradient());
+        register_validator(3);
+        let _ = Pouw::verify_proof(RuntimeOrigin::signed(3), 1, gradient());
         assert!(
             !Reveals::<Test>::get(0, 1).expect("reveal").valid,
             "fake gradients were accepted because similarity_ppm is caller-supplied"
@@ -894,6 +915,7 @@ fn attack_honest_canary_reject_then_fraud_report_during_maturity() {
             1,
             gradient()
         ));
+        confirm_fraud(1, gradient());
         assert_eq!(
             Balances::free_balance(3),
             reporter_before + (MINER_BOND + immature) / 2
@@ -964,6 +986,13 @@ fn attack_miner_unregister_before_verify_escapes_bond_slash() {
             1,
             fake_gradient()
         ));
+        fund(6, 100 * UNIT);
+        register_validator(6);
+        assert_ok!(Pouw::verify_proof(
+            RuntimeOrigin::signed(6),
+            1,
+            fake_gradient()
+        ));
         assert!(!Miners::<Test>::get(1).expect("miner").active);
     });
 }
@@ -1002,6 +1031,7 @@ fn attack_tier1_miner_cannot_reveal_tier3_task() {
             10 * UNIT,
             1,
         ));
+        settle_round();
         assert_ok!(Pouw::register_miner(
             RuntimeOrigin::signed(3),
             VramTier::Tier1
@@ -1009,9 +1039,9 @@ fn attack_tier1_miner_cannot_reveal_tier3_task() {
         let merkle: sp_core::H256 = [7u8; 32].into();
         let grad = gradient();
         let cid = model_cid();
-        let commitment = commitment_for(3, 0, &merkle, 1_000, 800, &grad, 100, 42, &cid);
+        let commitment = commitment_for(3, 1, &merkle, 1_000, 800, &grad, 100, 42, &cid);
         assert_ok!(Pouw::commit_proof(RuntimeOrigin::signed(3), commitment));
-        System::set_block_number(2);
+        System::set_block_number(52);
         assert_noop!(
             Pouw::reveal_proof(
                 RuntimeOrigin::signed(3),
@@ -1039,6 +1069,7 @@ fn attack_miner_self_reports_tier3_without_hardware_attestation() {
             10 * UNIT,
             1,
         ));
+        settle_round();
         // Account 3 has no GPU check on-chain; claiming Tier3 is enough.
         assert_ok!(Pouw::register_miner(
             RuntimeOrigin::signed(3),
@@ -1047,9 +1078,9 @@ fn attack_miner_self_reports_tier3_without_hardware_attestation() {
         let merkle: sp_core::H256 = [7u8; 32].into();
         let grad = gradient();
         let cid = model_cid();
-        let commitment = commitment_for(3, 0, &merkle, 1_000, 800, &grad, 100, 42, &cid);
+        let commitment = commitment_for(3, 1, &merkle, 1_000, 800, &grad, 100, 42, &cid);
         assert_ok!(Pouw::commit_proof(RuntimeOrigin::signed(3), commitment));
-        System::set_block_number(2);
+        System::set_block_number(52);
         // On-chain tier is self-reported; a claimed Tier3 account can reveal a Tier3 task.
         // The Python miner refuses tasks above the detected hardware tier.
         assert_ok!(Pouw::reveal_proof(
@@ -1269,7 +1300,7 @@ fn attack_similarity_above_scale_rejected() {
                 1,
                 BoundedVec::<i32, ConstU32<64>>::default(),
             ),
-            Error::<Test>::InvalidGradient
+            Error::<Test>::EmptyGradient
         );
     });
 }
