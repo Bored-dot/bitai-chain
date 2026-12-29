@@ -3297,6 +3297,41 @@ cargo build --release</pre>
       return (raw / LOSS_SCALE).toFixed(6);
     }
 
+    function hubTaskType(taskId) {
+      return Number(taskId) > 0 ? "Custom Task" : "Baseline";
+    }
+
+    function codecTaskId(codec) {
+      if (codec == null) return null;
+      try {
+        if (typeof codec.toNumber === "function") return codec.toNumber();
+      } catch {
+        /* fall through */
+      }
+      if (typeof codec.toString === "function") {
+        const parsed = Number(codec.toString());
+        return Number.isFinite(parsed) ? parsed : null;
+      }
+      const parsed = Number(codec);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+
+    async function taskIdForHubRound(round, currentRound, currentTaskId, settled) {
+      if (round === currentRound) return currentTaskId;
+      try {
+        if (!settled || settled.isNone) return null;
+        const settledAt = codecTaskId(settled.unwrap());
+        if (settledAt == null || settledAt <= 0) return null;
+        // Settlement and the next-round task assignment share a block, so read
+        // CurrentTaskId from the previous block to recover this round's task.
+        const hash = await api.rpc.chain.getBlockHash(settledAt - 1);
+        const codec = await api.query.bitaiPouw.currentTaskId.at(hash);
+        return codecTaskId(codec);
+      } catch {
+        return null;
+      }
+    }
+
     async function refreshModelsHub() {
       const body = document.getElementById("models-hub-body");
       const feed = document.getElementById("loss-progress-feed");
@@ -3306,10 +3341,7 @@ cargo build --release</pre>
       try {
         await connectApi();
         const currentRound = (await api.query.bitaiPouw.currentRound()).toNumber();
-        const fallbackCodec = await api.query.bitaiPouw.fallbackActive();
-        const fallbackActive = Boolean(fallbackCodec.isTrue ?? fallbackCodec.toJSON?.() ?? fallbackCodec.value);
-        const currentTaskId = (await api.query.bitaiPouw.currentTaskId()).toNumber();
-        const nextTaskId = (await api.query.bitaiPouw.nextTaskId()).toNumber();
+        const currentTaskId = codecTaskId(await api.query.bitaiPouw.currentTaskId());
         const startRound = Math.max(0, currentRound - 12);
         const rows = [];
         const losses = [];
@@ -3353,12 +3385,8 @@ cargo build --release</pre>
             }
           }
           if (!cid && bestWork === 0n && verifiedCount === 0) continue;
-          let taskType = "Custom Task";
-          if (round === currentRound) {
-            taskType = fallbackActive || currentTaskId === 0 ? "Baseline" : "Custom Task";
-          } else if (nextTaskId <= 1 || ((fallbackActive || currentTaskId === 0) && round >= currentRound - 3)) {
-            taskType = "Baseline";
-          }
+          const taskId = await taskIdForHubRound(round, currentRound, currentTaskId, settled);
+          const taskType = hubTaskType(taskId);
           const privacy = cid && isDownloadableIpfsCid(cid) ? "Checking…" : "No downloadable CID";
           const gateway = cid ? ipfsGatewayUrls(cid).ipfsio : "";
           const action = !cid
