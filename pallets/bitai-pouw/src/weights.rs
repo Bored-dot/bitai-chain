@@ -30,6 +30,7 @@ pub trait WeightInfo {
 	fn open_miner_account() -> Weight;
 	fn verify_canary() -> Weight;
 	fn on_initialize() -> Weight;
+	fn session_planning(p: u32) -> Weight;
 }
 
 /// Weights using the Substrate node and recommended hardware.
@@ -125,6 +126,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(20_u64))
 			.saturating_add(T::DbWeight::get().writes(20_u64))
 	}
+	fn session_planning(p: u32) -> Weight {
+		Weight::from_parts(40_000_000, 8_000)
+			.saturating_add(T::DbWeight::get().reads(4_u64.saturating_mul(p as u64).saturating_add(4)))
+			.saturating_add(T::DbWeight::get().writes(2_u64))
+	}
 }
 
 impl WeightInfo for () {
@@ -217,5 +223,10 @@ impl WeightInfo for () {
 		Weight::from_parts(80_000_000, 20_000)
 			.saturating_add(RocksDbWeight::get().reads(20_u64))
 			.saturating_add(RocksDbWeight::get().writes(20_u64))
+	}
+	fn session_planning(p: u32) -> Weight {
+		Weight::from_parts(40_000_000, 8_000)
+			.saturating_add(RocksDbWeight::get().reads(4_u64.saturating_mul(p as u64).saturating_add(4)))
+			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
 }

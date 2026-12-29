@@ -91,6 +91,18 @@ while [[ $# -gt 0 ]]; do
       PASSTHROUGH+=("$1")
       shift
       ;;
+    --suri)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Missing value for --suri. Prefer BITAI_SURI so the secret never appears on argv."
+        exit 1
+      fi
+      EXPLICIT_WALLET="$2"
+      shift 2
+      ;;
+    --suri=*)
+      EXPLICIT_WALLET="${1#*=}"
+      shift
+      ;;
     --help|-h)
       echo "Usage: ./start-miner.sh [--rpc URL] [--role miner|validator|both] [--intensity light|medium|high|auto] [--dev] [wallet]"
       echo "  --rpc, --url   Connect to a local or public WebSocket RPC"
@@ -399,21 +411,21 @@ download_prebuilt_node() {
     return 1
   fi
 
-  if download_file "$NODE_RELEASE_SHA_URL" "$checksum_file"; then
-    expected="$(awk '{print $1}' "$checksum_file" | tr -d '[:space:]')"
-    actual="$(sha256_file "$archive")"
-    if [[ -z "$expected" || "$actual" != "$expected" ]]; then
-      echo "Prebuilt node checksum mismatch." >&2
-      echo "  expected  $expected" >&2
-      echo "  actual    $actual" >&2
-      rm -f "$archive" "$checksum_file"
-      return 1
-    fi
-    echo "SHA256     $actual" >&2
-  else
-    echo "Checksum file was unavailable; continuing with the downloaded archive." >&2
-    rm -f "$checksum_file"
+  if ! download_file "$NODE_RELEASE_SHA_URL" "$checksum_file"; then
+    echo "Checksum file was unavailable; refusing to install an unverified node." >&2
+    rm -f "$archive" "$checksum_file"
+    return 1
   fi
+  expected="$(awk '{print $1}' "$checksum_file" | tr -d '[:space:]')"
+  actual="$(sha256_file "$archive")"
+  if [[ -z "$expected" || "$actual" != "$expected" ]]; then
+    echo "Prebuilt node checksum mismatch." >&2
+    echo "  expected  $expected" >&2
+    echo "  actual    $actual" >&2
+    rm -f "$archive" "$checksum_file"
+    return 1
+  fi
+  echo "SHA256     $actual" >&2
 
   rm -rf "$extract_dir"
   mkdir -p "$extract_dir"
@@ -572,7 +584,7 @@ PY
     echo "Bootnode     $BOOTNODE_MULTIADDR"
     echo "Peers        --in-peers 50 --out-peers 50"
     if [[ "$BLOCK_PRODUCER_MODE" == "1" ]]; then
-      echo "Role         --validator --rpc-methods unsafe"
+      echo "Role         --validator --rpc-methods unsafe (loopback RPC only; never --rpc-external)"
       nohup "$node_bin" \
         --base-path "$NODE_DATA_DIR" \
         --chain mainnet \
@@ -612,7 +624,7 @@ if [[ "$BLOCK_PRODUCER_MODE" == "1" ]]; then
 fi
 
 if [[ -n "$EXPLICIT_WALLET" ]]; then
-  MINER_ARGS+=(--suri "$EXPLICIT_WALLET")
+  export BITAI_SURI="$EXPLICIT_WALLET"
   echo "Using development wallet from the command line."
 elif [[ -n "${BITAI_SURI:-}" ]]; then
   echo "Using wallet from BITAI_SURI."
@@ -878,4 +890,23 @@ echo "Role  $ROLE"
 echo "GPU   intensity $INTENSITY"
 ipfs_publish_status
 
-exec python "$ROOT/miner.py" "${MINER_ARGS[@]}" "${DEBUG_ARGS[@]}" "${PASSTHROUGH[@]}"
+FILTERED_PASSTHROUGH=()
+skip_suri_value=0
+for arg in "${PASSTHROUGH[@]}"; do
+  if [[ "$skip_suri_value" == "1" ]]; then
+    export BITAI_SURI="$arg"
+    skip_suri_value=0
+    continue
+  fi
+  if [[ "$arg" == "--suri" ]]; then
+    skip_suri_value=1
+    continue
+  fi
+  if [[ "$arg" == --suri=* ]]; then
+    export BITAI_SURI="${arg#--suri=}"
+    continue
+  fi
+  FILTERED_PASSTHROUGH+=("$arg")
+done
+
+exec python "$ROOT/miner.py" "${MINER_ARGS[@]}" "${DEBUG_ARGS[@]}" "${FILTERED_PASSTHROUGH[@]}"

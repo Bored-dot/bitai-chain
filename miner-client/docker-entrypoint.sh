@@ -16,4 +16,5 @@ if [[ -z "$WALLET" ]]; then
 fi
 
 echo "bitAI miner  url=$URL  role=$ROLE"
-exec python /app/miner.py --url "$URL" --suri "$WALLET" --role "$ROLE" --log-level "$LOG_LEVEL"
+export BITAI_SURI="$WALLET"
+exec python /app/miner.py --url "$URL" --role "$ROLE" --log-level "$LOG_LEVEL"

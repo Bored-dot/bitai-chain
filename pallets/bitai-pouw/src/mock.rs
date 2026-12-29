@@ -4,17 +4,45 @@ use frame_support::{
     traits::{ConstU128, ConstU32, ConstU64},
 };
 use sp_runtime::BuildStorage;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::cell::{Cell, RefCell};
 
-static MOCK_SESSION_INDEX: AtomicU32 = AtomicU32::new(0);
+thread_local! {
+    static MOCK_SESSION_INDEX: Cell<u32> = const { Cell::new(0) };
+    static MOCK_MISSING_SESSION_KEYS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    static MOCK_LIVE_AUTHORITIES: RefCell<Option<(u64, [u8; 32], [u8; 32])>> =
+        const { RefCell::new(None) };
+    static MOCK_AURA_OWNER: RefCell<Option<([u8; 32], u64)>> = const { RefCell::new(None) };
+}
+
+pub fn set_mock_live_authorities(value: Option<(u64, [u8; 32], [u8; 32])>) {
+    MOCK_LIVE_AUTHORITIES.with(|slot| *slot.borrow_mut() = value);
+}
+
+pub fn set_mock_aura_owner(aura: [u8; 32], account: u64) {
+    MOCK_AURA_OWNER.with(|slot| *slot.borrow_mut() = Some((aura, account)));
+}
+
+pub fn set_mock_missing_session_keys(accounts: Vec<u64>) {
+    MOCK_MISSING_SESSION_KEYS.with(|slot| *slot.borrow_mut() = accounts);
+}
+
+pub struct MockSessionKeyOwner;
+impl pallet_bitai_pouw::SessionKeyOwner<u64> for MockSessionKeyOwner {
+    fn has_session_keys(who: &u64) -> bool {
+        MOCK_MISSING_SESSION_KEYS.with(|slot| !slot.borrow().contains(who))
+    }
+}
 
 pub fn set_mock_session_index(index: u32) {
-    MOCK_SESSION_INDEX.store(index, Ordering::SeqCst);
+    MOCK_SESSION_INDEX.with(|slot| slot.set(index));
 }
 
 pub struct MockConsensusBridge;
 impl pallet_bitai_pouw::ConsensusBridge<u64> for MockConsensusBridge {
     fn snapshot_live_authorities() -> Option<(u64, [u8; 32], [u8; 32])> {
+        if let Some(live) = MOCK_LIVE_AUTHORITIES.with(|slot| slot.borrow().clone()) {
+            return Some(live);
+        }
         crate::FallbackAuthority::<Test>::get().map(|record| (record.account, record.aura, record.grandpa))
     }
     fn seed_session_if_empty(
@@ -26,7 +54,21 @@ impl pallet_bitai_pouw::ConsensusBridge<u64> for MockConsensusBridge {
         set_mock_session_index(session_index);
     }
     fn current_session_index() -> u32 {
-        MOCK_SESSION_INDEX.load(Ordering::SeqCst)
+        MOCK_SESSION_INDEX.with(|slot| slot.get())
+    }
+    fn account_for_aura_key(aura: [u8; 32]) -> Option<u64> {
+        if let Some((stored, account)) = MOCK_AURA_OWNER.with(|slot| slot.borrow().clone()) {
+            if stored == aura {
+                return Some(account);
+            }
+        }
+        crate::FallbackAuthority::<Test>::get().and_then(|record| {
+            if record.aura == aura {
+                Some(record.account)
+            } else {
+                None
+            }
+        })
     }
 }
 
@@ -105,6 +147,8 @@ impl pallet_bitai_pouw::Config for Test {
     type MaxActiveBlockProducers = ConstU32<20>;
     type MaxRegisteredBlockProducers = ConstU32<4096>;
     type ProducerUnbondingSessions = ConstU32<2>;
+    type ProducerUnbondingBlocks = ConstU64<100>;
+    type MultiAuthorityExitQuorum = ConstU32<3>;
     type HalvingIntervalRounds = ConstU64<210_000>;
     type MaxMinerSlots = ConstU32<4096>;
     type MaxActiveMiners = ConstU32<4096>;
@@ -124,7 +168,7 @@ impl pallet_bitai_pouw::Config for Test {
     type MaxOpenedMinerAccounts = ConstU32<4096>;
     type MaxTaskEpochs = ConstU32<50>;
     type MaxSessionValidators = ConstU32<32>;
-    type SessionKeyOwner = ();
+    type SessionKeyOwner = MockSessionKeyOwner;
     type ConsensusBridge = MockConsensusBridge;
     type WeightInfo = ();
 }
@@ -147,6 +191,9 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
     ext.execute_with(|| {
         System::set_block_number(1);
         set_mock_session_index(0);
+        set_mock_missing_session_keys(Vec::new());
+        set_mock_live_authorities(None);
+        MOCK_AURA_OWNER.with(|slot| *slot.borrow_mut() = None);
     });
     ext
 }

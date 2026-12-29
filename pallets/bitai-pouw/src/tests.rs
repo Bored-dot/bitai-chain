@@ -5,6 +5,7 @@ use crate::{
     ValidatorInfo, Validators, VramTier, DEFAULT_GENESIS_MESSAGE, STORAGE_VERSION,
 };
 use pallet_session::SessionManager;
+use crate::WeightInfo;
 use frame_support::{
     assert_noop, assert_ok,
     dispatch::{GetDispatchInfo, Pays},
@@ -816,9 +817,10 @@ fn jailed_validator_is_removed_on_the_next_session_plan() {
             frame_support::BoundedVec::try_from(vec![2]).unwrap(),
         );
         assert_ok!(Pouw::unregister_block_producer(RuntimeOrigin::signed(5)));
+        // After multi-authority mode starts, three remaining producers stay multi.
         assert_eq!(
             <Pouw as SessionManager<u64>>::new_session(5),
-            Some(vec![2])
+            Some(vec![2, 3, 4])
         );
         assert_non_empty_session_plan(5);
     });
@@ -1657,7 +1659,12 @@ fn v22_unbonding_requires_two_sessions_and_exit_from_active_set() {
             Pouw::withdraw_block_producer_bond(RuntimeOrigin::signed(1)),
             Error::<Test>::UnbondingNotReady
         );
-        crate::mock::set_mock_session_index(2);
+        System::set_block_number(50);
+        assert_noop!(
+            Pouw::withdraw_block_producer_bond(RuntimeOrigin::signed(1)),
+            Error::<Test>::UnbondingNotReady
+        );
+        System::set_block_number(101);
         assert_noop!(
             Pouw::withdraw_block_producer_bond(RuntimeOrigin::signed(1)),
             Error::<Test>::ProducerStillActive
@@ -1708,6 +1715,177 @@ fn v22_register_producer_requires_bond_and_is_isolated_from_miner_validator() {
             crate::BlockProducers::<Test>::get(1).unwrap().bonded,
             500 * UNIT
         );
+    });
+}
+
+#[test]
+fn v221_c1_equivocation_chills_slashes_and_excludes_producer() {
+    new_test_ext().execute_with(|| {
+        register_producers(&[1, 2, 3, 4, 5]);
+        let reserved_before = Balances::reserved_balance(1);
+        let slashed = Pouw::slash_equivocating_validator(&1);
+        assert!(slashed >= 500 * UNIT);
+        assert!(crate::ChilledProducers::<Test>::get(1));
+        assert!(JailedValidators::<Test>::get(1));
+        assert!(SlashedValidators::<Test>::get(1));
+        assert_eq!(
+            reserved_before - Balances::reserved_balance(1),
+            500 * UNIT
+        );
+        assert!(!crate::BlockProducers::<Test>::get(1).unwrap().active);
+        assert!(!Pouw::eligible_block_producers().contains(&1));
+        assert_eq!(
+            <Pouw as SessionManager<u64>>::new_session(1),
+            Some(vec![2, 3, 4, 5])
+        );
+        assert_noop!(
+            Pouw::register_block_producer(RuntimeOrigin::signed(1)),
+            Error::<Test>::AlreadyBlockProducer
+        );
+    });
+}
+
+#[test]
+fn v221_h1_quorum_hysteresis_holds_multi_at_three_after_four() {
+    new_test_ext().execute_with(|| {
+        GenesisAuthorities::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![99]).unwrap(),
+        );
+        register_producers(&[1, 2, 3]);
+        assert_eq!(Pouw::session_validators(), vec![99]);
+        register_producer(4);
+        assert_eq!(Pouw::session_validators(), vec![1, 2, 3, 4]);
+        let _ = <Pouw as SessionManager<u64>>::new_session(1);
+        <Pouw as SessionManager<u64>>::start_session(1);
+        assert!(crate::MultiAuthorityActive::<Test>::get());
+
+        assert_ok!(Pouw::unregister_block_producer(RuntimeOrigin::signed(4)));
+        assert_eq!(Pouw::eligible_block_producers(), vec![1, 2, 3]);
+        assert_eq!(Pouw::session_validators(), vec![1, 2, 3]);
+
+        assert_ok!(Pouw::unregister_block_producer(RuntimeOrigin::signed(3)));
+        assert_eq!(Pouw::eligible_block_producers(), vec![1, 2]);
+        assert_eq!(Pouw::session_validators(), vec![99]);
+    });
+}
+
+#[test]
+fn v221_h2_eligible_index_is_o1_and_session_weight_is_bounded() {
+    new_test_ext().execute_with(|| {
+        register_producers(&[1, 2, 3, 4, 5]);
+        assert_eq!(crate::EligibleProducerCount::<Test>::get(), 5);
+        let slot = crate::EligibleProducerIndex::<Test>::get(3).expect("indexed");
+        assert_eq!(Pouw::eligible_producer_at(slot), Some(3));
+        let planned = TWeight::session_planning(4096);
+        let smaller = TWeight::session_planning(4);
+        assert!(planned.ref_time() >= smaller.ref_time());
+        assert_eq!(
+            Pouw::session_planning_weight(),
+            TWeight::session_planning(4096)
+        );
+        assert_ok!(Pouw::unregister_block_producer(RuntimeOrigin::signed(3)));
+        assert!(crate::EligibleProducerIndex::<Test>::get(3).is_none());
+        assert_eq!(crate::EligibleProducerCount::<Test>::get(), 4);
+    });
+}
+
+type TWeight = <Test as crate::Config>::WeightInfo;
+
+#[test]
+fn v221_h3_shuffle_uses_historical_hash_not_parent_hash() {
+    new_test_ext().execute_with(|| {
+        let producers: Vec<u64> = (1..=25).collect();
+        register_producers(&producers);
+        System::set_block_number(100);
+        frame_system::BlockHash::<Test>::insert(95, sp_core::H256::from([1u8; 32]));
+        frame_system::BlockHash::<Test>::insert(99, sp_core::H256::from([7u8; 32]));
+        System::set_parent_hash(sp_core::H256::from([7u8; 32]));
+        let first = Pouw::session_validators();
+        assert_eq!(first.len(), 20);
+
+        System::set_parent_hash(sp_core::H256::from([8u8; 32]));
+        frame_system::BlockHash::<Test>::insert(99, sp_core::H256::from([8u8; 32]));
+        let after_parent_grind = Pouw::session_validators();
+        assert_eq!(first, after_parent_grind);
+
+        frame_system::BlockHash::<Test>::insert(95, sp_core::H256::from([2u8; 32]));
+        let after_historical_change = Pouw::session_validators();
+        assert_ne!(first, after_historical_change);
+        assert_eq!(after_historical_change.len(), 20);
+    });
+}
+
+#[test]
+fn v221_m1_unbonding_requires_full_100_blocks() {
+    new_test_ext().execute_with(|| {
+        register_producers(&[1, 2, 3, 4]);
+        crate::ActiveSessionProducers::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![1, 2, 3, 4]).unwrap(),
+        );
+        System::set_block_number(10);
+        assert_ok!(Pouw::unregister_block_producer(RuntimeOrigin::signed(1)));
+        let (_, unlock_at) = crate::ProducerUnbonding::<Test>::get(1).expect("unbonding");
+        assert_eq!(unlock_at, 110);
+        System::set_block_number(109);
+        crate::ActiveSessionProducers::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![2, 3, 4]).unwrap(),
+        );
+        assert_noop!(
+            Pouw::withdraw_block_producer_bond(RuntimeOrigin::signed(1)),
+            Error::<Test>::UnbondingNotReady
+        );
+        System::set_block_number(110);
+        assert_ok!(Pouw::withdraw_block_producer_bond(RuntimeOrigin::signed(1)));
+    });
+}
+
+#[test]
+fn v221_m2_fallback_resolves_account_through_aura_key_owner() {
+    new_test_ext().execute_with(|| {
+        crate::FallbackAuthority::<Test>::put(crate::FallbackAuthorityRecord {
+            account: 7,
+            aura: [9u8; 32],
+            grandpa: [8u8; 32],
+        });
+        crate::mock::set_mock_missing_session_keys(vec![7]);
+        crate::mock::set_mock_aura_owner([9u8; 32], 42);
+        assert_eq!(Pouw::session_validators(), vec![42]);
+    });
+}
+
+#[test]
+fn v221_m3_placeholder_fallback_recaptures_live_keys() {
+    new_test_ext().execute_with(|| {
+        crate::FallbackAuthority::<Test>::put(crate::FallbackAuthorityRecord {
+            account: 7,
+            aura: [1u8; 32],
+            grandpa: [0u8; 32],
+        });
+        crate::mock::set_mock_live_authorities(Some((42, [3u8; 32], [4u8; 32])));
+        frame_support::traits::StorageVersion::new(5).put::<Pouw>();
+        Pouw::on_runtime_upgrade();
+        let captured = crate::FallbackAuthority::<Test>::get().expect("fallback");
+        assert_eq!(captured.account, 42);
+        assert_eq!(captured.aura, [3u8; 32]);
+        assert_eq!(captured.grandpa, [4u8; 32]);
+        assert_eq!(Pouw::on_chain_storage_version(), STORAGE_VERSION);
+    });
+}
+
+#[test]
+fn v221_m1_migration_rewrites_legacy_session_unbonding() {
+    new_test_ext().execute_with(|| {
+        use codec::Encode;
+        register_producers(&[1, 2, 3, 4]);
+        assert_ok!(Pouw::unregister_block_producer(RuntimeOrigin::signed(1)));
+        let hashed = crate::ProducerUnbonding::<Test>::hashed_key_for(1u64);
+        let legacy = (500 * UNIT, 2u32).encode();
+        frame_support::storage::unhashed::put_raw(&hashed, &legacy);
+        frame_support::traits::StorageVersion::new(5).put::<Pouw>();
+        System::set_block_number(20);
+        Pouw::on_runtime_upgrade();
+        let (_, unlock_at) = crate::ProducerUnbonding::<Test>::get(1).expect("rewritten");
+        assert_eq!(unlock_at, 120);
     });
 }
 

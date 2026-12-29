@@ -171,7 +171,15 @@ impl pallet_bitai_pouw::ConsensusBridge<AccountId> for RuntimeConsensusBridge {
         aura_raw.copy_from_slice(aura[0].as_ref());
         let mut grandpa_raw = [0u8; 32];
         grandpa_raw.copy_from_slice(grandpa[0].0.as_ref());
-        Some((AccountId::from(aura_raw), aura_raw, grandpa_raw))
+        let account = Self::account_for_aura_key(aura_raw).unwrap_or_else(|| AccountId::from(aura_raw));
+        Some((account, aura_raw, grandpa_raw))
+    }
+
+    fn account_for_aura_key(aura: [u8; 32]) -> Option<AccountId> {
+        pallet_session::KeyOwner::<Runtime>::get((
+            sp_core::crypto::KeyTypeId(*b"aura"),
+            aura.to_vec(),
+        ))
     }
 
     fn seed_session_if_empty(
@@ -373,6 +381,8 @@ impl pallet_bitai_pouw::Config for Runtime {
     type MaxActiveBlockProducers = ConstU32<20>;
     type MaxRegisteredBlockProducers = ConstU32<4096>;
     type ProducerUnbondingSessions = ConstU32<2>;
+    type ProducerUnbondingBlocks = ConstU32<100>;
+    type MultiAuthorityExitQuorum = ConstU32<3>;
     type HalvingIntervalRounds = HalvingIntervalRounds;
     type MaxMinerSlots = MaxMinerSlots;
     type MaxActiveMiners = MaxActiveMiners;

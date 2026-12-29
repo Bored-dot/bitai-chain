@@ -369,9 +369,9 @@ exit /b %ERRORLEVEL%
 
 :write_wallet_suri
 set "TARGET_WALLET=%~1"
-set "PASTED_SURI=%~2"
-"%VENV_PY%" -c "from pathlib import Path; import sys; p=Path(sys.argv[1]); s=sys.argv[2].strip().strip('\"');
-p.write_text('# bitAI miner wallet. Keep this file private. Never commit it to Git.\nBITAI_SURI=\"'+s.replace('\"','')+'\"\n', encoding='utf-8')" "%TARGET_WALLET%" "%PASTED_SURI%"
+set "BITAI_PASTED_SURI=%~2"
+"%VENV_PY%" -c "from pathlib import Path; import os, sys; p=Path(sys.argv[1]); s=os.environ.get('BITAI_PASTED_SURI','').strip().strip('\"');
+p.write_text('# bitAI miner wallet. Keep this file private. Never commit it to Git.\nBITAI_SURI=\"'+s.replace('\"','')+'\"\n', encoding='utf-8')" "%TARGET_WALLET%"
 if errorlevel 1 (
   echo Could not write %TARGET_WALLET%
   exit /b 1
@@ -517,6 +517,7 @@ if "%BLOCK_PRODUCER_MODE%"=="1" echo Role         --validator --rpc-methods unsa
 echo Node log     %NODE_LOG%
 if "%BLOCK_PRODUCER_MODE%"=="1" (
   powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:NODE_BIN -ArgumentList @('--base-path',$env:NODE_DATA_DIR,'--chain','mainnet','--validator','--port','30333','--rpc-port','9944','--rpc-methods','unsafe','--sync','full','--bootnodes',$env:BOOTNODE,'--in-peers','50','--out-peers','50') -RedirectStandardOutput $env:NODE_LOG -RedirectStandardError $env:NODE_ERR_LOG -WindowStyle Hidden -PassThru | ForEach-Object { $_.Id } | Set-Content -Encoding ascii $env:NODE_PID_FILE"
+  rem Unsafe RPC stays on the default loopback bind. Do not add --rpc-external.
 ) else (
   powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:NODE_BIN -ArgumentList @('--base-path',$env:NODE_DATA_DIR,'--chain','mainnet','--port','30333','--rpc-port','9944','--sync','full','--bootnodes',$env:BOOTNODE,'--in-peers','50','--out-peers','50') -RedirectStandardOutput $env:NODE_LOG -RedirectStandardError $env:NODE_ERR_LOG -WindowStyle Hidden -PassThru | ForEach-Object { $_.Id } | Set-Content -Encoding ascii $env:NODE_PID_FILE"
 )

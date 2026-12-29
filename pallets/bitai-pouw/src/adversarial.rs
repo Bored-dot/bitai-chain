@@ -1325,7 +1325,8 @@ fn attack_on_initialize_weight_is_constant_under_unlock_load() {
         let unlock_at = 50 + 100;
         System::set_block_number(unlock_at);
         let weight = Pouw::on_initialize(unlock_at);
-        let declared = <() as crate::WeightInfo>::on_initialize();
+        let declared = <() as crate::WeightInfo>::on_initialize()
+            .saturating_add(Pouw::session_planning_weight());
         assert_eq!(weight, declared);
         assert_eq!(ImmatureBalance::<Test>::get(1), 0);
     });

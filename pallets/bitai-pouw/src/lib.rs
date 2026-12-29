@@ -18,6 +18,8 @@
 //! - Permissionless Aura/GRANDPA block-producer rotation via `pallet_session::SessionManager`
 //! - Safe-quorum anti-grinding rotation: 1 fallback authority below 4 producers, all 4–20,
 //!   and a deterministic O(20) Fisher-Yates sample above 20
+//! - Quorum hysteresis: enter multi-authority at 4 eligible producers, leave only below 3
+//! - Session shuffle seeded from a historical block hash, not the last-block `parent_hash`
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![allow(clippy::clone_on_copy)]
@@ -79,6 +81,10 @@ pub trait ConsensusBridge<AccountId> {
     fn seed_session_if_empty(account: &AccountId, aura: [u8; 32], grandpa: [u8; 32], session_index: u32);
     /// Current `pallet_session` index.
     fn current_session_index() -> u32;
+    /// Resolve the controller account that owns an Aura session key.
+    fn account_for_aura_key(_aura: [u8; 32]) -> Option<AccountId> {
+        None
+    }
 }
 
 impl<AccountId> ConsensusBridge<AccountId> for () {
@@ -105,10 +111,21 @@ pub const DEFAULT_GENESIS_MESSAGE: &[u8] =
 /// proofs, quorum slashing, frozen round tasks, and the excess-bond refund.
 /// v5 is the v2.2 upgrade: fallback Aura/GRANDPA capture, producer bonds, and
 /// safe-quorum session rotation.
-pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(5);
+/// v6 is the v2.2.1 upgrade: eligible-producer index, 100-block unbonding,
+/// KeyOwner fallback resolution, and equivocation exclusion.
+pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(6);
 
 /// Minimum registered producers required before multi-authority sessions activate.
 pub const MIN_MULTI_AUTHORITY_QUORUM: u32 = 4;
+
+/// Eligible producers required to remain in multi-authority mode after it starts.
+pub const MULTI_AUTHORITY_EXIT_QUORUM: u32 = 3;
+
+/// Historical lookback used to seed the session shuffle.
+pub const SESSION_SEED_LOOKBACK: u32 = 5;
+
+/// Blocks a producer bond stays locked after `unregister_block_producer`.
+pub const PRODUCER_UNBONDING_BLOCKS: u32 = 100;
 
 /// Maximum active Aura/GRANDPA producers in one 50-block session.
 pub const MAX_ACTIVE_BLOCK_PRODUCERS: u32 = 20;
@@ -385,6 +402,14 @@ pub mod pallet {
         /// Sessions a producer bond remains locked after unregistration.
         #[pallet::constant]
         type ProducerUnbondingSessions: Get<u32>;
+
+        /// Blocks a producer bond remains locked after unregistration.
+        #[pallet::constant]
+        type ProducerUnbondingBlocks: Get<BlockNumberFor<Self>>;
+
+        /// Eligible producers required to stay in multi-authority mode after activation.
+        #[pallet::constant]
+        type MultiAuthorityExitQuorum: Get<u32>;
 
         /// Smooth-halving period measured in rounds.
         #[pallet::constant]
@@ -783,15 +808,33 @@ pub mod pallet {
     pub type RoundAuthors<T: Config> =
         StorageValue<_, BoundedVec<T::AccountId, ConstU32<64>>, ValueQuery>;
 
-    /// Unbonding producer bonds keyed by account: `(bond, unlock_session)`.
+    /// Unbonding producer bonds keyed by account: `(bond, unlock_block)`.
     #[pallet::storage]
     pub type ProducerUnbonding<T: Config> = StorageMap<
         _,
         Blake2_128Concat,
         T::AccountId,
-        (BalanceOf<T>, u32),
+        (BalanceOf<T>, BlockNumberFor<T>),
         OptionQuery,
     >;
+
+    /// Number of currently eligible block producers in the dense session index.
+    #[pallet::storage]
+    pub type EligibleProducerCount<T> = StorageValue<_, u32, ValueQuery>;
+
+    /// Dense eligible-producer index: slot -> account.
+    #[pallet::storage]
+    pub type EligibleProducerAt<T: Config> =
+        StorageMap<_, Twox64Concat, u32, T::AccountId, OptionQuery>;
+
+    /// Reverse eligible-producer index: account -> slot.
+    #[pallet::storage]
+    pub type EligibleProducerIndex<T: Config> =
+        StorageMap<_, Blake2_128Concat, T::AccountId, u32, OptionQuery>;
+
+    /// Whether the live session plan is currently in multi-authority mode.
+    #[pallet::storage]
+    pub type MultiAuthorityActive<T> = StorageValue<_, bool, ValueQuery>;
 
     /// Producers chilled for missing a full multi-authority session.
     #[pallet::storage]
@@ -1189,8 +1232,9 @@ pub mod pallet {
         fn on_initialize(n: BlockNumberFor<T>) -> Weight {
             // Safety net: live-compat WASM keeps specVersion 106, so the v2.1/v2.2
             // migrations also run on the first blocks after the override is applied.
+            let mut weight = T::WeightInfo::on_initialize();
             if Pallet::<T>::on_chain_storage_version() < STORAGE_VERSION {
-                let _ = Self::migrate_v22();
+                weight = weight.saturating_add(Self::migrate_v22());
             }
             Self::unlock_matured(n);
             Self::maybe_activate_bond(n);
@@ -1202,9 +1246,10 @@ pub mod pallet {
                 Self::enforce_canary_liveness();
                 Self::finalize_round();
                 Self::start_next_round(n);
+                weight = weight.saturating_add(Self::session_planning_weight());
             }
 
-            T::WeightInfo::on_initialize()
+            weight
         }
 
         fn on_runtime_upgrade() -> Weight {
@@ -1612,6 +1657,11 @@ pub mod pallet {
                 Error::<T>::MissingSessionKeys
             );
 
+            ensure!(
+                !ChilledProducers::<T>::get(&who) && !JailedValidators::<T>::get(&who),
+                Error::<T>::ProducerChilled
+            );
+
             let bond = T::BlockProducerBond::get();
             T::Currency::reserve(&who, bond).map_err(|_| Error::<T>::InsufficientBond)?;
             BlockProducers::<T>::insert(
@@ -1623,6 +1673,7 @@ pub mod pallet {
             );
             ChilledProducers::<T>::remove(&who);
             BlockProducerCount::<T>::mutate(|c| *c = c.saturating_add(1));
+            Self::insert_eligible_producer(&who);
             Self::deposit_event(Event::BlockProducerRegistered { producer: who });
             Ok(())
         }
@@ -1634,9 +1685,10 @@ pub mod pallet {
             let who = ensure_signed(origin)?;
             let producer = BlockProducers::<T>::take(&who).ok_or(Error::<T>::NotBlockProducer)?;
             BlockProducerCount::<T>::mutate(|c| *c = c.saturating_sub(1));
+            Self::remove_eligible_producer(&who);
             ChilledProducers::<T>::remove(&who);
-            let unlock_at = T::ConsensusBridge::current_session_index()
-                .saturating_add(T::ProducerUnbondingSessions::get());
+            let unlock_at = frame_system::Pallet::<T>::block_number()
+                .saturating_add(T::ProducerUnbondingBlocks::get());
             ProducerUnbonding::<T>::insert(&who, (producer.bonded, unlock_at));
             Self::deposit_event(Event::BlockProducerUnregistered { producer: who });
             Ok(())
@@ -1650,7 +1702,7 @@ pub mod pallet {
             let (bond, unlock_at) =
                 ProducerUnbonding::<T>::get(&who).ok_or(Error::<T>::NoUnbondingBond)?;
             ensure!(
-                T::ConsensusBridge::current_session_index() >= unlock_at,
+                frame_system::Pallet::<T>::block_number() >= unlock_at,
                 Error::<T>::UnbondingNotReady
             );
             ensure!(
@@ -2398,8 +2450,11 @@ pub mod pallet {
         }
 
         /// Slash and jail a validator caught signing conflicting blocks or votes.
+        /// Also chills and slashes a matching block-producer bond so the offender
+        /// cannot re-enter Aura/GRANDPA rotation at the next session.
         pub fn slash_equivocating_validator(who: &T::AccountId) -> BalanceOf<T> {
-            Self::slash_and_jail(who, JailReason::Equivocation)
+            let validator_slash = Self::slash_and_jail(who, JailReason::Equivocation);
+            validator_slash.saturating_add(Self::slash_equivocating_producer(who))
         }
 
         fn jail_for_liveness(who: &T::AccountId) {
@@ -2442,6 +2497,8 @@ pub mod pallet {
         /// Fewer than `MinMultiAuthorityQuorum` eligible producers keep the single
         /// fallback authority. Four to twenty activate every eligible producer.
         /// More than twenty sample twenty via a deterministic partial Fisher-Yates shuffle.
+        /// After multi-authority mode starts, the set stays multi until eligible
+        /// producers drop below `MultiAuthorityExitQuorum`.
         /// The authority set is never emptied.
         pub fn session_validators() -> Vec<T::AccountId> {
             Self::plan_session_producers(
@@ -2450,9 +2507,22 @@ pub mod pallet {
             )
         }
 
+        /// Declared upper bound for reading the dense eligible-producer index.
+        pub fn session_planning_weight() -> Weight {
+            T::WeightInfo::session_planning(T::MaxRegisteredBlockProducers::get())
+        }
+
+        fn should_use_multi_authority(eligible_len: u32) -> bool {
+            if MultiAuthorityActive::<T>::get() || SessionStartedMultiAuthority::<T>::get() {
+                eligible_len >= T::MultiAuthorityExitQuorum::get()
+            } else {
+                eligible_len >= T::MinMultiAuthorityQuorum::get()
+            }
+        }
+
         fn plan_session_producers(session: u32, entropy: T::Hash) -> Vec<T::AccountId> {
             let eligible = Self::eligible_block_producers();
-            let planned = if (eligible.len() as u32) < T::MinMultiAuthorityQuorum::get() {
+            let planned = if !Self::should_use_multi_authority(eligible.len() as u32) {
                 Self::fallback_authority_account()
                     .map(|account| vec![account])
                     .unwrap_or_default()
@@ -3034,10 +3104,12 @@ pub mod pallet {
             active
         }
 
-        /// Idempotent v2.2 migration: v2.1 bond refunds, then fallback authority capture.
+        /// Idempotent v2.2 / v2.2.1 migration: v2.1 bond refunds, fallback capture,
+        /// eligible-producer index rebuild, and 100-block unbonding rewrite.
         pub fn migrate_v22() -> Weight {
             let mut weight = Self::migrate_v2_refund_excess_bonds();
             weight = weight.saturating_add(Self::migrate_v22_fallback_authority());
+            weight = weight.saturating_add(Self::migrate_v221_indexes_and_unbonding());
             if Pallet::<T>::on_chain_storage_version() < STORAGE_VERSION {
                 STORAGE_VERSION.put::<Pallet<T>>();
             }
@@ -3045,9 +3117,24 @@ pub mod pallet {
         }
 
         /// Capture live Aura/GRANDPA keys and seed empty `pallet_session` storage.
+        /// Recapture when the stored GRANDPA key is still the genesis placeholder.
         pub fn migrate_v22_fallback_authority() -> Weight {
-            if FallbackAuthority::<T>::get().is_some() {
-                return T::DbWeight::get().reads(1);
+            if let Some(existing) = FallbackAuthority::<T>::get() {
+                let placeholder = existing.grandpa == [0u8; 32]
+                    || !T::SessionKeyOwner::has_session_keys(&existing.account);
+                if !placeholder {
+                    let resolved = Self::resolve_fallback_account(&existing);
+                    if resolved != existing.account {
+                        FallbackAuthority::<T>::put(FallbackAuthorityRecord {
+                            account: resolved.clone(),
+                            aura: existing.aura,
+                            grandpa: existing.grandpa,
+                        });
+                        Self::deposit_event(Event::FallbackAuthorityCaptured { producer: resolved });
+                        return T::DbWeight::get().reads_writes(2, 1);
+                    }
+                    return T::DbWeight::get().reads(1);
+                }
             }
 
             if let Some((account, aura, grandpa)) = T::ConsensusBridge::snapshot_live_authorities() {
@@ -3071,6 +3158,10 @@ pub mod pallet {
                 return T::DbWeight::get().reads_writes(4, 6);
             }
 
+            if FallbackAuthority::<T>::get().is_some() {
+                return T::DbWeight::get().reads(2);
+            }
+
             if let Some(account) = GenesisAuthorities::<T>::get().into_iter().next() {
                 let mut aura = [0u8; 32];
                 let encoded = account.encode();
@@ -3086,6 +3177,38 @@ pub mod pallet {
             }
 
             T::DbWeight::get().reads(2)
+        }
+
+        fn migrate_v221_indexes_and_unbonding() -> Weight {
+            if Pallet::<T>::on_chain_storage_version() >= STORAGE_VERSION {
+                return T::DbWeight::get().reads(1);
+            }
+            Self::rebuild_eligible_producer_index();
+            let now = frame_system::Pallet::<T>::block_number();
+            let unlock_at = now.saturating_add(T::ProducerUnbondingBlocks::get());
+            let keys: Vec<T::AccountId> = ProducerUnbonding::<T>::iter_keys().collect();
+            let mut writes = 1u64;
+            for who in keys {
+                writes = writes.saturating_add(1);
+                let hashed = ProducerUnbonding::<T>::hashed_key_for(&who);
+                let Some(raw) = frame_support::storage::unhashed::get_raw(&hashed) else {
+                    continue;
+                };
+                let Some((bond, unlock)) = Self::decode_producer_unbonding(&raw) else {
+                    continue;
+                };
+                // Session-index leftovers from v2.2 decode as small block numbers.
+                // Rewrite every in-flight lock to a full 100-block window, and
+                // always persist the new `(Balance, BlockNumber)` encoding.
+                let rewritten = if unlock < unlock_at { unlock_at } else { unlock };
+                if raw != (bond, rewritten).encode() {
+                    ProducerUnbonding::<T>::insert(&who, (bond, rewritten));
+                }
+            }
+            T::DbWeight::get().reads_writes(
+                writes.saturating_add(T::MaxRegisteredBlockProducers::get() as u64),
+                writes.saturating_add(T::MaxRegisteredBlockProducers::get() as u64),
+            )
         }
 
         /// Idempotent v2.1 migration: refund excess miner/validator bonds and bump storage.
@@ -3234,8 +3357,11 @@ pub mod pallet {
             let validators = Self::plan_session_producers(session, entropy);
             let used_genesis_fallback = {
                 let eligible = Self::eligible_block_producers();
-                eligible.len() < T::MinMultiAuthorityQuorum::get() as usize && !validators.is_empty()
+                !Self::should_use_multi_authority(eligible.len() as u32) && !validators.is_empty()
             };
+            MultiAuthorityActive::<T>::put(Self::should_use_multi_authority(
+                Self::eligible_block_producers().len() as u32,
+            ));
             Self::deposit_event(Event::SessionValidatorsUpdated {
                 session,
                 validators: validators.len() as u32,
@@ -3320,6 +3446,26 @@ pub mod pallet {
             });
         }
 
+        fn decode_producer_unbonding(
+            raw: &[u8],
+        ) -> Option<(BalanceOf<T>, BlockNumberFor<T>)> {
+            let mut input = raw;
+            if let Ok(value) = <(BalanceOf<T>, BlockNumberFor<T>)>::decode(&mut input) {
+                if input.is_empty() {
+                    return Some(value);
+                }
+            }
+            let mut input = raw;
+            if let Ok((bond, _session)) = <(BalanceOf<T>, u32)>::decode(&mut input) {
+                if input.is_empty() {
+                    let unlock = frame_system::Pallet::<T>::block_number()
+                        .saturating_add(T::ProducerUnbondingBlocks::get());
+                    return Some((bond, unlock));
+                }
+            }
+            None
+        }
+
         fn producer_holds_required_bond(info: &BlockProducerInfo<BalanceOf<T>>) -> bool {
             info.active && info.bonded >= T::BlockProducerBond::get()
         }
@@ -3327,24 +3473,102 @@ pub mod pallet {
         fn is_producer_eligible(who: &T::AccountId, info: &BlockProducerInfo<BalanceOf<T>>) -> bool {
             Self::producer_holds_required_bond(info)
                 && !ChilledProducers::<T>::get(who)
+                && !JailedValidators::<T>::get(who)
+                && !SlashedValidators::<T>::get(who)
                 && !ProducerUnbonding::<T>::contains_key(who)
                 && T::SessionKeyOwner::has_session_keys(who)
         }
 
-        /// Eligible registered producers, sorted for deterministic sampling.
-        pub fn eligible_block_producers() -> Vec<T::AccountId> {
+        fn insert_eligible_producer(who: &T::AccountId) {
+            if EligibleProducerIndex::<T>::contains_key(who) {
+                return;
+            }
+            let Some(info) = BlockProducers::<T>::get(who) else {
+                return;
+            };
+            if !Self::is_producer_eligible(who, &info) {
+                return;
+            }
+            let index = EligibleProducerCount::<T>::get();
+            if index >= T::MaxRegisteredBlockProducers::get() {
+                return;
+            }
+            EligibleProducerAt::<T>::insert(index, who);
+            EligibleProducerIndex::<T>::insert(who, index);
+            EligibleProducerCount::<T>::put(index.saturating_add(1));
+        }
+
+        fn remove_eligible_producer(who: &T::AccountId) {
+            let Some(index) = EligibleProducerIndex::<T>::take(who) else {
+                return;
+            };
+            EligibleProducerAt::<T>::remove(index);
+            let last = EligibleProducerCount::<T>::get().saturating_sub(1);
+            if index != last {
+                if let Some(moved) = EligibleProducerAt::<T>::take(last) {
+                    EligibleProducerAt::<T>::insert(index, &moved);
+                    EligibleProducerIndex::<T>::insert(&moved, index);
+                }
+            }
+            EligibleProducerCount::<T>::put(last);
+        }
+
+        /// Rebuild the dense eligible-producer index from `BlockProducers`.
+        pub fn rebuild_eligible_producer_index() -> u32 {
+            let _ = EligibleProducerAt::<T>::clear(u32::MAX, None);
+            let _ = EligibleProducerIndex::<T>::clear(u32::MAX, None);
+            EligibleProducerCount::<T>::put(0);
             let mut producers: Vec<T::AccountId> = BlockProducers::<T>::iter()
                 .filter(|(who, info)| Self::is_producer_eligible(who, info))
                 .map(|(who, _)| who)
                 .collect();
             producers.sort();
             producers.dedup();
+            for who in producers.iter() {
+                Self::insert_eligible_producer(who);
+            }
+            EligibleProducerCount::<T>::get()
+        }
+
+        /// O(1) lookup of an eligible producer by dense slot.
+        pub fn eligible_producer_at(index: u32) -> Option<T::AccountId> {
+            EligibleProducerAt::<T>::get(index)
+        }
+
+        /// Eligible registered producers, sorted for deterministic sampling.
+        /// Reads the dense index (`O(n)` with `n <= MaxRegisteredBlockProducers`)
+        /// and never walks unrelated maps.
+        pub fn eligible_block_producers() -> Vec<T::AccountId> {
+            if EligibleProducerCount::<T>::get() == 0 && BlockProducerCount::<T>::get() > 0 {
+                let _ = Self::rebuild_eligible_producer_index();
+            }
+            let count = EligibleProducerCount::<T>::get();
+            let mut producers = Vec::with_capacity(count as usize);
+            for index in 0..count {
+                if let Some(who) = EligibleProducerAt::<T>::get(index) {
+                    if let Some(info) = BlockProducers::<T>::get(&who) {
+                        if Self::is_producer_eligible(&who, &info) {
+                            producers.push(who);
+                        }
+                    }
+                }
+            }
+            producers.sort();
+            producers.dedup();
             producers
+        }
+
+        fn resolve_fallback_account(record: &FallbackAuthorityRecord<T::AccountId>) -> T::AccountId {
+            if T::SessionKeyOwner::has_session_keys(&record.account) {
+                return record.account.clone();
+            }
+            T::ConsensusBridge::account_for_aura_key(record.aura)
+                .unwrap_or_else(|| record.account.clone())
         }
 
         fn fallback_authority_account() -> Option<T::AccountId> {
             if let Some(record) = FallbackAuthority::<T>::get() {
-                return Some(record.account);
+                return Some(Self::resolve_fallback_account(&record));
             }
             GenesisAuthorities::<T>::get().into_iter().next().or_else(|| {
                 ActiveSessionProducers::<T>::get().into_iter().next()
@@ -3360,9 +3584,18 @@ pub mod pallet {
                 .unwrap_or_default()
         }
 
+        fn historical_seed_hash() -> T::Hash {
+            let now = frame_system::Pallet::<T>::block_number();
+            let lookback = BlockNumberFor::<T>::from(SESSION_SEED_LOOKBACK);
+            let historical = now.saturating_sub(lookback);
+            frame_system::Pallet::<T>::block_hash(historical)
+        }
+
         fn shuffle_seed(session: u32, entropy: T::Hash) -> T::Hash {
-            let parent = frame_system::Pallet::<T>::parent_hash();
-            T::Hashing::hash_of(&(parent, session, entropy))
+            // Mix a historical hash from earlier in the session so the last-block
+            // author cannot grind `parent_hash`. Session keys stay Aura + GRANDPA.
+            let historical = Self::historical_seed_hash();
+            T::Hashing::hash_of(&(historical, session, entropy))
         }
 
         fn next_u64(seed: &T::Hash, nonce: &mut u64) -> u64 {
@@ -3403,11 +3636,26 @@ pub mod pallet {
         }
 
         fn slash_producer_liveness(who: &T::AccountId) {
+            Self::chill_and_slash_producer(who, T::ProducerLivenessSlash::get());
+        }
+
+        fn slash_equivocating_producer(who: &T::AccountId) -> BalanceOf<T> {
+            let bond = BlockProducers::<T>::get(who)
+                .map(|producer| producer.bonded)
+                .unwrap_or_else(BalanceOf::<T>::zero);
+            if bond.is_zero() && !BlockProducers::<T>::contains_key(who) {
+                return BalanceOf::<T>::zero();
+            }
+            Self::chill_and_slash_producer(who, bond)
+        }
+
+        fn chill_and_slash_producer(who: &T::AccountId, slash_amount: BalanceOf<T>) -> BalanceOf<T> {
             ChilledProducers::<T>::insert(who, true);
+            Self::remove_eligible_producer(who);
             let mut slashed = BalanceOf::<T>::zero();
             if let Some(mut producer) = BlockProducers::<T>::get(who) {
                 producer.active = false;
-                let slash_amount = T::ProducerLivenessSlash::get().min(producer.bonded);
+                let slash_amount = slash_amount.min(producer.bonded);
                 if !slash_amount.is_zero() {
                     let (imbalance, _) = T::Currency::slash_reserved(who, slash_amount);
                     slashed = imbalance.peek();
@@ -3420,6 +3668,7 @@ pub mod pallet {
                 producer: who.clone(),
                 slashed,
             });
+            slashed
         }
 
         fn enforce_producer_liveness() {
@@ -3457,12 +3706,15 @@ pub mod pallet {
             if producers.is_empty() {
                 return;
             }
-            let multi = (producers.len() as u32) >= T::MinMultiAuthorityQuorum::get();
+            let multi = Self::should_use_multi_authority(
+                Self::eligible_block_producers().len() as u32,
+            ) && (producers.len() as u32) >= T::MultiAuthorityExitQuorum::get();
             let bounded =
                 BoundedVec::<T::AccountId, T::MaxActiveBlockProducers>::truncate_from(producers);
             ActiveSessionProducers::<T>::put(bounded.clone());
             SessionStartProducers::<T>::put(bounded.clone());
             SessionStartedMultiAuthority::<T>::put(multi);
+            MultiAuthorityActive::<T>::put(multi);
             ActiveSessionValidators::<T>::put(
                 BoundedVec::<T::AccountId, T::MaxSessionValidators>::truncate_from(
                     bounded.into_inner(),
