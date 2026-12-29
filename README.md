@@ -129,7 +129,7 @@ Later runs reuse `miner-client/.wallet.env` and skip the recovery-phrase screen.
 | `./start-miner.sh --role miner` | Miner | **84%** of the round reward, split among verified miners |
 | `./start-miner.sh --role validator` | PoUW Validator | **15%** validator share |
 
-`miner.py` and `./start-miner.sh` default to `--role both`, so a new install mines and checks other miners' proofs out of the box. Pass `--role miner` or `--role validator` only if you want separate wallets for those jobs. If another validator already verified a proof, this client skips the duplicate `verify_proof` transaction. Aura + GRANDPA block production is a separate advanced step and is **not** required to mine or validate.
+`miner.py` and `./start-miner.sh` default to `--role both`, so a new install mines and checks other miners' proofs out of the box. Pass `--role miner` or `--role validator` only if you want separate wallets for those jobs. If another validator already verified a proof, this client skips the duplicate `verify_proof` transaction. Aura + GRANDPA block production is a separate advanced step and is **not** required to mine or validate. See [Run a Full Node & Block Producer (v2.2)](#run-a-full-node--block-producer-v22) and choose Option `[3]`.
 
 ### 5. Choose GPU intensity
 
@@ -175,6 +175,101 @@ PINATA_JWT=your_pinata_jwt_here
 
 ---
 
+## Run a Full Node & Block Producer (v2.2)
+
+This path is for operators who want a 24/7 Aura + GRANDPA producer. GPU mining is optional. The same launchers used for mining expose Option `[3] Full Node + Block Producer`.
+
+### Requirements
+
+- Any 24/7 Linux or Windows PC or VPS with **2+ vCPU**, **4 GB RAM**, and **40 GB SSD**. No GPU is required.
+- **505 BTAI** on the producer wallet: **500 BTAI** refundable producer bond plus **5 BTAI** fee buffer.
+- A dedicated SubWallet sub-account, separate from a running GPU miner wallet, so producer keys and miner keys stay isolated.
+
+### Linux: start Option 3
+
+From the repository root:
+
+```sh
+git clone https://github.com/Bored-dot/bitai-chain.git
+cd bitai-chain
+./miner-client/start-miner.sh
+```
+
+Then choose:
+
+```
+[3] Full Node + Block Producer
+```
+
+### Windows: start Option 3
+
+From the repository root:
+
+```bat
+git clone https://github.com/Bored-dot/bitai-chain.git
+cd bitai-chain
+start-windows.bat
+```
+
+Then choose:
+
+```
+[3] Full Node + Block Producer
+```
+
+### Dedicated producer wallet
+
+On first launch the client creates a BTAI wallet. To keep the producer isolated from a GPU miner, create a SubWallet sub-account, fund it, and import that mnemonic into `miner-client/.wallet.env` before starting Option 3. Send **505 BTAI** to the producer public `5...` address. If registration waited on funds, rerun Option 3 after the transfer confirms. Keep `.wallet.env` and `.session-keys.env` private.
+
+### Automated onboarding
+
+Option 3 starts the local node with `--validator` and localhost-only `--rpc-methods unsafe`, then:
+
+1. Syncs from the live EU bootnode `boot1.bitaichain.org`.
+2. Waits until `isSyncing == false`.
+3. Generates Aura + GRANDPA session keys locally with `author_rotateKeys`.
+4. Registers those keys and the producer bond on-chain to the operator's BTAI wallet.
+
+Keep unsafe RPC bound to `127.0.0.1`. Do not expose it on the public internet. Leave the node and launcher running 24/7.
+
+### Rewards and quorum
+
+The **0.5%** block-author share is paid automatically to the registered BTAI wallet address when the round finalizes. Multi-producer rotation becomes active once **>= 4** producers join the quorum. From 4 to 20 eligible producers, every eligible node authors. Above 20 registered producers, each 50-block session rotates 20 randomly selected nodes.
+
+### Unbonding
+
+Stop producing with `--unregister-block-producer`. The bond stays locked for a **2-session / 100-block** unbonding cooldown. After that cooldown, recover it with `--withdraw-block-producer-bond`. Keep the local node reachable on `ws://127.0.0.1:9944` while you submit these calls.
+
+Linux:
+
+```sh
+cd miner-client
+.venv/bin/python miner.py --url ws://127.0.0.1:9944 --unregister-block-producer
+```
+
+Wait for the 2-session / 100-block cooldown, then:
+
+```sh
+cd miner-client
+.venv/bin/python miner.py --url ws://127.0.0.1:9944 --withdraw-block-producer-bond
+```
+
+Windows:
+
+```bat
+cd miner-client
+.venv\Scripts\python.exe miner.py --url ws://127.0.0.1:9944 --unregister-block-producer
+```
+
+Wait for the 2-session / 100-block cooldown, then:
+
+```bat
+cd miner-client
+.venv\Scripts\python.exe miner.py --url ws://127.0.0.1:9944 --withdraw-block-producer-bond
+```
+
+---
+
 ## Wallet Setup (SubWallet / Polkadot.js)
 
 Use this custom network to view BTAI balances in [SubWallet](https://www.subwallet.app/) or [Polkadot.js Apps](https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.bitaichain.org).
@@ -216,7 +311,7 @@ Local node RPC, if you run one yourself: `ws://127.0.0.1:9944`.
 
 ## Optional: Running a Full Node & Permissionless Validator Rotation
 
-This section is for node operators. Mining from the Quick Start above does **not** require it.
+This section is for node operators. Mining from the Quick Start above does **not** require it. The v2.2 producer path is Option `[3]` in the launchers; see [Run a Full Node & Block Producer (v2.2)](#run-a-full-node--block-producer-v22).
 
 Anyone can run a verifying **Full Node**. No BTAI stake and no permission are required to download, sync, and verify blocks.
 
@@ -297,7 +392,7 @@ To let the explorer read a local node:
 
 Block production is permissionless. After you register, set session keys, and satisfy the protocol rules, `pallet_session` rotates the Aura + GRANDPA set every 50 blocks with no founder approval.
 
-`[2] Full Node + Miner` is enough to sync, verify, and mine. Joining Aura + GRANDPA block production is optional and needs a local validator node plus session keys.
+`[2] Full Node + Miner` is enough to sync, verify, and mine. Joining Aura + GRANDPA block production is optional. Prefer Option `[3] Full Node + Block Producer`, which syncs, waits for `isSyncing == false`, generates session keys, and registers the producer automatically. The manual steps below remain available for operators who want to run those calls themselves.
 
 Keep `--rpc-methods unsafe` bound to localhost. Do not expose it on the public internet.
 

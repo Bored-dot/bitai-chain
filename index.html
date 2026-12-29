@@ -34,12 +34,23 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet" />
   <style>
-    html { scroll-behavior: smooth; }
+    html { scroll-behavior: smooth; overflow-x: hidden; }
     body {
+      overflow-x: hidden;
       background:
         radial-gradient(1200px 500px at 10% -10%, rgba(61, 255, 176, 0.12), transparent 55%),
         radial-gradient(900px 400px at 100% 0%, rgba(232, 195, 106, 0.08), transparent 50%),
         #07090d;
+    }
+    pre, code {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    @media (max-width: 640px) {
+      pre {
+        white-space: pre-wrap;
+      }
     }
     .grid-fade {
       background-image:
@@ -323,15 +334,16 @@
     <section id="start" class="mx-auto max-w-6xl px-5 py-12">
       <p class="mb-3 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Onboarding</p>
       <h2 class="font-display text-3xl font-bold md:text-4xl">How to start mining</h2>
-      <p class="mt-3 max-w-3xl text-mist">Mine with a GPU or CPU in about 2 minutes. You do not need to compile the Rust node. Follow the tabs from left to right. Every command has a copy button. If you only want to check the chain, skip ahead to Option C and run a verifying node.</p>
+      <p class="mt-3 max-w-3xl text-mist">Mine with a GPU or CPU in about 2 minutes. You do not need to compile the Rust node. Follow the tabs from left to right. Every command has a copy button. To keep a 24/7 Aura + GRANDPA producer online, open the Full Node &amp; Block Producer tab and choose Option 3. If you only want to check the chain, skip ahead to the verifying-node tab.</p>
 
       <div class="mt-8 rounded-[2rem] border border-line bg-panel p-5 md:p-8" data-guide>
         <div class="flex flex-wrap gap-2" role="tablist" aria-label="Mining and node setup">
           <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="true" data-tab="prereq">1. Prerequisites</button>
           <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="github">2. GitHub quick start</button>
-          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="docker">3. Docker</button>
-          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="node">4. Verifying node</button>
-          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="validator">5. Become a validator</button>
+          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="producer">3. Full Node &amp; Block Producer</button>
+          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="docker">4. Docker</button>
+          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="node">5. Verifying node</button>
+          <button type="button" class="guide-tab rounded-full border border-line px-4 py-2 text-sm font-semibold text-white" role="tab" aria-selected="false" data-tab="validator">6. Become a validator</button>
         </div>
 
         <div class="mt-8" data-panel="prereq">
@@ -464,6 +476,120 @@ cd bitai-chain/miner-client</pre>
                 <p>Write the 12 words down offline on paper. Never share them, and never paste them into a website or chat. When you have saved the phrase, type <span class="font-mono text-white">START</span> in capital letters. The miner then launches automatically.</p>
                 <p>The default role is <span class="font-mono text-slate-200">--role both</span> (84% miner share plus 15% validator share). Pass <span class="font-mono text-slate-200">--role miner</span> or <span class="font-mono text-slate-200">--role validator</span> to run a single role.</p>
                 <p>Later runs reuse the saved wallet in <span class="font-mono text-slate-200">miner-client/.wallet.env</span> and do not show the recovery phrase again. Keep that file private.</p>
+              </div>
+            </li>
+            <li class="min-w-0 rounded-2xl border border-gold/40 bg-ink/70 p-5">
+              <p class="font-mono text-gold">Option 3 · v2.2</p>
+              <h4 class="mt-1 font-display text-xl">Run a 24/7 Full Node &amp; Block Producer (Option 3)</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">GPU mining is optional. A 24/7 Linux or Windows PC or VPS can produce Aura + GRANDPA blocks with no GPU. Open the Full Node &amp; Block Producer tab for the full walkthrough, or start with the one-line commands below and choose <span class="font-mono text-slate-200">3</span>.</p>
+              <div class="mt-4 grid min-w-0 gap-4 md:grid-cols-2">
+                <div class="min-w-0">
+                  <p class="text-xs uppercase tracking-widest text-mist">Linux</p>
+                  <div class="code-shell mt-2">
+                    <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                    <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">./miner-client/start-miner.sh</pre>
+                  </div>
+                  <p class="mt-2 text-xs leading-relaxed text-mist">Then choose Option <span class="font-mono text-slate-200">3</span>.</p>
+                </div>
+                <div class="min-w-0">
+                  <p class="text-xs uppercase tracking-widest text-mist">Windows</p>
+                  <div class="code-shell mt-2">
+                    <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                    <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">start-windows.bat</pre>
+                  </div>
+                  <p class="mt-2 text-xs leading-relaxed text-mist">Then choose Option <span class="font-mono text-slate-200">3</span>.</p>
+                </div>
+              </div>
+            </li>
+          </ol>
+        </div>
+
+        <div class="mt-8 hidden min-w-0" data-panel="producer">
+          <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">Option 3 · v2.2</p>
+          <h3 class="mt-2 font-display text-2xl">Run a Full Node &amp; Block Producer (v2.2)</h3>
+          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">This path keeps a local mainnet node online, waits until the chain is fully synced, then registers the machine as a permissionless Aura + GRANDPA block producer. No Rust compilation and no GPU are required.</p>
+
+          <ol class="mt-6 space-y-6">
+            <li class="min-w-0 rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Requirements</p>
+              <h4 class="mt-1 font-display text-xl">Hardware, uptime, and 505 BTAI</h4>
+              <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
+                <li>Any 24/7 Linux or Windows PC or VPS with <span class="font-mono text-slate-200">2+ vCPU</span>, <span class="font-mono text-slate-200">4 GB RAM</span>, and <span class="font-mono text-slate-200">40 GB SSD</span>. No GPU is required.</li>
+                <li><span class="font-mono text-slate-200">505 BTAI</span> on the producer wallet: <span class="font-mono text-slate-200">500 BTAI</span> refundable producer bond plus <span class="font-mono text-slate-200">5 BTAI</span> fee buffer.</li>
+                <li>Use a dedicated SubWallet sub-account, separate from a running GPU miner wallet, so producer keys and miner keys stay isolated.</li>
+              </ul>
+            </li>
+            <li class="min-w-0 rounded-2xl border border-mint/30 bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 1 · Linux</p>
+              <h4 class="mt-1 font-display text-xl">Start the launcher and choose Option 3</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">From the repository root, run the Linux launcher, then choose <span class="font-mono text-slate-200">[3] Full Node + Block Producer</span>.</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">git clone https://github.com/Bored-dot/bitai-chain.git
+cd bitai-chain
+./miner-client/start-miner.sh</pre>
+              </div>
+              <p class="mt-3 text-xs leading-relaxed text-mist">At the prompt, enter <span class="font-mono text-slate-200">3</span>.</p>
+            </li>
+            <li class="min-w-0 rounded-2xl border border-mint/30 bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 1 · Windows</p>
+              <h4 class="mt-1 font-display text-xl">Start the Windows launcher and choose Option 3</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">From the repository root, run the native Windows launcher, then choose <span class="font-mono text-slate-200">[3] Full Node + Block Producer</span>.</p>
+              <div class="code-shell mt-4">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">git clone https://github.com/Bored-dot/bitai-chain.git
+cd bitai-chain
+start-windows.bat</pre>
+              </div>
+              <p class="mt-3 text-xs leading-relaxed text-mist">At the prompt, enter <span class="font-mono text-slate-200">3</span>.</p>
+            </li>
+            <li class="min-w-0 rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Step 2</p>
+              <h4 class="mt-1 font-display text-xl">Fund the dedicated producer wallet</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">On first launch the client creates a BTAI wallet, or you can import a SubWallet sub-account into <span class="font-mono text-slate-200">miner-client/.wallet.env</span> before starting. Send <span class="font-mono text-slate-200">505 BTAI</span> to that public <span class="font-mono text-slate-200">5...</span> address, then rerun Option 3 if registration waited on funds. Keep <span class="font-mono text-slate-200">.wallet.env</span> and <span class="font-mono text-slate-200">.session-keys.env</span> private.</p>
+            </li>
+            <li class="min-w-0 rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Automated onboarding</p>
+              <h4 class="mt-1 font-display text-xl">Sync, session keys, and on-chain registration</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">Option 3 starts the local node with <span class="font-mono text-slate-200">--validator</span> and localhost-only <span class="font-mono text-slate-200">--rpc-methods unsafe</span>, then:</p>
+              <ol class="mt-3 list-decimal space-y-2 pl-5 text-sm leading-relaxed text-mist">
+                <li>Syncs from the live EU bootnode <span class="font-mono text-slate-200">boot1.bitaichain.org</span>.</li>
+                <li>Waits until <span class="font-mono text-slate-200">isSyncing == false</span>.</li>
+                <li>Generates Aura + GRANDPA session keys locally with <span class="font-mono text-slate-200">author_rotateKeys</span>.</li>
+                <li>Registers those keys and the producer bond on-chain to the operator's BTAI wallet.</li>
+              </ol>
+              <p class="mt-3 text-xs leading-relaxed text-mist">Keep unsafe RPC bound to <span class="font-mono text-slate-200">127.0.0.1</span>. Do not expose it on the public internet. Leave the node and launcher running 24/7.</p>
+            </li>
+            <li class="min-w-0 rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Rewards</p>
+              <h4 class="mt-1 font-display text-xl">0.5% block-author rewards</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">The <span class="font-mono text-slate-200">0.5%</span> block-author share is paid automatically to the registered BTAI wallet address when the round finalizes. Multi-producer rotation becomes active once <span class="font-mono text-slate-200">&gt;= 4</span> producers join the quorum. From 4 to 20 eligible producers, every eligible node authors. Above 20 registered producers, each 50-block session rotates 20 randomly selected nodes.</p>
+            </li>
+            <li class="min-w-0 rounded-2xl border border-line bg-ink/70 p-5">
+              <p class="font-mono text-mint">Unbonding</p>
+              <h4 class="mt-1 font-display text-xl">Leave production and recover the 500 BTAI bond</h4>
+              <p class="mt-2 text-sm leading-relaxed text-mist">Stop producing with <span class="font-mono text-slate-200">--unregister-block-producer</span>. The bond stays locked for a 2-session / 100-block unbonding cooldown. After that cooldown, recover it with <span class="font-mono text-slate-200">--withdraw-block-producer-bond</span>. Keep the local node reachable on <span class="font-mono text-slate-200">ws://127.0.0.1:9944</span> while you submit these calls.</p>
+              <p class="mt-4 text-xs uppercase tracking-widest text-mist">Linux</p>
+              <div class="code-shell mt-2">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">cd miner-client
+.venv/bin/python miner.py --url ws://127.0.0.1:9944 --unregister-block-producer</pre>
+              </div>
+              <div class="code-shell mt-3">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">cd miner-client
+.venv/bin/python miner.py --url ws://127.0.0.1:9944 --withdraw-block-producer-bond</pre>
+              </div>
+              <p class="mt-4 text-xs uppercase tracking-widest text-mist">Windows</p>
+              <div class="code-shell mt-2">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">cd miner-client
+.venv\Scripts\python.exe miner.py --url ws://127.0.0.1:9944 --unregister-block-producer</pre>
+              </div>
+              <div class="code-shell mt-3">
+                <button type="button" class="copy-code absolute right-3 top-3 rounded-full border border-line bg-panel px-3 py-1 text-xs font-semibold text-mist hover:border-mint/50 hover:text-white" data-copy-code>Copy</button>
+                <pre class="overflow-x-auto rounded-2xl bg-ink p-4 font-mono text-xs leading-relaxed text-mint">cd miner-client
+.venv\Scripts\python.exe miner.py --url ws://127.0.0.1:9944 --withdraw-block-producer-bond</pre>
               </div>
             </li>
           </ol>
