@@ -4,7 +4,8 @@ cd /d "%~dp0"
 
 rem One-click native Windows launcher for bitAI GPU miners and validators.
 rem Installs a local venv, prefers CUDA PyTorch when nvidia-smi is present,
-rem persists the wallet SURI, then starts miner.py against public mainnet RPC.
+rem persists the wallet SURI, then starts miner.py. Option [2] Full Node
+rem starts bitai-node with full sync against the live EU public bootnode.
 
 set "REPO_ROOT=%~dp0"
 if "%REPO_ROOT:~-1%"=="\" set "REPO_ROOT=%REPO_ROOT:~0,-1%"
@@ -16,12 +17,23 @@ set "REQ_HASH_FILE=%VENV_DIR%\.req_hash"
 set "WALLET_FILE=%MINER_DIR%\.wallet.env"
 set "VALIDATOR_FILE=%MINER_DIR%\.validator.env"
 set "PUBLIC_URL=wss://rpc.bitaichain.org"
+set "LOCAL_URL=ws://127.0.0.1:9944"
+set "RPC_URL=%PUBLIC_URL%"
+set "BOOTNODE=/dns4/boot1.bitaichain.org/tcp/30333/ws/p2p/12D3KooWSEiQYheHxeFKzSCYPtJaWRYDEMPDPg6T33TtxJJ774D9"
 set "CUDA_INDEX=https://download.pytorch.org/whl/cu124"
 set "ROLE=both"
 set "WALLET_PATH=%WALLET_FILE%"
 set "PYTHON_EXE="
 set "HAS_NVIDIA=0"
 set "CHECK_ONLY=0"
+set "FULL_NODE_MODE=0"
+set "NODE_BIN="
+set "NODE_CACHE_DIR=%USERPROFILE%\.cache\bitai-node"
+set "NODE_DATA_DIR=%USERPROFILE%\.local\share\bitai-node"
+set "NODE_LOG=%NODE_CACHE_DIR%\node.log"
+set "NODE_ERR_LOG=%NODE_CACHE_DIR%\node.err.log"
+set "NODE_PID_FILE=%NODE_CACHE_DIR%\node.pid"
+set "NODE_WAIT_SECONDS=180"
 
 if /I "%~1"=="--check" set "CHECK_ONLY=1"
 if /I "%~1"=="/check" set "CHECK_ONLY=1"
@@ -53,10 +65,16 @@ if not errorlevel 1 (
   call :write_req_hash
   if errorlevel 1 goto :fail
 )
+call :choose_connection
+if errorlevel 1 goto :fail
 call :choose_role
 if errorlevel 1 goto :fail
 call :ensure_wallet
 if errorlevel 1 goto :fail
+if "%FULL_NODE_MODE%"=="1" (
+  call :ensure_local_node
+  if errorlevel 1 goto :fail
+)
 call :launch_miner
 if errorlevel 1 goto :fail
 exit /b 0
@@ -256,6 +274,45 @@ if "%HAS_NVIDIA%"=="1" (
 )
 exit /b 0
 
+:choose_connection
+echo.
+echo Connection mode:
+echo   [1] Fast Start (Recommended — Connect to Public Mainnet RPC)
+echo       Uses the public wss:// endpoint immediately (zero chain sync wait).
+echo   [2] Full Node (Decentralized P2P Node)
+echo       Starts bitai-node locally with --sync full against the EU bootnode
+echo       and mines against %LOCAL_URL%.
+set "MODE_CHOICE="
+set /p "MODE_CHOICE=Choice [1]: "
+if "%MODE_CHOICE%"=="" set "MODE_CHOICE=1"
+if "%MODE_CHOICE%"=="1" (
+  set "FULL_NODE_MODE=0"
+  set "RPC_URL=%PUBLIC_URL%"
+)
+if "%MODE_CHOICE%"=="2" (
+  set "FULL_NODE_MODE=1"
+  set "RPC_URL=%LOCAL_URL%"
+)
+if /I "%MODE_CHOICE%"=="full" (
+  set "FULL_NODE_MODE=1"
+  set "RPC_URL=%LOCAL_URL%"
+)
+if /I "%MODE_CHOICE%"=="fast" (
+  set "FULL_NODE_MODE=0"
+  set "RPC_URL=%PUBLIC_URL%"
+)
+if not "%MODE_CHOICE%"=="1" if not "%MODE_CHOICE%"=="2" if /I not "%MODE_CHOICE%"=="full" if /I not "%MODE_CHOICE%"=="fast" (
+  echo Unknown choice '%MODE_CHOICE%'. Using Fast Start.
+  set "FULL_NODE_MODE=0"
+  set "RPC_URL=%PUBLIC_URL%"
+)
+if "%FULL_NODE_MODE%"=="1" (
+  echo Mode    Full Node
+) else (
+  echo Mode    Fast Start
+)
+exit /b 0
+
 :choose_role
 echo.
 echo Choose role:
@@ -353,16 +410,123 @@ if not "!ENSURE_RC!"=="0" (
 )
 exit /b 0
 
+:rpc_reachable
+"%VENV_PY%" -c "import socket,sys; s=socket.socket(); s.settimeout(1.5); rc=s.connect_ex(('127.0.0.1',9944)); s.close(); sys.exit(0 if rc==0 else 1)"
+exit /b %ERRORLEVEL%
+
+:find_node_binary
+set "NODE_BIN="
+if exist "%REPO_ROOT%\target\release\bitai-node.exe" set "NODE_BIN=%REPO_ROOT%\target\release\bitai-node.exe"
+if not defined NODE_BIN if exist "%REPO_ROOT%\target\release\solochain-template-node.exe" set "NODE_BIN=%REPO_ROOT%\target\release\solochain-template-node.exe"
+if defined NODE_BIN exit /b 0
+exit /b 1
+
+:node_pid_running
+if not exist "%NODE_PID_FILE%" exit /b 1
+set "NODE_PID="
+set /p "NODE_PID="<"%NODE_PID_FILE%"
+if not defined NODE_PID exit /b 1
+powershell -NoProfile -Command "if (Get-Process -Id $env:NODE_PID -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"
+exit /b %ERRORLEVEL%
+
+:ensure_local_node
+echo.
+call :rpc_reachable
+if not errorlevel 1 (
+  echo Local node is reachable at %LOCAL_URL%
+  exit /b 0
+)
+call :node_pid_running
+if not errorlevel 1 (
+  echo Waiting for the local bitAI node to open %LOCAL_URL%
+  set "WAITED=0"
+  goto :wait_for_rpc
+)
+call :find_node_binary
+if errorlevel 1 (
+  where cargo >nul 2>&1
+  if errorlevel 1 (
+    echo Full Node needs a local bitai-node.exe binary.
+    echo Build it from the repository root with:
+    echo   cargo build --release
+    echo Then rerun start-windows.bat and choose [2] Full Node.
+    echo Fast Start [1] does not need a local node.
+    exit /b 1
+  )
+  echo Building bitai-node from source with cargo build --release ...
+  pushd "%REPO_ROOT%"
+  cargo build --release
+  set "BUILD_RC=!ERRORLEVEL!"
+  popd
+  if not "!BUILD_RC!"=="0" (
+    echo cargo build --release failed.
+    exit /b 1
+  )
+  call :find_node_binary
+  if errorlevel 1 (
+    echo cargo build --release finished, but bitai-node.exe was not found.
+    exit /b 1
+  )
+)
+if not exist "%NODE_CACHE_DIR%" mkdir "%NODE_CACHE_DIR%"
+if not exist "%NODE_DATA_DIR%" mkdir "%NODE_DATA_DIR%"
+echo Starting local bitAI node in the background
+echo Node binary  %NODE_BIN%
+echo Chain        --chain mainnet
+echo Base path    %NODE_DATA_DIR%
+echo P2P port     30333
+echo RPC port     9944
+echo Sync         --sync full
+echo Bootnode     %BOOTNODE%
+echo Peers        --in-peers 50 --out-peers 50
+echo Node log     %NODE_LOG%
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:NODE_BIN -ArgumentList @('--base-path',$env:NODE_DATA_DIR,'--chain','mainnet','--port','30333','--rpc-port','9944','--sync','full','--bootnodes',$env:BOOTNODE,'--in-peers','50','--out-peers','50') -RedirectStandardOutput $env:NODE_LOG -RedirectStandardError $env:NODE_ERR_LOG -WindowStyle Hidden -PassThru | ForEach-Object { $_.Id } | Set-Content -Encoding ascii $env:NODE_PID_FILE"
+if errorlevel 1 (
+  echo Could not start the local bitAI node.
+  exit /b 1
+)
+set "WAITED=0"
+:wait_for_rpc
+call :rpc_reachable
+if not errorlevel 1 (
+  echo Local node is reachable at %LOCAL_URL%
+  exit /b 0
+)
+call :node_pid_running
+if errorlevel 1 (
+  if exist "%NODE_PID_FILE%" (
+    echo The local bitAI node exited before RPC became ready.
+    if exist "%NODE_LOG%" (
+      echo Last node log lines:
+      powershell -NoProfile -Command "Get-Content -Path $env:NODE_LOG -Tail 40"
+    )
+    if exist "%NODE_ERR_LOG%" powershell -NoProfile -Command "Get-Content -Path $env:NODE_ERR_LOG -Tail 40"
+    exit /b 1
+  )
+)
+if !WAITED! GEQ %NODE_WAIT_SECONDS% (
+  echo Timed out waiting for the local node at %LOCAL_URL%
+  if exist "%NODE_LOG%" (
+    echo Last node log lines:
+    powershell -NoProfile -Command "Get-Content -Path $env:NODE_LOG -Tail 40"
+  )
+  if exist "%NODE_ERR_LOG%" powershell -NoProfile -Command "Get-Content -Path $env:NODE_ERR_LOG -Tail 40"
+  exit /b 1
+)
+timeout /t 1 /nobreak >nul
+set /a WAITED+=1
+goto :wait_for_rpc
+
 :launch_miner
 echo.
-echo Starting miner.py --role %ROLE% --url %PUBLIC_URL%
+echo Starting miner.py --role %ROLE% --url %RPC_URL%
 echo Wallet file: %WALLET_PATH%
 echo.
 set "BITAI_WALLET_FILE=%WALLET_PATH%"
-set "BITAI_URL=%PUBLIC_URL%"
+set "BITAI_URL=%RPC_URL%"
 set "BITAI_ROLE=%ROLE%"
 pushd "%MINER_DIR%"
-"%VENV_PY%" miner.py --url %PUBLIC_URL% --role %ROLE%
+"%VENV_PY%" miner.py --url %RPC_URL% --role %ROLE%
 set "MINER_RC=!ERRORLEVEL!"
 popd
 if not "%MINER_RC%"=="0" (

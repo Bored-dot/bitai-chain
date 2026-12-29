@@ -42,7 +42,7 @@ cd bitai-chain
 start-windows.bat
 ```
 
-`start-windows.bat` checks Python 3.10+ and Git, fast-forwards `origin/main` when it can, creates `miner-client\.venv`, and starts `miner.py --url wss://rpc.bitaichain.org`. If `nvidia-smi` is present, the launcher installs CUDA PyTorch from `https://download.pytorch.org/whl/cu124` **before** `pip install -r miner-client\requirements.txt`, then re-checks `torch.cuda.is_available()` so a Windows NVIDIA GPU does not silently keep a CPU-only wheel. Choose `1` Miner, `2` Validator, or `3` Both. The miner wallet is stored in `miner-client\.wallet.env`; a validator-only wallet can use `miner-client\.validator.env`. Keep those files private.
+`start-windows.bat` checks Python 3.10+ and Git, fast-forwards `origin/main` when it can, creates `miner-client\.venv`, and starts `miner.py`. If `nvidia-smi` is present, the launcher installs CUDA PyTorch from `https://download.pytorch.org/whl/cu124` **before** `pip install -r miner-client\requirements.txt`, then re-checks `torch.cuda.is_available()` so a Windows NVIDIA GPU does not silently keep a CPU-only wheel. Choose `[1] Fast Start` to mine against `wss://rpc.bitaichain.org`, or `[2] Full Node` to start a local `bitai-node` with full sync against the live EU public bootnode and mine against `ws://127.0.0.1:9944`. Then choose `1` Miner, `2` Validator, or `3` Both. The miner wallet is stored in `miner-client\.wallet.env`; a validator-only wallet can use `miner-client\.validator.env`. Keep those files private.
 
 #### Windows 10/11 (WSL2 Ubuntu)
 
@@ -220,6 +220,14 @@ This section is for node operators. Mining from the Quick Start above does **not
 
 Anyone can run a verifying **Full Node**. No BTAI stake and no permission are required to download, sync, and verify blocks.
 
+Live EU public bootnode:
+
+```
+/dns4/boot1.bitaichain.org/tcp/30333/ws/p2p/12D3KooWSEiQYheHxeFKzSCYPtJaWRYDEMPDPg6T33TtxJJ774D9
+```
+
+Option `[2] Full Node` in `./start-miner.sh` and `start-windows.bat` starts `bitai-node` with `--sync full --bootnodes` that multiaddr, plus `--in-peers 50 --out-peers 50`, so a new community node discovers the P2P network and syncs from block #0.
+
 ### One-command Full Node + Miner
 
 On Linux x86_64 you do **not** need to compile Rust. GitHub Actions publishes `bitai-node-linux-x86_64.tar.gz` to the [`latest` release](https://github.com/Bored-dot/bitai-chain/releases/tag/latest) whenever `main` changes `node/`, `runtime/`, `pallets/`, or `Cargo.*`.
@@ -238,11 +246,13 @@ Then choose:
 The launcher:
 
 1. Downloads `https://github.com/Bored-dot/bitai-chain/releases/download/latest/bitai-node-linux-x86_64.tar.gz` into `~/.cache/bitai-node/` and checks the published SHA256 file.
-2. Starts `solochain-template-node` in the background with `--base-path ~/.local/share/bitai-node --chain mainnet --port 30333 --rpc-port 9944`.
+2. Starts `bitai-node` in the background with `--base-path ~/.local/share/bitai-node --chain mainnet --port 30333 --rpc-port 9944 --sync full --bootnodes /dns4/boot1.bitaichain.org/tcp/30333/ws/p2p/12D3KooWSEiQYheHxeFKzSCYPtJaWRYDEMPDPg6T33TtxJJ774D9 --in-peers 50 --out-peers 50`.
 3. Writes node logs to `~/.cache/bitai-node/node.log`.
 4. Points `miner.py` at `ws://127.0.0.1:9944`.
 
-The first `[2]` start still has to sync the chain over P2P. Fast Start `[1]` skips that wait and uses the public RPC.
+The first `[2]` start still has to sync the chain over P2P from the live EU bootnode. Fast Start `[1]` skips that wait and uses the public RPC.
+
+On native Windows, `start-windows.bat` option `[2] Full Node` uses the same bootnode and sync flags. It starts `target\release\bitai-node.exe` when that binary is already built.
 
 If the prebuilt archive is missing, or the machine is ARM64, the launcher falls back to `cargo build --release`.
 
@@ -264,7 +274,11 @@ cargo build --release
 ### Verifying full node
 
 ```sh
-./target/release/bitai-node --chain mainnet
+./target/release/bitai-node --chain mainnet \
+  --sync full \
+  --bootnodes /dns4/boot1.bitaichain.org/tcp/30333/ws/p2p/12D3KooWSEiQYheHxeFKzSCYPtJaWRYDEMPDPg6T33TtxJJ774D9 \
+  --in-peers 50 \
+  --out-peers 50
 ```
 
 Local RPC: `ws://127.0.0.1:9944`
@@ -272,7 +286,11 @@ Local RPC: `ws://127.0.0.1:9944`
 To let the explorer read a local node:
 
 ```sh
-./target/release/bitai-node --chain mainnet --rpc-cors all
+./target/release/bitai-node --chain mainnet --rpc-cors all \
+  --sync full \
+  --bootnodes /dns4/boot1.bitaichain.org/tcp/30333/ws/p2p/12D3KooWSEiQYheHxeFKzSCYPtJaWRYDEMPDPg6T33TtxJJ774D9 \
+  --in-peers 50 \
+  --out-peers 50
 ```
 
 ### Permissionless validator rotation

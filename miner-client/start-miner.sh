@@ -16,6 +16,7 @@ PYTHON_BIN="${PYTHON_BIN:-python3}"
 VENV_DIR="${VENV_DIR:-$ROOT/.venv}"
 PUBLIC_URL="wss://rpc.bitaichain.org"
 LOCAL_URL="ws://127.0.0.1:9944"
+BOOTNODE_MULTIADDR="${BITAI_BOOTNODE:-/dns4/boot1.bitaichain.org/tcp/30333/ws/p2p/12D3KooWSEiQYheHxeFKzSCYPtJaWRYDEMPDPg6T33TtxJJ774D9}"
 URL="${BITAI_URL:-$PUBLIC_URL}"
 URL_EXPLICIT=0
 if [[ -n "${BITAI_URL:-}" ]]; then
@@ -100,6 +101,7 @@ while [[ $# -gt 0 ]]; do
       echo "Default RPC: $PUBLIC_URL"
       echo "Fast Start:  ./start-miner.sh          # [1], also the Enter / non-interactive default"
       echo "Full Node:   choose [2] at the prompt, or ./start-miner.sh --url $LOCAL_URL"
+      echo "             starts bitai-node with --sync full --bootnodes $BOOTNODE_MULTIADDR --in-peers 50 --out-peers 50"
       echo "The local node applies its embedded v2.1 WASM runtime automatically; no --wasm-override flag is required."
       echo "The default role is both: GPU mining plus PoUW proof checks. Pass --role miner or --role validator to use a single role."
       echo
@@ -148,7 +150,7 @@ choose_start_mode() {
   echo "  [1] Fast Start (Recommended — Connect to Public Mainnet RPC)"
   echo "      Uses the public wss:// endpoint immediately (zero chain sync wait)."
   echo "  [2] Full Node + Miner (Decentralized P2P Node)"
-  echo "      Downloads the prebuilt node, starts it locally, and mines against $LOCAL_URL."
+  echo "      Downloads the prebuilt node, starts it locally with full sync against the EU bootnode, and mines against $LOCAL_URL."
   if [[ -t 0 ]]; then
     read -r -p "Choice [1]: " choice || true
   fi
@@ -527,11 +529,18 @@ ensure_local_node() {
     echo "Base path    $NODE_DATA_DIR"
     echo "P2P port     30333"
     echo "RPC port     9944"
+    echo "Sync         --sync full"
+    echo "Bootnode     $BOOTNODE_MULTIADDR"
+    echo "Peers        --in-peers 50 --out-peers 50"
     nohup "$node_bin" \
       --base-path "$NODE_DATA_DIR" \
       --chain mainnet \
       --port 30333 \
       --rpc-port 9944 \
+      --sync full \
+      --bootnodes "$BOOTNODE_MULTIADDR" \
+      --in-peers 50 \
+      --out-peers 50 \
       >"$NODE_LOG" 2>&1 &
   else
     echo "Chain        --chain mainnet"
