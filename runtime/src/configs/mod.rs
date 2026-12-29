@@ -37,13 +37,15 @@ use sp_consensus_aura::sr25519::AuthorityId as AuraId;
 use sp_runtime::traits::One;
 use sp_version::RuntimeVersion;
 
+use alloc::vec;
+
 // Local module imports
 use super::{
     AccountId, Aura, Balance, Balances, BitaiPouw, Block, BlockNumber, Hash, Nonce, PalletInfo,
     Runtime, RuntimeCall, RuntimeEvent, RuntimeFreezeReason, RuntimeHoldReason, RuntimeOrigin,
-    RuntimeTask, Historical, Offences, SessionKeys, System, UncheckedExtrinsic, EXISTENTIAL_DEPOSIT,
-    FOUNDER_ACCOUNT,
-    MAXIMUM_BLOCK_WEIGHT, MAX_BLOCK_LENGTH, SLOT_DURATION, VERSION,
+    RuntimeTask, Historical, Offences, Session, SessionKeys, System, UncheckedExtrinsic,
+    EXISTENTIAL_DEPOSIT, FOUNDER_ACCOUNT, Grandpa, MAXIMUM_BLOCK_WEIGHT, MAX_BLOCK_LENGTH,
+    SLOT_DURATION, VERSION,
 };
 use sp_runtime::{
     traits::{Convert, OpaqueKeys},
@@ -156,9 +158,67 @@ impl pallet_bitai_pouw::SessionKeyOwner<AccountId> for RuntimeSessionKeys {
     }
 }
 
+/// Snapshot live Aura/GRANDPA keys and seed empty session storage during the v2.2 upgrade.
+pub struct RuntimeConsensusBridge;
+impl pallet_bitai_pouw::ConsensusBridge<AccountId> for RuntimeConsensusBridge {
+    fn snapshot_live_authorities() -> Option<(AccountId, [u8; 32], [u8; 32])> {
+        let aura = pallet_aura::Authorities::<Runtime>::get();
+        let grandpa = Grandpa::grandpa_authorities();
+        if aura.is_empty() || grandpa.is_empty() || aura.len() != grandpa.len() {
+            return None;
+        }
+        let mut aura_raw = [0u8; 32];
+        aura_raw.copy_from_slice(aura[0].as_ref());
+        let mut grandpa_raw = [0u8; 32];
+        grandpa_raw.copy_from_slice(grandpa[0].0.as_ref());
+        Some((AccountId::from(aura_raw), aura_raw, grandpa_raw))
+    }
+
+    fn seed_session_if_empty(
+        account: &AccountId,
+        aura: [u8; 32],
+        grandpa: [u8; 32],
+        session_index: u32,
+    ) {
+        if !pallet_session::Validators::<Runtime>::get().is_empty() {
+            return;
+        }
+        let keys = SessionKeys {
+            aura: sp_consensus_aura::sr25519::AuthorityId::from(sp_core::sr25519::Public::from_raw(
+                aura,
+            )),
+            grandpa: sp_consensus_grandpa::AuthorityId::from(sp_core::ed25519::Public::from_raw(
+                grandpa,
+            )),
+        };
+        pallet_session::NextKeys::<Runtime>::insert(account, keys.clone());
+        for key_type in SessionKeys::key_ids() {
+            pallet_session::KeyOwner::<Runtime>::insert(
+                (*key_type, keys.get_raw(*key_type).to_vec()),
+                account,
+            );
+        }
+        pallet_session::Validators::<Runtime>::put(vec![account.clone()]);
+        pallet_session::QueuedKeys::<Runtime>::put(vec![(account.clone(), keys)]);
+        pallet_session::CurrentIndex::<Runtime>::put(session_index);
+    }
+
+    fn current_session_index() -> u32 {
+        Session::current_index()
+    }
+}
+
+/// Record each authored block for producer liveness and the 0.5% author reward.
+pub struct AuthorTracker;
+impl pallet_authorship::EventHandler<AccountId, BlockNumber> for AuthorTracker {
+    fn note_author(author: AccountId) {
+        BitaiPouw::note_block_author(author);
+    }
+}
+
 impl pallet_authorship::Config for Runtime {
     type FindAuthor = pallet_session::FindAccountFromAuthorIndex<Self, Aura>;
-    type EventHandler = ();
+    type EventHandler = AuthorTracker;
 }
 
 impl pallet_session::Config for Runtime {
@@ -276,6 +336,8 @@ impl pallet_sudo::Config for Runtime {
 parameter_types! {
     pub const MinerBondAmount: Balance = 1_000 * super::UNIT;
     pub const ValidatorBondAmount: Balance = 10 * super::UNIT;
+    pub const BlockProducerBondAmount: Balance = 500 * super::UNIT;
+    pub const ProducerLivenessSlashAmount: Balance = 5 * super::UNIT;
     pub const InitialDifficulty: u64 = 1_000;
     pub const HalvingIntervalRounds: u64 = 210_000;
     pub const MaxMinerSlots: u32 = super::MAX_ACTIVE_MINERS;
@@ -305,6 +367,12 @@ impl pallet_bitai_pouw::Config for Runtime {
     type BootstrapBlocks = BootstrapBlocks;
     type MinerBond = MinerBondAmount;
     type ValidatorBond = ValidatorBondAmount;
+    type BlockProducerBond = BlockProducerBondAmount;
+    type ProducerLivenessSlash = ProducerLivenessSlashAmount;
+    type MinMultiAuthorityQuorum = ConstU32<4>;
+    type MaxActiveBlockProducers = ConstU32<20>;
+    type MaxRegisteredBlockProducers = ConstU32<4096>;
+    type ProducerUnbondingSessions = ConstU32<2>;
     type HalvingIntervalRounds = HalvingIntervalRounds;
     type MaxMinerSlots = MaxMinerSlots;
     type MaxActiveMiners = MaxActiveMiners;
@@ -326,5 +394,6 @@ impl pallet_bitai_pouw::Config for Runtime {
     type MaxTaskEpochs = MaxTaskEpochs;
     type MaxSessionValidators = ConstU32<32>;
     type SessionKeyOwner = RuntimeSessionKeys;
+    type ConsensusBridge = RuntimeConsensusBridge;
     type WeightInfo = pallet_bitai_pouw::weights::SubstrateWeight<Runtime>;
 }

@@ -40,6 +40,7 @@ NODE_PID_FILE="${BITAI_NODE_PID_FILE:-$ROOT/.node.pid}"
 NODE_WAIT_SECONDS="${BITAI_NODE_WAIT_SECONDS:-90}"
 DEV_MODE=0
 FULL_NODE_MODE=0
+BLOCK_PRODUCER_MODE=0
 EXPLICIT_WALLET=""
 PASSTHROUGH=()
 
@@ -102,7 +103,9 @@ while [[ $# -gt 0 ]]; do
       echo "Fast Start:  ./start-miner.sh          # [1], also the Enter / non-interactive default"
       echo "Full Node:   choose [2] at the prompt, or ./start-miner.sh --url $LOCAL_URL"
       echo "             starts bitai-node with --sync full --bootnodes $BOOTNODE_MULTIADDR --in-peers 50 --out-peers 50"
-      echo "The local node applies its embedded v2.1 WASM runtime automatically; no --wasm-override flag is required."
+      echo "Producer:    choose [3] Full Node + Block Producer"
+      echo "             starts the local node with --validator --rpc-methods unsafe, waits for sync, then registers"
+      echo "The local node applies its embedded v2.2 WASM runtime automatically; no --wasm-override flag is required."
       echo "The default role is both: GPU mining plus PoUW proof checks. Pass --role miner or --role validator to use a single role."
       echo
       echo "Examples:"
@@ -151,6 +154,8 @@ choose_start_mode() {
   echo "      Uses the public wss:// endpoint immediately (zero chain sync wait)."
   echo "  [2] Full Node + Miner (Decentralized P2P Node)"
   echo "      Downloads the prebuilt node, starts it locally with full sync against the EU bootnode, and mines against $LOCAL_URL."
+  echo "  [3] Full Node + Block Producer"
+  echo "      Starts the local node with --validator and --rpc-methods unsafe, waits until isSyncing is false, then registers as a block producer."
   if [[ -t 0 ]]; then
     read -r -p "Choice [1]: " choice || true
   fi
@@ -158,16 +163,25 @@ choose_start_mode() {
     1|"")
       URL="$PUBLIC_URL"
       FULL_NODE_MODE=0
+      BLOCK_PRODUCER_MODE=0
       ;;
     2)
       URL="$LOCAL_URL"
       URL_EXPLICIT=1
       FULL_NODE_MODE=1
+      BLOCK_PRODUCER_MODE=0
+      ;;
+    3)
+      URL="$LOCAL_URL"
+      URL_EXPLICIT=1
+      FULL_NODE_MODE=1
+      BLOCK_PRODUCER_MODE=1
       ;;
     *)
       echo "Unknown choice '$choice'. Using Fast Start."
       URL="$PUBLIC_URL"
       FULL_NODE_MODE=0
+      BLOCK_PRODUCER_MODE=0
       ;;
   esac
 }
@@ -496,6 +510,27 @@ ensure_local_node() {
 
   if rpc_reachable; then
     echo "Local node is reachable at $URL"
+    if [[ "$BLOCK_PRODUCER_MODE" == "1" ]]; then
+      if ! python - <<'PY'
+import json, sys, urllib.request
+req = urllib.request.Request(
+    "http://127.0.0.1:9944",
+    data=json.dumps({"id":1,"jsonrpc":"2.0","method":"author_hasSessionKeys","params":["0x" + "00"*64]}).encode(),
+    headers={"Content-Type": "application/json"},
+)
+try:
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        payload = json.loads(resp.read().decode())
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(payload, dict) and "result" in payload else 1)
+PY
+      then
+        echo "Option 3 needs a local validator node with --validator and --rpc-methods unsafe."
+        echo "Stop the existing node on 127.0.0.1:9944, then rerun and choose [3]."
+        exit 1
+      fi
+    fi
     return 0
   fi
 
@@ -518,11 +553,15 @@ ensure_local_node() {
   mkdir -p "$(dirname "$NODE_LOG")" "$(dirname "$NODE_PID_FILE")"
   echo "Starting local bitAI node in the background"
   echo "Node binary  $node_bin"
-  echo "WASM         embedded v2.1 runtime override (no --wasm-override flag)"
+  echo "WASM         embedded v2.2 runtime override (no --wasm-override flag)"
   echo "Node log     $NODE_LOG"
   if [[ "$DEV_MODE" == "1" ]]; then
     echo "Chain        --dev"
-    nohup "$node_bin" --dev --rpc-cors all >"$NODE_LOG" 2>&1 &
+    if [[ "$BLOCK_PRODUCER_MODE" == "1" ]]; then
+      nohup "$node_bin" --dev --validator --rpc-methods unsafe --rpc-cors all >"$NODE_LOG" 2>&1 &
+    else
+      nohup "$node_bin" --dev --rpc-cors all >"$NODE_LOG" 2>&1 &
+    fi
   elif [[ "$FULL_NODE_MODE" == "1" ]]; then
     mkdir -p "$NODE_DATA_DIR"
     echo "Chain        --chain mainnet"
@@ -532,16 +571,32 @@ ensure_local_node() {
     echo "Sync         --sync full"
     echo "Bootnode     $BOOTNODE_MULTIADDR"
     echo "Peers        --in-peers 50 --out-peers 50"
-    nohup "$node_bin" \
-      --base-path "$NODE_DATA_DIR" \
-      --chain mainnet \
-      --port 30333 \
-      --rpc-port 9944 \
-      --sync full \
-      --bootnodes "$BOOTNODE_MULTIADDR" \
-      --in-peers 50 \
-      --out-peers 50 \
-      >"$NODE_LOG" 2>&1 &
+    if [[ "$BLOCK_PRODUCER_MODE" == "1" ]]; then
+      echo "Role         --validator --rpc-methods unsafe"
+      nohup "$node_bin" \
+        --base-path "$NODE_DATA_DIR" \
+        --chain mainnet \
+        --validator \
+        --port 30333 \
+        --rpc-port 9944 \
+        --rpc-methods unsafe \
+        --sync full \
+        --bootnodes "$BOOTNODE_MULTIADDR" \
+        --in-peers 50 \
+        --out-peers 50 \
+        >"$NODE_LOG" 2>&1 &
+    else
+      nohup "$node_bin" \
+        --base-path "$NODE_DATA_DIR" \
+        --chain mainnet \
+        --port 30333 \
+        --rpc-port 9944 \
+        --sync full \
+        --bootnodes "$BOOTNODE_MULTIADDR" \
+        --in-peers 50 \
+        --out-peers 50 \
+        >"$NODE_LOG" 2>&1 &
+    fi
   else
     echo "Chain        --chain mainnet"
     nohup "$node_bin" --chain mainnet --rpc-cors all >"$NODE_LOG" 2>&1 &
@@ -552,6 +607,9 @@ ensure_local_node() {
 }
 
 MINER_ARGS=(--url "$URL" --role "$ROLE" --intensity "$INTENSITY" --log-level "$LOG_LEVEL")
+if [[ "$BLOCK_PRODUCER_MODE" == "1" ]]; then
+  MINER_ARGS+=(--register-block-producer)
+fi
 
 if [[ -n "$EXPLICIT_WALLET" ]]; then
   MINER_ARGS+=(--suri "$EXPLICIT_WALLET")

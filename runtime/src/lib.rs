@@ -58,13 +58,13 @@ impl_opaque_keys! {
 	}
 }
 
-/// Canonical v2.1 spec. The `live-compat-spec` feature rebuilds a blob that
+/// Canonical v2.2 spec. The `live-compat-spec` feature rebuilds a blob that
 /// still reports mainnet specVersion 106 so the embedded override can execute
 /// against the existing chain database.
 #[cfg(feature = "live-compat-spec")]
 pub const SPEC_VERSION: u32 = 106;
 #[cfg(not(feature = "live-compat-spec"))]
-pub const SPEC_VERSION: u32 = 109;
+pub const SPEC_VERSION: u32 = 110;
 
 // To learn more about runtime versioning, see:
 // https://docs.substrate.io/main-docs/build/upgrade#runtime-versioning
@@ -75,7 +75,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	impl_name: alloc::borrow::Cow::Borrowed("bitai-runtime"),
 	authoring_version: 1,
 	// Live-compat blob keeps mainnet specVersion 106 so the embedded override
-	// can execute v2.1 against the existing chain database.
+	// can execute v2.2 against the existing chain database.
 	spec_version: 106,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
@@ -94,7 +94,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 109,
+	spec_version: 110,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
 	transaction_version: 3,
@@ -384,11 +384,10 @@ mod tests {
 			},
 			aura: pallet_aura::GenesisConfig {
 				authorities: vec![],
-				..Default::default()
 			},
 			grandpa: pallet_grandpa::GenesisConfig {
 				authorities: vec![],
-				..Default::default()
+				_config: Default::default(),
 			},
 			session: SessionConfig {
 				keys: vec![(
@@ -495,11 +494,10 @@ mod tests {
 		let storage = RuntimeGenesisConfig {
 			aura: pallet_aura::GenesisConfig {
 				authorities: vec![],
-				..Default::default()
 			},
 			grandpa: pallet_grandpa::GenesisConfig {
 				authorities: vec![],
-				..Default::default()
+				_config: Default::default(),
 			},
 			session: SessionConfig {
 				keys: vec![(

@@ -65,6 +65,25 @@ fn register_validator(who: u64) {
     }
 }
 
+fn fund_producer(who: u64) {
+    if Balances::free_balance(who) < 1_000 * UNIT {
+        let _ = Balances::deposit_creating(&who, 1_000 * UNIT);
+    }
+}
+
+fn register_producer(who: u64) {
+    fund_producer(who);
+    if crate::BlockProducers::<Test>::get(who).is_none() {
+        assert_ok!(Pouw::register_block_producer(RuntimeOrigin::signed(who)));
+    }
+}
+
+fn register_producers(ids: &[u64]) {
+    for who in ids {
+        register_producer(*who);
+    }
+}
+
 fn commit_and_reveal(miner: u64) {
     assert_ok!(Pouw::register_miner(
         RuntimeOrigin::signed(miner),
@@ -612,13 +631,12 @@ fn unfulfilled_paid_task_refunds_owner_after_epochs() {
 #[test]
 fn session_manager_selects_registered_bonded_validators() {
     new_test_ext().execute_with(|| {
-        register_validator(1);
-        register_validator(2);
+        register_producers(&[1, 2, 3, 4]);
         let selected = Pouw::session_validators();
-        assert_eq!(selected, vec![1, 2]);
+        assert_eq!(selected, vec![1, 2, 3, 4]);
         assert_eq!(
             <Pouw as SessionManager<u64>>::new_session(1),
-            Some(vec![1, 2])
+            Some(vec![1, 2, 3, 4])
         );
     });
 }
@@ -651,7 +669,8 @@ fn session_manager_excludes_unbonded_validators_after_bootstrap() {
         ));
         assert_eq!(Validators::<Test>::get(1).unwrap().bonded, 10 * UNIT);
         assert_eq!(Validators::<Test>::get(2).unwrap().bonded, 0);
-        assert_eq!(Pouw::session_validators(), vec![1]);
+        // Proof-validator bonds stay isolated from Aura/GRANDPA session selection.
+        assert!(Pouw::session_validators().is_empty());
     });
 }
 
@@ -665,7 +684,7 @@ fn equivocation_slash_jails_and_removes_validator_from_rotation() {
         assert!(SlashedValidators::<Test>::get(1));
         assert!(JailedValidators::<Test>::get(1));
         assert!(!Validators::<Test>::get(1).unwrap().active);
-        assert_eq!(Pouw::session_validators(), vec![2]);
+        assert!(Pouw::session_validators().is_empty());
         assert_noop!(
             Pouw::verify_canary(RuntimeOrigin::signed(1), honest_canary_gradient()),
             Error::<Test>::ValidatorSlashed
@@ -688,7 +707,8 @@ fn canary_liveness_jails_session_validators_that_skip_the_honeypot() {
         settle_round();
         assert!(!JailedValidators::<Test>::get(1));
         assert!(JailedValidators::<Test>::get(2));
-        assert_eq!(Pouw::session_validators(), vec![1]);
+        // Proof-validator jailing does not rewrite the block-producer set.
+        assert!(Pouw::eligible_block_producers().is_empty());
     });
 }
 
@@ -784,20 +804,18 @@ fn session_manager_returns_none_instead_of_empty_vec_when_no_authority_remains()
 #[test]
 fn jailed_validator_is_removed_on_the_next_session_plan() {
     new_test_ext().execute_with(|| {
-        register_validator(1);
-        register_validator(2);
-        assert_eq!(Pouw::session_validators(), vec![1, 2]);
-        Pouw::slash_equivocating_validator(&1);
+        register_producers(&[1, 2, 3, 4, 5]);
+        assert_eq!(Pouw::session_validators(), vec![1, 2, 3, 4, 5]);
+        assert_ok!(Pouw::unregister_block_producer(RuntimeOrigin::signed(1)));
         assert_eq!(
             <Pouw as SessionManager<u64>>::new_session(4),
-            Some(vec![2])
+            Some(vec![2, 3, 4, 5])
         );
-        let canary = Canary::<Test>::get().expect("canary");
-        register_validator(3);
-        assert_ok!(Pouw::verify_canary(
-            RuntimeOrigin::signed(3),
-            canary.gradient
-        ));
+        // Dropping below the quorum of 4 returns the fallback authority, never an empty set.
+        GenesisAuthorities::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![2]).unwrap(),
+        );
+        assert_ok!(Pouw::unregister_block_producer(RuntimeOrigin::signed(5)));
         assert_eq!(
             <Pouw as SessionManager<u64>>::new_session(5),
             Some(vec![2])
@@ -1442,6 +1460,254 @@ fn v21_call_index_order_keeps_unregister_validator_last() {
         );
         assert_eq!(Call::<Test>::unregister_miner {}.get_call_index(), 2);
         assert_eq!(Call::<Test>::unregister_validator {}.get_call_index(), 13);
+        assert_eq!(Call::<Test>::register_block_producer {}.get_call_index(), 14);
+        assert_eq!(Call::<Test>::unregister_block_producer {}.get_call_index(), 15);
+        assert_eq!(
+            Call::<Test>::withdraw_block_producer_bond {}.get_call_index(),
+            16
+        );
+    });
+}
+
+#[test]
+fn v22_call_index_order_appends_block_producer_calls() {
+    new_test_ext().execute_with(|| {
+        assert_eq!(
+            Call::<Test>::register_miner {
+                tier: VramTier::Tier1
+            }
+            .get_call_index(),
+            0
+        );
+        assert_eq!(Call::<Test>::open_miner_account { who: 1 }.get_call_index(), 10);
+        assert_eq!(Call::<Test>::verify_canary { gradient: gradient() }.get_call_index(), 11);
+        assert_eq!(Call::<Test>::register_validator {}.get_call_index(), 12);
+        assert_eq!(Call::<Test>::unregister_validator {}.get_call_index(), 13);
+        assert_eq!(Call::<Test>::register_block_producer {}.get_call_index(), 14);
+        assert_eq!(Call::<Test>::unregister_block_producer {}.get_call_index(), 15);
+        assert_eq!(
+            Call::<Test>::withdraw_block_producer_bond {}.get_call_index(),
+            16
+        );
+    });
+}
+
+#[test]
+fn v22_quorum_sizing_keeps_fallback_until_four_producers() {
+    new_test_ext().execute_with(|| {
+        GenesisAuthorities::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![99]).unwrap(),
+        );
+        for count in 0..=3u64 {
+            if count > 0 {
+                register_producer(count);
+            }
+            assert_eq!(Pouw::eligible_block_producers().len() as u64, count);
+            assert_eq!(Pouw::session_validators(), vec![99]);
+        }
+        register_producer(4);
+        assert_eq!(Pouw::session_validators(), vec![1, 2, 3, 4]);
+    });
+}
+
+#[test]
+fn v22_quorum_activates_all_producers_up_to_twenty_and_samples_above() {
+    new_test_ext().execute_with(|| {
+        let twenty: Vec<u64> = (1..=20).collect();
+        register_producers(&twenty);
+        assert_eq!(Pouw::session_validators(), twenty);
+
+        register_producer(21);
+        register_producer(22);
+        register_producer(23);
+        register_producer(24);
+        register_producer(25);
+        let selected = Pouw::session_validators();
+        assert_eq!(selected.len(), 20);
+        let mut uniq = selected.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 20);
+
+        for who in 26..=100 {
+            register_producer(who);
+        }
+        let selected_100 = Pouw::session_validators();
+        assert_eq!(selected_100.len(), 20);
+    });
+}
+
+#[test]
+fn v22_shuffle_is_deterministic_and_accepts_zero_entropy() {
+    new_test_ext().execute_with(|| {
+        let candidates: Vec<u64> = (1..=25).collect();
+        let first = Pouw::select_active_producers(candidates.clone(), 7, Default::default());
+        let second = Pouw::select_active_producers(candidates.clone(), 7, Default::default());
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 20);
+
+        crate::RoundProofEntropy::<Test>::put(sp_core::H256::from([9u8; 32]));
+        register_producers(&candidates);
+        let planned = <Pouw as SessionManager<u64>>::new_session(3).expect("plan");
+        assert_eq!(planned.len(), 20);
+        assert_eq!(crate::RoundProofEntropy::<Test>::get(), [0u8; 32].into());
+    });
+}
+
+#[test]
+fn v22_verified_proof_mixes_entropy_but_unverified_reveal_does_not() {
+    new_test_ext().execute_with(|| {
+        register_validator(2);
+        commit_and_reveal(1);
+        assert_eq!(crate::RoundProofEntropy::<Test>::get(), [0u8; 32].into());
+        assert_ok!(Pouw::verify_proof(
+            RuntimeOrigin::signed(2),
+            1,
+            gradient()
+        ));
+        assert_ne!(crate::RoundProofEntropy::<Test>::get(), [0u8; 32].into());
+    });
+}
+
+#[test]
+fn v22_reward_split_pays_half_percent_author_and_half_percent_maintenance() {
+    new_test_ext().execute_with(|| {
+        commit_and_reveal(1);
+        register_validator(2);
+        assert_ok!(Pouw::verify_proof(
+            RuntimeOrigin::signed(2),
+            1,
+            gradient()
+        ));
+        assert_ok!(Pouw::verify_canary(
+            RuntimeOrigin::signed(2),
+            honest_canary_gradient()
+        ));
+        Pouw::note_block_author(7);
+        Pouw::note_block_author(8);
+        let founder_before = Balances::free_balance(FOUNDER);
+        let author7_before = Balances::free_balance(7);
+        let author8_before = Balances::free_balance(8);
+        settle_round();
+        let founder_delta = Balances::free_balance(FOUNDER) - founder_before;
+        let author_delta =
+            (Balances::free_balance(7) - author7_before) + (Balances::free_balance(8) - author8_before);
+        // 1% of 100 BTAI = 1 BTAI, split into 0.5 / 0.5.
+        assert_eq!(founder_delta, UNIT / 2);
+        assert_eq!(author_delta, UNIT / 2);
+        assert_eq!(Balances::free_balance(1) - 10_000 * UNIT, 84 * UNIT);
+        assert_eq!(Balances::free_balance(2) - 10_000 * UNIT, 15 * UNIT);
+    });
+}
+
+#[test]
+fn v22_full_session_autochill_slashes_idle_start_producers_only() {
+    new_test_ext().execute_with(|| {
+        register_producers(&[1, 2, 3, 4]);
+        <Pouw as SessionManager<u64>>::start_session(1);
+        Pouw::note_block_author(1);
+        Pouw::note_block_author(2);
+        Pouw::note_block_author(3);
+        // Producer 4 authored nothing for the full multi-authority session.
+        let reserved_before = Balances::reserved_balance(4);
+        <Pouw as SessionManager<u64>>::end_session(1);
+        assert!(crate::ChilledProducers::<Test>::get(4));
+        assert_eq!(
+            reserved_before - Balances::reserved_balance(4),
+            5 * UNIT
+        );
+        assert!(!crate::ChilledProducers::<Test>::get(1));
+    });
+}
+
+#[test]
+fn v22_late_joiners_and_standby_producers_are_never_slashed() {
+    new_test_ext().execute_with(|| {
+        GenesisAuthorities::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![99]).unwrap(),
+        );
+        register_producers(&[1, 2, 3]);
+        <Pouw as SessionManager<u64>>::start_session(1);
+        <Pouw as SessionManager<u64>>::end_session(1);
+        assert!(!crate::ChilledProducers::<Test>::get(1));
+        assert_eq!(Balances::reserved_balance(1), 500 * UNIT);
+
+        register_producer(4);
+        <Pouw as SessionManager<u64>>::start_session(2);
+        register_producer(5);
+        Pouw::note_block_author(1);
+        Pouw::note_block_author(2);
+        Pouw::note_block_author(3);
+        Pouw::note_block_author(4);
+        <Pouw as SessionManager<u64>>::end_session(2);
+        assert!(!crate::ChilledProducers::<Test>::get(5));
+        assert_eq!(Balances::reserved_balance(5), 500 * UNIT);
+    });
+}
+
+#[test]
+fn v22_unbonding_requires_two_sessions_and_exit_from_active_set() {
+    new_test_ext().execute_with(|| {
+        register_producers(&[1, 2, 3, 4]);
+        crate::ActiveSessionProducers::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![1, 2, 3, 4]).unwrap(),
+        );
+        assert_ok!(Pouw::unregister_block_producer(RuntimeOrigin::signed(1)));
+        assert_noop!(
+            Pouw::withdraw_block_producer_bond(RuntimeOrigin::signed(1)),
+            Error::<Test>::UnbondingNotReady
+        );
+        crate::mock::set_mock_session_index(2);
+        assert_noop!(
+            Pouw::withdraw_block_producer_bond(RuntimeOrigin::signed(1)),
+            Error::<Test>::ProducerStillActive
+        );
+        crate::ActiveSessionProducers::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![2, 3, 4]).unwrap(),
+        );
+        assert_ok!(Pouw::withdraw_block_producer_bond(RuntimeOrigin::signed(1)));
+        assert_eq!(Balances::reserved_balance(1), 0);
+    });
+}
+
+#[test]
+fn v22_migration_captures_fallback_and_is_idempotent() {
+    new_test_ext().execute_with(|| {
+        crate::FallbackAuthority::<Test>::kill();
+        GenesisAuthorities::<Test>::put(
+            frame_support::BoundedVec::try_from(vec![42]).unwrap(),
+        );
+        frame_support::traits::StorageVersion::new(4).put::<Pouw>();
+        Pouw::on_runtime_upgrade();
+        let captured = crate::FallbackAuthority::<Test>::get().expect("fallback");
+        assert_eq!(captured.account, 42);
+        assert_eq!(Pouw::session_validators(), vec![42]);
+        Pouw::on_runtime_upgrade();
+        assert_eq!(
+            crate::FallbackAuthority::<Test>::get().unwrap().account,
+            42
+        );
+        assert_eq!(Pouw::on_chain_storage_version(), STORAGE_VERSION);
+    });
+}
+
+#[test]
+fn v22_register_producer_requires_bond_and_is_isolated_from_miner_validator() {
+    new_test_ext().execute_with(|| {
+        register_validator(1);
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(1),
+            VramTier::Tier1
+        ));
+        fund_producer(1);
+        assert_ok!(Pouw::register_block_producer(RuntimeOrigin::signed(1)));
+        assert_eq!(Balances::reserved_balance(1), 500 * UNIT);
+        assert!(Validators::<Test>::get(1).is_some());
+        assert!(Miners::<Test>::get(1).is_some());
+        assert_eq!(
+            crate::BlockProducers::<Test>::get(1).unwrap().bonded,
+            500 * UNIT
+        );
     });
 }
 

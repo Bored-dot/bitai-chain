@@ -157,7 +157,7 @@ metadata-hash = ["substrate-wasm-builder/metadata-hash"]
 # for an on-chain release.
 on-chain-release-build = ["metadata-hash", "sp-api/disable-logging"]
 
-# Rebuild the v2.1 runtime while still reporting live mainnet specVersion 106.
+# Rebuild the v2.2 runtime while still reporting live mainnet specVersion 106.
 # Substrate WASM overrides only apply when the blob spec matches the on-chain spec.
 live-compat-spec = []
 

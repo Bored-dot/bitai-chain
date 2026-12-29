@@ -12,7 +12,7 @@ fn build_canonical_wasm() {
 
 /// Live mainnet still reports specVersion 106. Substrate WASM overrides only
 /// replace an on-chain runtime when the override blob reports that same spec.
-/// Build a second v2.1 blob that keeps the live spec so existing databases
+/// Build a second v2.2 blob that keeps the live spec so existing databases
 /// execute the upgraded rules without a manual `--wasm-runtime-overrides` flag.
 #[cfg(feature = "std")]
 fn build_live_compat_wasm() {

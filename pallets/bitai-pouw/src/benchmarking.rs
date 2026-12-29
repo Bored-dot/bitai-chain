@@ -52,6 +52,30 @@ mod benchmarks {
     }
 
     #[benchmark]
+    fn register_block_producer() {
+        let caller: T::AccountId = whitelisted_caller();
+        #[extrinsic_call]
+        register_block_producer(RawOrigin::Signed(caller));
+    }
+
+    #[benchmark]
+    fn unregister_block_producer() {
+        let caller: T::AccountId = whitelisted_caller();
+        let _ = Pallet::<T>::register_block_producer(RawOrigin::Signed(caller.clone()).into());
+        #[extrinsic_call]
+        unregister_block_producer(RawOrigin::Signed(caller));
+    }
+
+    #[benchmark]
+    fn withdraw_block_producer_bond() {
+        let caller: T::AccountId = whitelisted_caller();
+        let _ = Pallet::<T>::register_block_producer(RawOrigin::Signed(caller.clone()).into());
+        let _ = Pallet::<T>::unregister_block_producer(RawOrigin::Signed(caller.clone()).into());
+        #[extrinsic_call]
+        withdraw_block_producer_bond(RawOrigin::Signed(caller));
+    }
+
+    #[benchmark]
     fn submit_task() {
         let caller: T::AccountId = whitelisted_caller();
         let model: Cid<T> = b"bafy-model".to_vec().try_into().unwrap();

@@ -27,6 +27,7 @@ set "PYTHON_EXE="
 set "HAS_NVIDIA=0"
 set "CHECK_ONLY=0"
 set "FULL_NODE_MODE=0"
+set "BLOCK_PRODUCER_MODE=0"
 set "NODE_BIN="
 set "NODE_CACHE_DIR=%USERPROFILE%\.cache\bitai-node"
 set "NODE_DATA_DIR=%USERPROFILE%\.local\share\bitai-node"
@@ -282,31 +283,51 @@ echo       Uses the public wss:// endpoint immediately (zero chain sync wait).
 echo   [2] Full Node (Decentralized P2P Node)
 echo       Starts bitai-node locally with --sync full against the EU bootnode
 echo       and mines against %LOCAL_URL%.
+echo   [3] Full Node + Block Producer
+echo       Starts the local node with --validator and --rpc-methods unsafe,
+echo       waits until isSyncing is false, then registers as a block producer.
 set "MODE_CHOICE="
 set /p "MODE_CHOICE=Choice [1]: "
 if "%MODE_CHOICE%"=="" set "MODE_CHOICE=1"
 if "%MODE_CHOICE%"=="1" (
   set "FULL_NODE_MODE=0"
+  set "BLOCK_PRODUCER_MODE=0"
   set "RPC_URL=%PUBLIC_URL%"
 )
 if "%MODE_CHOICE%"=="2" (
   set "FULL_NODE_MODE=1"
+  set "BLOCK_PRODUCER_MODE=0"
+  set "RPC_URL=%LOCAL_URL%"
+)
+if "%MODE_CHOICE%"=="3" (
+  set "FULL_NODE_MODE=1"
+  set "BLOCK_PRODUCER_MODE=1"
   set "RPC_URL=%LOCAL_URL%"
 )
 if /I "%MODE_CHOICE%"=="full" (
   set "FULL_NODE_MODE=1"
+  set "BLOCK_PRODUCER_MODE=0"
+  set "RPC_URL=%LOCAL_URL%"
+)
+if /I "%MODE_CHOICE%"=="producer" (
+  set "FULL_NODE_MODE=1"
+  set "BLOCK_PRODUCER_MODE=1"
   set "RPC_URL=%LOCAL_URL%"
 )
 if /I "%MODE_CHOICE%"=="fast" (
   set "FULL_NODE_MODE=0"
+  set "BLOCK_PRODUCER_MODE=0"
   set "RPC_URL=%PUBLIC_URL%"
 )
-if not "%MODE_CHOICE%"=="1" if not "%MODE_CHOICE%"=="2" if /I not "%MODE_CHOICE%"=="full" if /I not "%MODE_CHOICE%"=="fast" (
+if not "%MODE_CHOICE%"=="1" if not "%MODE_CHOICE%"=="2" if not "%MODE_CHOICE%"=="3" if /I not "%MODE_CHOICE%"=="full" if /I not "%MODE_CHOICE%"=="producer" if /I not "%MODE_CHOICE%"=="fast" (
   echo Unknown choice '%MODE_CHOICE%'. Using Fast Start.
   set "FULL_NODE_MODE=0"
+  set "BLOCK_PRODUCER_MODE=0"
   set "RPC_URL=%PUBLIC_URL%"
 )
-if "%FULL_NODE_MODE%"=="1" (
+if "%BLOCK_PRODUCER_MODE%"=="1" (
+  echo Mode    Full Node + Block Producer
+) else if "%FULL_NODE_MODE%"=="1" (
   echo Mode    Full Node
 ) else (
   echo Mode    Fast Start
@@ -434,6 +455,19 @@ echo.
 call :rpc_reachable
 if not errorlevel 1 (
   echo Local node is reachable at %LOCAL_URL%
+  if "%BLOCK_PRODUCER_MODE%"=="1" (
+    "%VENV_PY%" -c "import json,sys,urllib.request; req=urllib.request.Request('http://127.0.0.1:9944', data=json.dumps({'id':1,'jsonrpc':'2.0','method':'author_hasSessionKeys','params':['0x'+'00'*64]}).encode(), headers={'Content-Type':'application/json'});
+try:
+    payload=json.loads(urllib.request.urlopen(req, timeout=5).read().decode())
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(payload, dict) and 'result' in payload else 1)"
+    if errorlevel 1 (
+      echo Option 3 needs a local validator node with --validator and --rpc-methods unsafe.
+      echo Stop the existing node on 127.0.0.1:9944, then rerun and choose [3].
+      exit /b 1
+    )
+  )
   exit /b 0
 )
 call :node_pid_running
@@ -479,8 +513,13 @@ echo RPC port     9944
 echo Sync         --sync full
 echo Bootnode     %BOOTNODE%
 echo Peers        --in-peers 50 --out-peers 50
+if "%BLOCK_PRODUCER_MODE%"=="1" echo Role         --validator --rpc-methods unsafe
 echo Node log     %NODE_LOG%
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:NODE_BIN -ArgumentList @('--base-path',$env:NODE_DATA_DIR,'--chain','mainnet','--port','30333','--rpc-port','9944','--sync','full','--bootnodes',$env:BOOTNODE,'--in-peers','50','--out-peers','50') -RedirectStandardOutput $env:NODE_LOG -RedirectStandardError $env:NODE_ERR_LOG -WindowStyle Hidden -PassThru | ForEach-Object { $_.Id } | Set-Content -Encoding ascii $env:NODE_PID_FILE"
+if "%BLOCK_PRODUCER_MODE%"=="1" (
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:NODE_BIN -ArgumentList @('--base-path',$env:NODE_DATA_DIR,'--chain','mainnet','--validator','--port','30333','--rpc-port','9944','--rpc-methods','unsafe','--sync','full','--bootnodes',$env:BOOTNODE,'--in-peers','50','--out-peers','50') -RedirectStandardOutput $env:NODE_LOG -RedirectStandardError $env:NODE_ERR_LOG -WindowStyle Hidden -PassThru | ForEach-Object { $_.Id } | Set-Content -Encoding ascii $env:NODE_PID_FILE"
+) else (
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath $env:NODE_BIN -ArgumentList @('--base-path',$env:NODE_DATA_DIR,'--chain','mainnet','--port','30333','--rpc-port','9944','--sync','full','--bootnodes',$env:BOOTNODE,'--in-peers','50','--out-peers','50') -RedirectStandardOutput $env:NODE_LOG -RedirectStandardError $env:NODE_ERR_LOG -WindowStyle Hidden -PassThru | ForEach-Object { $_.Id } | Set-Content -Encoding ascii $env:NODE_PID_FILE"
+)
 if errorlevel 1 (
   echo Could not start the local bitAI node.
   exit /b 1
@@ -526,7 +565,11 @@ set "BITAI_WALLET_FILE=%WALLET_PATH%"
 set "BITAI_URL=%RPC_URL%"
 set "BITAI_ROLE=%ROLE%"
 pushd "%MINER_DIR%"
-"%VENV_PY%" miner.py --url %RPC_URL% --role %ROLE%
+if "%BLOCK_PRODUCER_MODE%"=="1" (
+  "%VENV_PY%" miner.py --url %RPC_URL% --role %ROLE% --register-block-producer
+) else (
+  "%VENV_PY%" miner.py --url %RPC_URL% --role %ROLE%
+)
 set "MINER_RC=!ERRORLEVEL!"
 popd
 if not "%MINER_RC%"=="0" (

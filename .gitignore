@@ -8,6 +8,7 @@
 /miner-client/.wallet.env.tmp
 /miner-client/.validator.env
 /miner-client/.validator.env.tmp
+/miner-client/.session-keys.env
 .wallet.env*
 **/.wallet.env*
 .validator.env*

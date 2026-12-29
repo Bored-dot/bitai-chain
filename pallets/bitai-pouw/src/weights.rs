@@ -16,6 +16,9 @@ pub trait WeightInfo {
 	fn post_miner_bond() -> Weight;
 	fn unregister_miner() -> Weight;
 	fn unregister_validator() -> Weight;
+	fn register_block_producer() -> Weight;
+	fn unregister_block_producer() -> Weight;
+	fn withdraw_block_producer_bond() -> Weight;
 	fn submit_task() -> Weight;
 
 	fn close_task() -> Weight;
@@ -55,6 +58,21 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	fn unregister_validator() -> Weight {
 		Weight::from_parts(25_000_000, 4_000)
 			.saturating_add(T::DbWeight::get().reads(2_u64))
+			.saturating_add(T::DbWeight::get().writes(2_u64))
+	}
+	fn register_block_producer() -> Weight {
+		Weight::from_parts(30_000_000, 4_000)
+			.saturating_add(T::DbWeight::get().reads(4_u64))
+			.saturating_add(T::DbWeight::get().writes(3_u64))
+	}
+	fn unregister_block_producer() -> Weight {
+		Weight::from_parts(25_000_000, 4_000)
+			.saturating_add(T::DbWeight::get().reads(3_u64))
+			.saturating_add(T::DbWeight::get().writes(3_u64))
+	}
+	fn withdraw_block_producer_bond() -> Weight {
+		Weight::from_parts(25_000_000, 4_000)
+			.saturating_add(T::DbWeight::get().reads(3_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
 	fn submit_task() -> Weight {
@@ -133,6 +151,21 @@ impl WeightInfo for () {
 	fn unregister_validator() -> Weight {
 		Weight::from_parts(25_000_000, 4_000)
 			.saturating_add(RocksDbWeight::get().reads(2_u64))
+			.saturating_add(RocksDbWeight::get().writes(2_u64))
+	}
+	fn register_block_producer() -> Weight {
+		Weight::from_parts(30_000_000, 4_000)
+			.saturating_add(RocksDbWeight::get().reads(4_u64))
+			.saturating_add(RocksDbWeight::get().writes(3_u64))
+	}
+	fn unregister_block_producer() -> Weight {
+		Weight::from_parts(25_000_000, 4_000)
+			.saturating_add(RocksDbWeight::get().reads(3_u64))
+			.saturating_add(RocksDbWeight::get().writes(3_u64))
+	}
+	fn withdraw_block_producer_bond() -> Weight {
+		Weight::from_parts(25_000_000, 4_000)
+			.saturating_add(RocksDbWeight::get().reads(3_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
 	fn submit_task() -> Weight {

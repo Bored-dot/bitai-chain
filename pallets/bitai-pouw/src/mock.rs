@@ -4,6 +4,31 @@ use frame_support::{
     traits::{ConstU128, ConstU32, ConstU64},
 };
 use sp_runtime::BuildStorage;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static MOCK_SESSION_INDEX: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_mock_session_index(index: u32) {
+    MOCK_SESSION_INDEX.store(index, Ordering::SeqCst);
+}
+
+pub struct MockConsensusBridge;
+impl pallet_bitai_pouw::ConsensusBridge<u64> for MockConsensusBridge {
+    fn snapshot_live_authorities() -> Option<(u64, [u8; 32], [u8; 32])> {
+        crate::FallbackAuthority::<Test>::get().map(|record| (record.account, record.aura, record.grandpa))
+    }
+    fn seed_session_if_empty(
+        _account: &u64,
+        _aura: [u8; 32],
+        _grandpa: [u8; 32],
+        session_index: u32,
+    ) {
+        set_mock_session_index(session_index);
+    }
+    fn current_session_index() -> u32 {
+        MOCK_SESSION_INDEX.load(Ordering::SeqCst)
+    }
+}
 
 type Block = frame_system::mocking::MockBlock<Test>;
 
@@ -58,6 +83,8 @@ parameter_types! {
     pub const InitialRoundReward: u128 = 100 * UNIT;
     pub const MinerBond: u128 = 1_000 * UNIT;
     pub const ValidatorBond: u128 = 10 * UNIT;
+    pub const BlockProducerBond: u128 = 500 * UNIT;
+    pub const ProducerLivenessSlash: u128 = 5 * UNIT;
     pub const InitialDifficulty: u64 = 100;
 }
 
@@ -72,6 +99,12 @@ impl pallet_bitai_pouw::Config for Test {
     type BootstrapBlocks = ConstU64<10_000>;
     type MinerBond = MinerBond;
     type ValidatorBond = ValidatorBond;
+    type BlockProducerBond = BlockProducerBond;
+    type ProducerLivenessSlash = ProducerLivenessSlash;
+    type MinMultiAuthorityQuorum = ConstU32<4>;
+    type MaxActiveBlockProducers = ConstU32<20>;
+    type MaxRegisteredBlockProducers = ConstU32<4096>;
+    type ProducerUnbondingSessions = ConstU32<2>;
     type HalvingIntervalRounds = ConstU64<210_000>;
     type MaxMinerSlots = ConstU32<4096>;
     type MaxActiveMiners = ConstU32<4096>;
@@ -92,6 +125,7 @@ impl pallet_bitai_pouw::Config for Test {
     type MaxTaskEpochs = ConstU32<50>;
     type MaxSessionValidators = ConstU32<32>;
     type SessionKeyOwner = ();
+    type ConsensusBridge = MockConsensusBridge;
     type WeightInfo = ();
 }
 
@@ -110,6 +144,9 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
         .unwrap();
 
     let mut ext = sp_io::TestExternalities::new(storage);
-    ext.execute_with(|| System::set_block_number(1));
+    ext.execute_with(|| {
+        System::set_block_number(1);
+        set_mock_session_index(0);
+    });
     ext
 }
