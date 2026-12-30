@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./website/assets/bitai-logo.svg" alt="bitAI (BTAI) logo" width="128" height="128" />
+  <img src="./logo.png" alt="bitAI (BTAI) logo" width="128" height="128" />
 </p>
 
 # bitAI (BTAI)
