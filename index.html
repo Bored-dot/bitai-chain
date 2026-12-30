@@ -207,53 +207,39 @@
   <header class="sticky top-0 z-20 border-b border-white/10 bg-ink/75 backdrop-blur-xl">
     <div class="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3 px-5 py-4">
       <a href="#top" class="flex shrink-0 items-center gap-3">
-        <svg class="btai-logo h-10 w-10" viewBox="0 0 256 256" width="40" height="40" role="img" aria-label="bitAI logo">
+        <svg class="btai-logo h-10 w-10" viewBox="0 0 64 64" width="40" height="40" fill="none" role="img" aria-label="bitAI logo">
           <defs>
-            <linearGradient id="navFill" x1="8%" y1="92%" x2="94%" y2="10%">
+            <linearGradient id="navBitaiBorderGrad" x1="6" y1="58" x2="58" y2="6" gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color="#00F5D4"/>
-              <stop offset="48%" stop-color="#3B82F6"/>
+              <stop offset="50%" stop-color="#3B82F6"/>
               <stop offset="100%" stop-color="#8B5CF6"/>
             </linearGradient>
-            <linearGradient id="navTop" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#C9FFF6"/>
-              <stop offset="100%" stop-color="#3B82F6"/>
+            <linearGradient id="navCubeTopMain" x1="16" y1="18" x2="48" y2="34" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#7CFFF2"/>
+              <stop offset="100%" stop-color="#00F5D4"/>
             </linearGradient>
-            <linearGradient id="navLeft" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stop-color="#00F5D4"/>
+            <linearGradient id="navCubeLeftMain" x1="16" y1="26" x2="32" y2="54" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#3B82F6"/>
               <stop offset="100%" stop-color="#1D4ED8"/>
             </linearGradient>
-            <linearGradient id="navRight" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#60A5FA"/>
-              <stop offset="100%" stop-color="#7C3AED"/>
+            <linearGradient id="navCubeRightMain" x1="32" y1="26" x2="48" y2="54" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#8B5CF6"/>
+              <stop offset="100%" stop-color="#5B21B6"/>
             </linearGradient>
-            <clipPath id="navBadgeClip">
-              <rect x="10" y="10" width="236" height="236" rx="52"/>
-            </clipPath>
           </defs>
-          <rect x="10" y="10" width="236" height="236" rx="52" fill="#060913"/>
-          <rect x="14" y="14" width="228" height="228" rx="48" fill="none" stroke="url(#navFill)" stroke-width="8"/>
-          <g clip-path="url(#navBadgeClip)">
-            <g transform="translate(108 44)" stroke="#E8FFFB" stroke-width="1.1" stroke-linejoin="round">
-              <polygon points="0,-12 12,-6 0,0 -12,-6" fill="url(#navTop)"/>
-              <polygon points="-12,-6 0,0 0,12 -12,6" fill="url(#navLeft)"/>
-              <polygon points="12,-6 0,0 0,12 12,6" fill="url(#navRight)"/>
-            </g>
-            <g transform="translate(168 36)" stroke="#E8FFFB" stroke-width="1.1" stroke-linejoin="round">
-              <polygon points="0,-11 11,-5.5 0,0 -11,-5.5" fill="url(#navTop)"/>
-              <polygon points="-11,-5.5 0,0 0,11 -11,5.5" fill="url(#navLeft)"/>
-              <polygon points="11,-5.5 0,0 0,11 11,5.5" fill="url(#navRight)"/>
-            </g>
-            <g transform="translate(138 80)" stroke="#F4FFFD" stroke-width="1.25" stroke-linejoin="round">
-              <polygon points="0,-18 18,-9 0,0 -18,-9" fill="url(#navTop)"/>
-              <polygon points="-18,-9 0,0 0,18 -18,9" fill="url(#navLeft)"/>
-              <polygon points="18,-9 0,0 0,18 18,9" fill="url(#navRight)"/>
-            </g>
-            <g fill="url(#navFill)">
-              <path d="M36 210c-6-6-6-16 2-22l18-24c4-6 6-14 6-22v-6c0-8 6-14 14-14h8c6 0 10 4 10 10v8c0 6-2 12-6 16l-10 12c-4 6-6 14-6 22v4c0 8-6 14-14 14H46c-6 0-10-4-10-8z"/>
-              <path d="M58 152c8-12 22-18 38-16 16 2 30 10 46 12 12 2 22-2 30-10l8 18c4 10 2 22-6 30-10 10-26 16-44 16H96c-26 0-46-16-46-38v-4c0-4 2-6 8-8z"/>
-              <path d="M68 146c-4-10 2-22 12-26 10-4 18 2 20 12l4 18c2 8-4 16-12 16h-8c-8 0-14-8-16-20z"/>
-              <path d="M154 144c10-10 18-22 24-36 4-12 18-16 26-6 8 10 4 22-6 30-12 10-20 22-26 36-4 10-16 14-24 6-8-8-6-20 6-30z"/>
-            </g>
+          <rect x="2" y="2" width="60" height="60" rx="16" fill="#060913" stroke="url(#navBitaiBorderGrad)" stroke-width="2"/>
+          <polygon points="32,20 48,29 32,38 16,29" fill="url(#navCubeTopMain)"/>
+          <polygon points="16,29 32,38 32,56 16,47" fill="url(#navCubeLeftMain)"/>
+          <polygon points="48,29 32,38 32,56 48,47" fill="url(#navCubeRightMain)"/>
+          <g transform="translate(21, 13)">
+            <polygon points="0,-5 4.5,-2.4 0,0.2 -4.5,-2.4" fill="#67FFF0"/>
+            <polygon points="-4.5,-2.4 0,0.2 0,5.2 -4.5,2.6" fill="#3B82F6"/>
+            <polygon points="4.5,-2.4 0,0.2 0,5.2 4.5,2.6" fill="#7C3AED"/>
+          </g>
+          <g transform="translate(43, 13)">
+            <polygon points="0,-5 4.5,-2.4 0,0.2 -4.5,-2.4" fill="#67FFF0"/>
+            <polygon points="-4.5,-2.4 0,0.2 0,5.2 -4.5,2.6" fill="#3B82F6"/>
+            <polygon points="4.5,-2.4 0,0.2 0,5.2 4.5,2.6" fill="#7C3AED"/>
           </g>
         </svg>
         <span class="font-display text-lg font-bold tracking-tight">bitAI <span class="bg-gradient-to-r from-mint via-azure to-indigo bg-clip-text text-transparent">BTAI</span></span>
