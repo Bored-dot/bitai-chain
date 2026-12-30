@@ -209,9 +209,9 @@
       <a href="#top" class="flex shrink-0 items-center gap-3">
         <svg class="btai-logo h-10 w-10" viewBox="0 0 256 256" width="40" height="40" role="img" aria-label="bitAI logo">
           <defs>
-            <linearGradient id="navFill" x1="12%" y1="96%" x2="90%" y2="6%">
+            <linearGradient id="navFill" x1="8%" y1="92%" x2="94%" y2="10%">
               <stop offset="0%" stop-color="#00F5D4"/>
-              <stop offset="46%" stop-color="#3B82F6"/>
+              <stop offset="48%" stop-color="#3B82F6"/>
               <stop offset="100%" stop-color="#8B5CF6"/>
             </linearGradient>
             <linearGradient id="navTop" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -226,39 +226,39 @@
               <stop offset="0%" stop-color="#60A5FA"/>
               <stop offset="100%" stop-color="#7C3AED"/>
             </linearGradient>
+            <clipPath id="navBadgeClip">
+              <rect x="10" y="10" width="236" height="236" rx="52"/>
+            </clipPath>
           </defs>
-          <circle cx="128" cy="128" r="118" fill="#060913"/>
-          <circle cx="128" cy="128" r="115.5" fill="none" stroke="url(#navFill)" stroke-width="8"/>
-          <g transform="translate(92 52)">
-            <polygon points="0,-9 9,-4.5 0,0 -9,-4.5" fill="url(#navTop)"/>
-            <polygon points="-9,-4.5 0,0 0,9 -9,4.5" fill="url(#navLeft)"/>
-            <polygon points="9,-4.5 0,0 0,9 9,4.5" fill="url(#navRight)"/>
+          <rect x="10" y="10" width="236" height="236" rx="52" fill="#060913"/>
+          <rect x="14" y="14" width="228" height="228" rx="48" fill="none" stroke="url(#navFill)" stroke-width="8"/>
+          <g clip-path="url(#navBadgeClip)">
+            <g transform="translate(110 52)">
+              <polygon points="0,-13 13,-6.5 0,0 -13,-6.5" fill="url(#navTop)"/>
+              <polygon points="-13,-6.5 0,0 0,13 -13,6.5" fill="url(#navLeft)"/>
+              <polygon points="13,-6.5 0,0 0,13 13,6.5" fill="url(#navRight)"/>
+            </g>
+            <g transform="translate(168 40)">
+              <polygon points="0,-11 11,-5.5 0,0 -11,-5.5" fill="url(#navTop)"/>
+              <polygon points="-11,-5.5 0,0 0,11 -11,5.5" fill="url(#navLeft)"/>
+              <polygon points="11,-5.5 0,0 0,11 11,5.5" fill="url(#navRight)"/>
+            </g>
+            <g transform="translate(140 82)">
+              <polygon points="0,-16 16,-8 0,0 -16,-8" fill="url(#navTop)"/>
+              <polygon points="-16,-8 0,0 0,16 -16,8" fill="url(#navLeft)"/>
+              <polygon points="16,-8 0,0 0,16 16,8" fill="url(#navRight)"/>
+            </g>
+            <g fill="url(#navFill)">
+              <path d="M34 216c-6-4-8-16-2-24l14-26c6-12 16-18 30-16l24 4c10 2 16 10 14 20-2 8-10 12-18 12l-22 2c-12 2-18 12-20 22l-6 10c-2 8-8 10-14 6z"/>
+              <path d="M70 132c10-10 26-16 44-16h40c16 0 28 10 30 24l2 14c2 16-10 28-26 30H108c-22 0-40-14-40-34v-6c0-6 0-10 2-12z"/>
+              <rect x="90" y="106" width="44" height="17" rx="8.5" transform="rotate(-32 112 114.5)"/>
+              <rect x="144" y="124" width="76" height="17" rx="8.5" transform="rotate(-7 182 132.5)"/>
+              <rect x="146" y="145" width="84" height="17" rx="8.5"/>
+              <rect x="144" y="166" width="74" height="17" rx="8.5" transform="rotate(6 181 174.5)"/>
+              <rect x="138" y="187" width="58" height="16" rx="8" transform="rotate(11 167 195)"/>
+            </g>
+            <path d="M94 142c20-7 46-7 68 2" fill="none" stroke="#071018" stroke-opacity="0.28" stroke-width="3.2" stroke-linecap="round"/>
           </g>
-          <g transform="translate(168 42)">
-            <polygon points="0,-11 11,-5.5 0,0 -11,-5.5" fill="url(#navTop)"/>
-            <polygon points="-11,-5.5 0,0 0,11 -11,5.5" fill="url(#navLeft)"/>
-            <polygon points="11,-5.5 0,0 0,11 11,5.5" fill="url(#navRight)"/>
-          </g>
-          <g transform="translate(198 70)">
-            <polygon points="0,-7.5 7.5,-3.75 0,0 -7.5,-3.75" fill="url(#navTop)"/>
-            <polygon points="-7.5,-3.75 0,0 0,7.5 -7.5,3.75" fill="url(#navLeft)"/>
-            <polygon points="7.5,-3.75 0,0 0,7.5 7.5,3.75" fill="url(#navRight)"/>
-          </g>
-          <g transform="translate(128 86)">
-            <polygon points="0,-15 15,-7.5 0,0 -15,-7.5" fill="url(#navTop)"/>
-            <polygon points="-15,-7.5 0,0 0,15 -15,7.5" fill="url(#navLeft)"/>
-            <polygon points="15,-7.5 0,0 0,15 15,7.5" fill="url(#navRight)"/>
-          </g>
-          <g fill="url(#navFill)">
-            <rect x="84" y="112" width="15" height="42" rx="7.5"/>
-            <rect x="104" y="100" width="15" height="54" rx="7.5"/>
-            <rect x="124" y="94" width="15" height="60" rx="7.5"/>
-            <rect x="144" y="104" width="15" height="50" rx="7.5"/>
-            <rect x="160" y="132" width="30" height="14" rx="7" transform="rotate(32 175 139)"/>
-            <path d="M76 150c2-12 14-20 30-20h48c18 0 32 10 32 24v14c0 18-18 30-44 30h-28c-22 0-38-12-38-28v-20z"/>
-            <path d="M106 190h44l7 26H99z"/>
-          </g>
-          <path d="M94 160c14 10 54 10 72 0" fill="none" stroke="#071018" stroke-opacity="0.32" stroke-width="3.5" stroke-linecap="round"/>
         </svg>
         <span class="font-display text-lg font-bold tracking-tight">bitAI <span class="bg-gradient-to-r from-mint via-azure to-indigo bg-clip-text text-transparent">BTAI</span></span>
       </a>
