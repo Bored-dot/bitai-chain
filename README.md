@@ -4,7 +4,7 @@
 
 # bitAI (BTAI)
 
-Decentralized Layer-1 blockchain on the Polkadot SDK (Substrate) with **Proof of Useful Work** consensus. GPU and CPU miners train AI models, validators check proofs, and rewards are split according to Fair Launch rules.
+Decentralized Layer-1 blockchain on the Polkadot SDK (Substrate) with **Proof of Useful Work** consensus. Live **Mainnet v2.2.2** (`spec_version` 112, live-compat override `106`) lets GPU and CPU miners train AI models, proof validators check work, and Aura + GRANDPA producers rotate under a safe quorum.
 
 <p align="center">
   <a href="https://bitaichain.org"><img src="https://img.shields.io/badge/Live%20Explorer-bitAI-3dffb0?style=for-the-badge" alt="Live Explorer" /></a>
@@ -27,7 +27,8 @@ Decentralized Layer-1 blockchain on the Polkadot SDK (Substrate) with **Proof of
 
 Public mainnet RPC: `wss://rpc.bitaichain.org`  
 Local RPC: `ws://127.0.0.1:9944`  
-Chain ID: `bitai_mainnet` · Token: `BTAI` · Decimals: `12` · SS58 prefix: `42`
+Chain ID: `bitai_mainnet` · Token: `BTAI` · Decimals: `12` · SS58 prefix: `42`  
+Canonical runtime: `spec_version` **112** · Live-compat override: **106** · Round / session: **50** blocks
 
 ---
 
@@ -103,6 +104,7 @@ That is enough for a first session. `./start-miner.sh` creates a Python virtual 
 ```
 [1] Fast Start (Recommended — Connect to Public Mainnet RPC)
 [2] Full Node + Miner (Decentralized P2P Node)
+[3] Full Node + Block Producer
 ```
 
 Press **Enter** or choose `[1]` to mine immediately against the public RPC:
@@ -111,7 +113,7 @@ Press **Enter** or choose `[1]` to mine immediately against the public RPC:
 
 Non-interactive runs (`nohup`, pipes, CI) also default to `[1] Fast Start`.
 
-Choose `[2] Full Node + Miner` to download the prebuilt Linux x86_64 node from GitHub Releases, start a local P2P node, and mine against `ws://127.0.0.1:9944`. On Linux x86_64 this needs **no Rust compilation**. ARM64 machines such as a Raspberry Pi fall back to `cargo build --release` only if you pick `[2]` on that host.
+Choose `[2] Full Node + Miner` to download the prebuilt Linux x86_64 node from GitHub Releases, start a local P2P node, and mine against `ws://127.0.0.1:9944`. On Linux x86_64 this needs **no Rust compilation**. ARM64 machines such as a Raspberry Pi fall back to `cargo build --release` only if you pick `[2]` on that host. Choose `[3] Full Node + Block Producer` for the Aura + GRANDPA producer path described below.
 
 If you already run a local node, keep using the same script with a local RPC:
 
@@ -127,7 +129,7 @@ If you already run a local node, keep using the same script with a local RPC:
 4. Type `START` in capital letters after the phrase is saved.
 5. Mining and proof checks begin. The default role is `--role both`, so the client mines and validates automatically.
 
-Later runs reuse `miner-client/.wallet.env` and skip the recovery-phrase screen. Keep that file private. Never commit it to Git.
+Later runs reuse `miner-client/.wallet.env` and skip the recovery-phrase screen. Keep that file private. Never commit it to Git. The client loads the signing secret from `BITAI_SURI` or that wallet file. Prefer the environment variable so the mnemonic never appears on process argv.
 
 ### 4. Choose your reward role
 
@@ -137,7 +139,7 @@ Later runs reuse `miner-client/.wallet.env` and skip the recovery-phrase screen.
 | `./start-miner.sh --role miner` | Miner | **84%** of the round reward, split among verified miners |
 | `./start-miner.sh --role validator` | PoUW Validator | **15%** validator share |
 
-`miner.py` and `./start-miner.sh` default to `--role both`, so a new install mines and checks other miners' proofs out of the box. Pass `--role miner` or `--role validator` only if you want separate wallets for those jobs. If another validator already verified a proof, this client skips the duplicate `verify_proof` transaction. Aura + GRANDPA block production is a separate advanced step and is **not** required to mine or validate. See [Run a Full Node & Block Producer (v2.2)](#run-a-full-node--block-producer-v22) and choose Option `[3]`.
+`miner.py` and `./start-miner.sh` default to `--role both`, so a new install mines and checks other miners' proofs out of the box. Pass `--role miner` or `--role validator` only if you want separate wallets for those jobs. If another validator already verified a proof, this client skips the duplicate `verify_proof` transaction. After the 10,000-block bootstrap window, a proof validator reserves a **10 BTAI** `ValidatorBond`. Ordinary PC downtime does not jail a proof validator on v2.2.2; the client also submits a best-effort `unregister_validator` on shutdown. Aura + GRANDPA block production is a separate advanced step and is **not** required to mine or validate. See [Run a Full Node & Block Producer (v2.2.2)](#run-a-full-node--block-producer-v222) and choose Option `[3]`.
 
 ### 5. Choose GPU intensity
 
@@ -171,6 +173,30 @@ On an interactive terminal, live hotkeys work while the dashboard is running:
 
 Background, `nohup`, and other non-TTY sessions skip hotkeys and keep the selected `--intensity` mode.
 
+### Valid `miner.py` CLI flags
+
+```text
+--url / --rpc URL
+--suri SURI                  # prefer BITAI_SURI
+--role miner|validator|both  # default: both
+--intensity light|medium|high|auto
+--max-rounds N               # 0 = run indefinitely
+--log-level LEVEL
+--debug
+--no-dashboard
+--ensure-wallet
+--ensure-ipfs
+--dev
+--unregister-validator
+--re-register
+--register-block-producer
+--unregister-block-producer
+--withdraw-block-producer-bond
+--rotate-keys
+```
+
+`./start-miner.sh` accepts `--rpc` / `--url`, `--role`, `--intensity`, `--dev`, and `--suri`. Option `[1]`, `[2]`, and `[3]` are the launcher connection modes.
+
 ### Automatic downloadable trained `.safetensors` checkpoints
 
 When a round has no paid user task (`fallback=True`), miners and validators train the built-in Hugging Face `prajjwal1/bert-tiny` `.safetensors` model. The client downloads that checkpoint once, caches it at `~/.cache/bitai-ipfs/default_baseline_bert_tiny.safetensors`, and verifies the recorded SHA256 so every node starts from the same immutable weights. After each round, including these baseline rounds, the miner writes the updated weights to `~/.cache/bitai-ipfs/outputs/round_<round>_<account>.safetensors`, publishes them to IPFS, and deletes older local outputs so only the 10 most recent checkpoints remain on disk. `./start-miner.sh` installs and starts a local Kubo daemon when needed, so miners do not need a Pinata account. The proof then submits the real IPFS CID and the log prints `uploaded trained model to IPFS: <cid>`. If the first baseline download cannot complete because the machine is offline, training falls back to TinyMLP and mining continues.
@@ -183,7 +209,7 @@ PINATA_JWT=your_pinata_jwt_here
 
 ---
 
-## Run a Full Node & Block Producer (v2.2)
+## Run a Full Node & Block Producer (v2.2.2)
 
 This path is for operators who want a 24/7 Aura + GRANDPA producer. GPU mining is optional. The same launchers used for mining expose Option `[3] Full Node + Block Producer`.
 
@@ -238,11 +264,11 @@ Option 3 starts the local node with `--validator` and localhost-only `--rpc-meth
 3. Generates Aura + GRANDPA session keys locally with `author_rotateKeys`.
 4. Registers those keys and the producer bond on-chain to the operator's BTAI wallet.
 
-Keep unsafe RPC bound to `127.0.0.1`. Do not expose it on the public internet. Leave the node and launcher running 24/7.
+Keep unsafe RPC bound to `127.0.0.1`. Do not expose it on the public internet. Leave the node and launcher running 24/7. The local node applies its embedded v2.2.2 WASM runtime automatically, including the live-compat `spec_version` 106 blob. No `--wasm-override` flag is required.
 
 ### Rewards and quorum
 
-The **0.5%** block-author share is paid automatically to the registered BTAI wallet address when the round finalizes. Multi-producer rotation becomes active once **>= 4** producers join the quorum. From 4 to 20 eligible producers, every eligible node authors. Above 20 registered producers, each 50-block session rotates 20 randomly selected nodes.
+The **0.5%** block-author share is paid automatically to the registered BTAI wallet address when the round settles. Multi-producer rotation becomes active once **4** eligible producers join the quorum (`MinMultiAuthorityQuorum = 4`). After that, the set stays multi-authority until eligible producers drop **below 3** (`MultiAuthorityExitQuorum = 3`). Below quorum, the captured `FallbackAuthority` keeps Aura + GRANDPA producing. From 4 to 20 eligible producers, every eligible node authors. Above 20 eligible producers, each 50-block session selects 20 nodes with a deterministic partial Fisher-Yates shuffle seeded from the historical block hash at `now - 5`, `RoundProofEntropy`, and the session index.
 
 ### Unbonding
 
@@ -295,7 +321,7 @@ How to add the wallet:
 1. Install [SubWallet](https://www.subwallet.app/) or open [Polkadot.js Apps](https://polkadot.js.org/apps/).
 2. Add a custom network with the table above.
 3. Import the same 12-word recovery phrase that `./start-miner.sh` created, or create a new account and use that phrase with the miner.
-4. The miner needs the mnemonic / seed to sign. A public `5...` address alone cannot mine.
+4. The miner needs the mnemonic / seed to sign. A public `5...` address alone cannot mine. Load that secret from `BITAI_SURI` or `miner-client/.wallet.env`.
 
 **Coinbase maturity:** newly mined BTAI mature for **100 blocks** before they can be spent. A balance can appear as immature until that window finishes.
 
@@ -307,21 +333,22 @@ Local node RPC, if you run one yourself: `ws://127.0.0.1:9944`.
 
 - **0 pre-mine.** Genesis starts with 0 BTAI in circulation. Tokens are created only as round rewards.
 - **100,000,000 BTAI** maximum supply, 12 decimals, locked in the runtime.
-- Reward split for each AI round (50 blocks): **84% miners / 15% validators / 1% founder**.
-- Initial reward: 100 BTAI per round, then a halving every 210,000 rounds.
+- Reward split for each AI round (50 blocks): **84% GPU miners / 15% GPU proof validators / 0.5% block authors / 0.5% network maintenance**.
+- Initial reward: 100 BTAI per round, then a smooth interpolation toward each halving every 210,000 rounds, capped at 100,000,000 BTAI.
 - Mainnet genesis has no `sudo` key.
 - Genesis block #0 inscribes the immutable NYT timestamp proof:
   `NYT 22/Dec/2026: U.S. Seizes Second Oil Tanker Off Venezuela`
-- For the first 10,000 blocks, miners do not need a bond. After that, `MinerBond` is 1,000 BTAI.
+- For the first 10,000 blocks, miners do not need a bond. After that, the staged miner bond is **1 BTAI** for 0–99 miners, **100 BTAI** for 100–2,047 miners, and **1,000 BTAI** from 2,048 miners.
+- Proof validators post a **10 BTAI** `ValidatorBond`. Block producers post a **500 BTAI** `BlockProducerBond`.
 - New tokens mature for 100 blocks before they can be spent.
 
 ---
 
 ## Optional: Running a Full Node & Permissionless Validator Rotation
 
-This section is for node operators. Mining from the Quick Start above does **not** require it. The v2.2 producer path is Option `[3]` in the launchers; see [Run a Full Node & Block Producer (v2.2)](#run-a-full-node--block-producer-v22).
+This section is for node operators. Mining from the Quick Start above does **not** require it. The v2.2.2 producer path is Option `[3]` in the launchers; see [Run a Full Node & Block Producer (v2.2.2)](#run-a-full-node--block-producer-v222).
 
-Anyone can run a verifying **Full Node**. No BTAI stake and no permission are required to download, sync, and verify blocks.
+Anyone can run a verifying **Full Node**. No BTAI stake and no permission are required to download, sync, and verify blocks. A stock `bitai-node --chain mainnet` defaults to `--state-pruning 256` and `--sync warp`, and it writes the embedded v2.2.2 WASM override, including the live-compat blob that still reports `spec_version` 106.
 
 Live EU public bootnode:
 
@@ -405,7 +432,7 @@ Block production is permissionless. After you register, set session keys, and sa
 Keep `--rpc-methods unsafe` bound to localhost. Do not expose it on the public internet.
 
 ```sh
-./target/release/solochain-template-node \
+./target/release/bitai-node \
   --chain mainnet \
   --base-path ~/.local/share/bitai-node \
   --name bitai-validator-1 \
@@ -418,9 +445,8 @@ Keep `--rpc-methods unsafe` bound to localhost. Do not expose it on the public i
 
 Then:
 
-1. Create or unlock a BTAI account and keep a little BTAI for fees. After the 10,000-block bootstrap window, `register_validator` also reserves the 500 BTAI `ValidatorBond`.
-2. Register the account with `bitaiPouw.registerValidator`.
-3. Generate Aura and GRANDPA session keys on the running node:
+1. Create or unlock a BTAI account and keep a little BTAI for fees. After the 10,000-block bootstrap window, `register_block_producer` reserves the **500 BTAI** `BlockProducerBond`. Proof-validator registration is a separate call and reserves the **10 BTAI** `ValidatorBond`.
+2. Generate Aura and GRANDPA session keys on the running node:
 
 ```sh
 curl -H "Content-Type: application/json" \
@@ -428,7 +454,8 @@ curl -H "Content-Type: application/json" \
   http://127.0.0.1:9944
 ```
 
-4. Submit `session.setKeys` with the returned public keys and a proof from `author_hasSessionKeys` / Polkadot.js Apps (`Developer → Extrinsics → session → setKeys`).
+3. Submit `session.setKeys` with the returned public keys and a proof from `author_hasSessionKeys` / Polkadot.js Apps (`Developer → Extrinsics → session → setKeys`).
+4. Register the producer with `bitaiPouw.registerBlockProducer` (`call_index` 14). The call requires those session keys.
 5. Wait for the session delay. `pallet_session` queues new keys for one session and activates them on the following 50-block boundary.
 
 The Python client already mines and validates proofs with the default `--role both`. Aura + GRANDPA block production remains optional:
@@ -455,7 +482,7 @@ The default Docker RPC is `wss://rpc.bitaichain.org`. For a local node:
 BITAI_URL=ws://host.docker.internal:9944 BITAI_SURI='your twelve word mnemonic here' docker compose --profile cpu up --build
 ```
 
-`BITAI_SURI` must be able to sign. An SS58 address alone is not enough. Do not commit `.env`.
+`BITAI_SURI` must be able to sign. An SS58 address alone is not enough. Keep the secret in the environment or `.env`. Do not commit `.env`.
 
 ---
 
@@ -464,8 +491,8 @@ BITAI_URL=ws://host.docker.internal:9944 BITAI_SURI='your twelve word mnemonic h
 | Directory | Role |
 | --- | --- |
 | [`/node`](./node) | Node, P2P network, chain spec (dev / local / mainnet) |
-| [`/runtime`](./runtime) | Tokenomics, rounds, pallet wiring |
-| [`/pallets/bitai-pouw`](./pallets/bitai-pouw) | PoUW: DAA, Commit-Reveal, PoL, VRAM tiers |
+| [`/runtime`](./runtime) | Tokenomics, rounds, `spec_version` 112 / live-compat 106, pallet wiring |
+| [`/pallets/bitai-pouw`](./pallets/bitai-pouw) | PoUW: DAA, Commit-Reveal, PoL, VRAM tiers, safe-quorum producer rotation |
 | [`/miner-client`](./miner-client) | Python miner/validator (PyTorch, CUDA/CPU, Docker) |
 | [`/start-windows.bat`](./start-windows.bat) | Native Windows 1-click launcher with CUDA-safe PyTorch install |
 | [`/faucet-service`](./faucet-service) | Rate-limited Starter Faucet HTTP API for miners and AI developers |

@@ -1,72 +1,284 @@
-# Project: bitAI (BTAI) — Master Technical Specification v4.0
+# bitAI (BTAI) — Live Mainnet Architecture v2.2.2
 
-## 1. Summary and time architecture
-bitAI is a decentralized Layer-1 blockchain based on the Polkadot SDK (Substrate) framework that uses Proof of Useful Work (PoUW) consensus for democratic training of artificial intelligence models.
-- **Block Time:** 12 seconds (produced by validators for fast transactions and chain security).
-- **AI Round (Training Epoch):** 50 blocks (~10 minutes). Represents one cycle of AI training, verification, and reward distribution.
-- **`MAX_BLOCK_LENGTH`:** 512 KiB per block (`512 * 1024`). About 15× Bitcoin throughput, while preventing multi-terabyte state bloat.
-- **`MaximumBlockWeight`:** conservative 2 seconds of compute per 12-second block so Raspberry Pi 5 and entry-level laptop CPUs verify blocks effortlessly.
+This document describes the live **bitAI Mainnet v2.2.2** runtime, node, miner client, and faucet as implemented in this repository. Every constant below is taken from the current source.
 
----
+## 1. Network identity and time
 
-## 2. Tokenomics and monetary rules (100M Hard Cap)
-- **Name and Ticker:** bitAI (`BTAI`), 12 decimals.
-- **Maximum supply (Hard Cap):** 100,000,000 BTAI (strictly locked at the runtime level).
-- **Genesis block (Block #0):** Fair Launch (0 BTAI pre-mine, block #0 reward unspendable, `sudo` removed on Mainnet, NYT launch timestamp message inscribed in `GenesisMessage`).
-- **Initial reward per AI round (~10 min):** 100 BTAI.
-- **Reward split for each round (84 / 15 / 1):**
-  - **84% (84 BTAI):** GPU miners (proportional to the amount of confirmed AI work in the round).
-  - **15% (15 BTAI):** Validators (for checking PoL proofs).
-  - **1% (1 BTAI):** Fixed founder fee (`FOUNDER_ACCOUNT` — address defined in the runtime).
-- **Emission curve:** Smooth halving every 210,000 rounds (~4 years) until the 100M BTAI limit is reached.
-- **Bootstrap phase:** The first 10,000 blocks do not require a miner stake so the network can start with 0 tokens in circulation. After that, the mandatory `MinerBond` is activated.
+| Parameter | Live value | Source |
+| --- | --- | --- |
+| Chain name / ID | `bitAI Mainnet` / `bitai_mainnet` | `node/src/chain_spec.rs` |
+| Protocol ID | `bitai` | `node/src/chain_spec.rs` |
+| Token | `BTAI`, 12 decimals, SS58 prefix `42` | `runtime/src/lib.rs`, chain spec |
+| Public RPC | `wss://rpc.bitaichain.org` | miner client default |
+| Local RPC | `ws://127.0.0.1:9944` | node / launchers |
+| Block time | 12 seconds (`MILLI_SECS_PER_BLOCK = 12_000`) | `runtime/src/lib.rs` |
+| AI round / session | 50 blocks (`BLOCKS_PER_ROUND`, `SessionPeriod`) | runtime + `runtime/src/configs/mod.rs` |
+| `MAX_BLOCK_LENGTH` | `512 * 1024` (512 KiB) | `runtime/src/lib.rs` |
+| `MaximumBlockWeight` | 2 seconds of compute | `runtime/src/lib.rs` |
+| Existential deposit | `MILLI_UNIT` (0.001 BTAI) | `runtime/src/lib.rs` |
+| Canonical `spec_version` | **112** | `runtime/src/lib.rs` (`SPEC_VERSION`, `VERSION`) |
+| Live-compat `spec_version` | **106** (`live-compat-spec`) | `runtime/src/lib.rs` |
+| `transaction_version` | 3 | `runtime/src/lib.rs` |
+| `authoring_version` / `impl_version` | 1 / 1 | `runtime/src/lib.rs` |
+| Pallet storage version | 7 (v2.2.2) | `pallets/bitai-pouw/src/lib.rs` |
 
----
+Consensus is Aura block production plus GRANDPA finality. `pallet_session` rotates Aura + GRANDPA keys every 50 blocks.
 
-## 3. Bitcoin protections adapted for bitAI
-1. **Difficulty Adjustment Algorithm (DAA):** Every 20 rounds (1,000 blocks) the network automatically adjusts the required amount of AI iterations so a round always lasts ~10 minutes regardless of total network GPU power.
-2. **Heaviest Chain Rule:** Consensus accepts the chain with the largest total sum of cryptographically confirmed AI work (*Cumulative Useful Work*).
-3. **Merkle Checkpoints:** Miners store intermediate training results in a Merkle tree and write only the 32-byte Merkle Root to the blockchain.
-4. **Block Hash Seed:** The previous block hash serves as a deterministic seed that selects the training data subset, which prevents precomputed cheating.
-5. **Coinbase Maturity:** All newly created tokens (miners, validators, and the 1% founder share) are locked for 100 blocks before they can be spent.
+### Runtime versions and live-compat WASM override
 
----
+The canonical v2.2.2 runtime reports `spec_version = 112`. Live mainnet databases still execute an on-chain runtime that reports `specVersion` 106. Substrate applies a WASM override only when the blob `spec_version` matches the on-chain runtime, so the node also embeds a second blob built with the `live-compat-spec` feature. That blob keeps the same v2.2.2 rules and reports `spec_version = 106`.
 
-## 4. Modern AI and network protections (production standard)
-1. **Tolerant PoL verification (Cosine Similarity):** Validators check a random step from the Merkle tree. A proof is valid if the gradients match above the configured similarity threshold (> 0.995 cosine similarity) and if the loss reduction is real, which addresses nondeterminism across different GPU models.
-2. **Commit-Reveal scheme:** Miners first submit a cryptographic digest of the solution (`Commit`), and only in the next block reveal the data (`Reveal`), which prevents theft of solutions from the mempool.
-3. **Anti-Collusion, Honeypot & Reporters:**
-   - The network inserts random trap tasks (*Canary tasks*) to catch lazy validators who only copy other validators' scores.
-   - During the 100-block coinbase maturity window, any node (*Reporter*) can report a false proof and earn **50% of the seized bond (Slashing)** from cheaters, while the remainder is burned.
-4. **Network limit (UID Slots):** At most 1,024 active miner slots per round to prevent Sybil congestion (the weakest nodes drop out at the end of the round).
-5. **Fallback Baseline Tasks & Encryption:** When there are no paid tasks from external users, the network automatically assigns training of open reference models. Private tasks are encrypted with miners' public keys.
-6. **Format security (`safetensors`):** The Python client strictly forbids unsafe `.pkl` and standard `.pt` files; it loads only `safetensors` models from IPFS.
+On startup, `node/src/command.rs` and `node/src/service.rs` write both blobs into a local overrides directory:
 
----
+- `bitai-runtime.wasm` — canonical blob (`spec_version` 112)
+- `bitai-runtime-live.wasm` — live-compat blob (`spec_version` 106)
 
-## 5. Accessibility for all hardware (Low-End & High-End GPU support)
-1. **Auto-VRAM detection and Tiered Sharding:** At startup, the Python client automatically reads free GPU memory and assigns the miner to the matching class:
-   - **Tier 1 (4–6 GB VRAM):** Small models and LoRA adapters (e.g. GTX 1650, RTX 3050).
-   - **Tier 2 (8–12 GB VRAM):** Medium models with quantization (e.g. RTX 3060, RTX 4060/4070, RX 6700 XT).
-   - **Tier 3 (16–24+ GB VRAM):** Large models (e.g. RTX 3090, RTX 4090, A100).
-2. **Gradient Accumulation & Mixed Precision (FP16/BF16/QLoRA):** The client automatically adjusts batch size (*micro-batch*) so cards with 4 GB of VRAM can still complete training steps without running out of memory.
-3. **Support for NVIDIA (CUDA) and AMD (ROCm):** Automatic detection of both GPU vendors on Linux.
-4. **Simple distribution (Open-Source Docker / GitHub):** The miner starts with a single command and a SHA-256 checksum check against the official GitHub repository.
+Full nodes then execute the matching override against the existing chain database. Operators do not need `--wasm-runtime-overrides` or `--wasm-override`.
 
----
+## 2. Tokenomics and Fair Launch
 
-## 6. Lightweight verifying full nodes
-Anyone can run a verifying Full Node with no stake and no permission:
-- Command: `./bitai-node --chain mainnet` (or the Docker image `bitai-node --chain mainnet`).
-- Default `--state-pruning 256` keeps only the last 256 block states, which fits small SSDs.
-- Default `--sync warp` verifies GRANDPA finality proofs and downloads the latest state so a new node syncs in seconds.
-- `--pruning archive --sync full` remains available for operators who want a full archive node.
-- Full nodes independently verify every new block after sync. Stake (`MinerBond` / `ValidatorBond`) applies only to mining and PoUW proof validation, not to running a verifying node.
-- Target hardware: Raspberry Pi 5 or an entry-level laptop.
-- Block production is permissionless. `pallet_session` rotates Aura + GRANDPA every 50 blocks from registered, bonded, non-jailed validators that have set session keys (`author_rotateKeys` + `session.setKeys`). Genesis authorities remain only if the live set would otherwise be empty. Equivocation, canary failure, and skipped canary liveness slash and jail the offender.
+- **Hard cap:** `MAX_SUPPLY = 100_000_000 * UNIT` (100,000,000 BTAI).
+- **Genesis:** Fair Launch. Mainnet balances start empty, `sudo.key` is `null`, and block #0 inscribes  
+  `NYT 22/Dec/2026: U.S. Seizes Second Oil Tanker Off Venezuela` in `GenesisMessage`.
+- **Initial round reward:** `INITIAL_ROUND_REWARD = 100 BTAI`.
+- **Emission:** `round_reward(round)` interpolates linearly from the current halving base toward the next half across `HalvingIntervalRounds = 210_000` rounds, then continues until the 100M cap. After 64 halvings the round reward is zero. Minting is capped by remaining supply.
+- **Coinbase maturity:** newly minted rewards stay locked for `CoinbaseMaturity = 100` blocks under lock id `btaicbse`.
+- **Bootstrap:** `BootstrapBlocks = 10_000`. Until that height, `MinerBond` is optional and successful validator registration / proof / canary calls are feeless. At block 10,000, `BondRequired` becomes true.
 
-## 7. Directory structure in the project
-- `/node` — Node configuration, P2P network, and `chain_spec.rs` (Genesis block #0). Default live-network flags: `--state-pruning 256` and `--sync warp`.
-- `/runtime` — Tokenomics (100M cap, 84/15/1 split, `FOUNDER_ACCOUNT`), round rules, `MAX_BLOCK_LENGTH`, `MaximumBlockWeight`, and module wiring.
-- `/pallets/bitai-pouw` — Main Rust module for AI rounds, DAA, Commit-Reveal, PoL verification, Honeypot/Reporters, VRAM tiers, and Fallback tasks.
-- `/miner-client` — Python 3.10+ client (PyTorch + CUDA/ROCm + `safetensors` + `py-substrate-interface`) with automatic GPU memory adaptation.
+### Round reward split (84 / 15 / 0.5 / 0.5)
+
+The runtime stores the split as `MINER_REWARD_PERCENT = 84`, `VALIDATOR_REWARD_PERCENT = 15`, and `FOUNDER_REWARD_PERCENT = 1`. Settlement then splits the 1% founder pool in half:
+
+| Share | Initial round | Recipient |
+| --- | --- | --- |
+| 84% | 84 BTAI | GPU PoUW miners, proportional to confirmed work |
+| 15% | 15 BTAI | GPU proof validators, proportional to honest `verify_proof` counts |
+| 0.5% | 0.5 BTAI | Block authors recorded in `RoundAuthors` |
+| 0.5% | 0.5 BTAI | Network maintenance (`FOUNDER_ACCOUNT`) |
+
+`split_maintenance_reward` assigns `founder_pool / 2` to maintenance and the remainder to authors. If a settled round has no recorded authors, the author half is minted to `FOUNDER_ACCOUNT`.
+
+Mainnet maintenance account:
+
+`5HW4bZgvQk5ZVBbyF5iXJgyiQoNqdLcQfL1HmeHu9LorE12p`
+
+### Bonds
+
+| Role | Bond | Notes |
+| --- | --- | --- |
+| GPU miner | staged `1 -> 100 -> 1_000` BTAI | `current_miner_bond()`: 1 BTAI for 0–99 miners, 100 BTAI for 100–2,047, 1,000 BTAI (`MinerBondAmount`) from 2,048 miners |
+| GPU proof validator | `ValidatorBondAmount = 10` BTAI | Reserved on `register_validator` after bootstrap |
+| Aura / GRANDPA block producer | `BlockProducerBondAmount = 500` BTAI | Isolated from miner and validator bonds; requires installed session keys |
+| Producer liveness slash | `ProducerLivenessSlashAmount = 5` BTAI | Applied only after a multi-authority session in which a selected producer authored 0 blocks |
+
+After bootstrap, a miner with a zero bond cannot reveal. A validator with a zero bond re-reserves `ValidatorBond` on the next ready check.
+
+## 3. Proof of Useful Work
+
+Each 50-block round assigns either a paid task or the built-in fallback public task.
+
+1. The miner trains against the round seed, builds a Merkle tree of intermediate results, and submits `commit_proof`.
+2. In a later block the miner submits `reveal_proof` with the Merkle root, loss values, a 64-element gradient sketch (`MaxGradientLen = 64`), iteration count, nonce, and model CID.
+3. Reveal is accepted only when the commitment matches, `loss_after < loss_before`, `iterations >= Difficulty`, the CID is present, and the miner tier can serve the task.
+4. Registered validators recompute the same seeded run and call `verify_proof`. The on-chain score is cosine similarity of the two 64-element sketches. The proof is valid at `SimilarityThresholdPpm = 995_000` (0.995) with a real loss reduction.
+5. Confirmed work is `Difficulty * tier.work_multiplier()` (`Tier1 = 1`, `Tier2 = 2`, `Tier3 = 4`). Self-reported loss and iteration counts cannot inflate the score.
+6. At most `MAX_ACTIVE_MINERS = 4_096` miners may register. A miner that skips `reveal_proof` for `INACTIVITY_EVICTION_ROUNDS = 10` consecutive rounds is evicted.
+
+### Difficulty adjustment
+
+Every `DaaIntervalRounds = 20` rounds (1,000 blocks) the pallet retargets required iterations from observed completions versus `DaaTargetCompletions = 16` per round. Difficulty cannot move more than 4× in one window. Starting difficulty is `InitialDifficulty = 1_000`.
+
+### Canary, fraud reports, and slashing
+
+- Each round can install a honeypot canary. Honest validators must reject it with `verify_canary`. Accepting the canary payload above the similarity threshold slashes and jails the validator (`JailReason::CanaryFailure`).
+- `report_fraud` is open for the 100-block coinbase window. A reporter sketch that still matches the honest miner sketch slashes the false reporter immediately. Otherwise the claim waits for `FRAUD_CONFIRM_QUORUM = 2` independent validator confirmations.
+- A reveal is marked invalid only after `PROOF_REJECT_QUORUM = 2` independent validator rejections.
+- A successful reporter receives `ReporterSharePercent = 50` of the seized miner bond; the remainder is burned.
+- Equivocation (`JailReason::Equivocation`) slashes and jails the validator and also chills / slashes a matching block-producer bond through `slash_equivocating_validator`.
+
+### v2.2.2 proof-validator downtime
+
+Ordinary PC shutdown, power loss, network drop, or crash does **not** jail a proof validator. `JailReason::LivenessFailure` is retained only as a historical enum value. Storage version 7 runs `migrate_v222_clear_jailed_validators`, which clears up to `MAX_JAIL_MIGRATION_BATCH = 4_096` leftover `JailedValidators` entries and reactivates non-slashed validators. `ensure_validator_ready` also reactivates leftover inactive validator records so the operator can resume with zero downtime penalty. Slashing remains reserved for dishonest proof verification, canary failure, and equivocation.
+
+## 4. Safe-quorum block-producer rotation
+
+Block production is permissionless after `session.setKeys` and `register_block_producer`. Eligibility requires an active producer record, the full 500 BTAI bond, installed Aura + GRANDPA session keys, and a clean `ChilledProducers` / `JailedValidators` / `SlashedValidators` / `ProducerUnbonding` state.
+
+### Quorum and hysteresis
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `MinMultiAuthorityQuorum` / `MIN_MULTI_AUTHORITY_QUORUM` | 4 | Multi-authority sessions start at 4 eligible producers |
+| `MultiAuthorityExitQuorum` / `MULTI_AUTHORITY_EXIT_QUORUM` | 3 | After multi-authority mode starts, the set stays multi until eligible producers drop below 3 |
+| `FallbackAuthority` | 1 captured live authority | Used while the network is below quorum so Aura / GRANDPA never go empty |
+| `MaxActiveBlockProducers` | 20 | Maximum producers selected for one 50-block session |
+| `MaxRegisteredBlockProducers` | 4_096 | Registration cap |
+| `MaxSessionValidators` | 32 | Session-manager bound |
+
+Selection rules:
+
+- Below quorum: the single `FallbackAuthority` (or genesis / current-session fallback) authors.
+- 4 to 20 eligible producers: every eligible producer authors.
+- More than 20 eligible producers: a deterministic partial Fisher-Yates sample selects 20.
+
+The planned set is never returned empty. If planning would otherwise yield `[]`, the pallet returns `None` so `pallet_session` keeps the current authorities.
+
+### Anti-grinding session seed
+
+`SESSION_SEED_LOOKBACK = 5`. The shuffle seed is:
+
+```text
+hash(block_hash(now - 5), session_index, RoundProofEntropy)
+```
+
+`RoundProofEntropy` is an O(1) accumulator mixed from verified proof hashes and consumed at session planning. At a 50-block session boundary, `now - 5` is `session_start - 5`. Using that historical block hash, plus round entropy and the session index, prevents the last-block author from grinding `parent_hash`.
+
+Eligible producers are read from the dense `EligibleProducerAt` / `EligibleProducerIndex` maps, then sorted before sampling so every honest node computes the same set.
+
+### Unbonding, chill, and equivocation
+
+- `unregister_block_producer` removes the producer from future selection immediately and writes `ProducerUnbonding` with `unlock_at = now + ProducerUnbondingBlocks` (`100` blocks / `ProducerUnbondingSessions = 2`).
+- `withdraw_block_producer_bond` succeeds only after that cooldown and after the account is absent from `ActiveSessionProducers`.
+- At `end_session`, if the session started in multi-authority mode with at least 4 producers, any selected producer that authored 0 blocks is chilled and slashed 5 BTAI (`ProducerLivenessSlash`).
+- Equivocation chills the producer, removes it from the eligible index, and slashes the remaining producer bond.
+
+## 5. `pallet_bitai_pouw` extrinsics
+
+Pallet index in the runtime: **7**. Call indices are stable and must stay aligned with clients and the explorer.
+
+| `call_index` | Extrinsic | Fee rule |
+| --- | --- | --- |
+| 0 | `register_miner` | pays fee |
+| 1 | `post_miner_bond` | pays fee |
+| 2 | `unregister_miner` | pays fee |
+| 3 | `submit_task` | pays fee |
+| 4 | `close_task` | pays fee |
+| 5 | `activate_fallback_task` | pays fee |
+| 6 | `commit_proof` | feeless on success (`Pays::No`) |
+| 7 | `reveal_proof` | feeless on success (`Pays::No`) |
+| 8 | `verify_proof` | feeless during bootstrap; otherwise pays fee |
+| 9 | `report_fraud` | pays fee |
+| 10 | `open_miner_account` | unsigned; opens a 0-balance Fair Launch account |
+| 11 | `verify_canary` | feeless during bootstrap; otherwise pays fee |
+| 12 | `register_validator` | feeless during bootstrap; otherwise pays fee |
+| 13 | `unregister_validator` | pays fee |
+| 14 | `register_block_producer` | pays fee; requires session keys and 500 BTAI |
+| 15 | `unregister_block_producer` | pays fee; starts the 100-block unbonding lock |
+| 16 | `withdraw_block_producer_bond` | pays fee; requires the cooldown to finish |
+
+Failed feeless calls still pay the normal transaction fee. Feeless proof traffic is capped at `MaxFreeProofsPerAccountPerBlock = 2` and `MaxFreeProofsPerBlock = 2_048`.
+
+## 6. Storage maps used by clients and operators
+
+| Storage | Purpose |
+| --- | --- |
+| `CurrentRound`, `RoundStartBlock`, `RoundSeed`, `Difficulty` | Round clock, seed, and DAA |
+| `Miners`, `MinerCount`, `ActiveMiners`, `MinerIdleRounds` | GPU miner set |
+| `Validators`, `ValidatorWork`, `JailedValidators`, `SlashedValidators` | Proof-validator set |
+| `Commits`, `Reveals`, `MinerWork`, `ProofApprover` | Commit-Reveal and confirmed work |
+| `Tasks`, `CurrentTaskId`, `FallbackActive`, `BestModelCid` | Paid / fallback tasks and published model |
+| `Canary`, `CanaryVotes` | Honeypot challenge |
+| `PendingFraud`, `FraudConfirmers`, `FraudReported` | Fraud-report quorum |
+| `ImmatureBalance`, `PendingUnlocks` | 100-block coinbase maturity |
+| `GenesisMessage`, `GenesisAuthorities` | Fair Launch timestamp and last-resort authorities |
+| `FallbackAuthority` | Captured live Aura / GRANDPA authority used below quorum |
+| `RoundProofEntropy` | Session-shuffle entropy |
+| `BlockProducers`, `BlockProducerCount` | Registered producers |
+| `EligibleProducerAt`, `EligibleProducerIndex`, `EligibleProducerCount` | Dense eligible-producer index |
+| `ActiveSessionProducers`, `PendingSessionProducers`, `SessionStartProducers` | Current / planned session set |
+| `SessionStartedMultiAuthority`, `MultiAuthorityActive` | Quorum state |
+| `SessionBlocksAuthored`, `RoundAuthors` | Liveness counters and author rewards |
+| `ProducerUnbonding`, `ChilledProducers` | Unbonding lock and chill set |
+| `BondRequired`, `OpenedMinerAccounts` | Bootstrap bond switch and Fair Launch accounts |
+
+## 7. Full nodes and public bootnodes
+
+Anyone can run a verifying full node with no stake.
+
+Live node defaults (`node/src/command.rs`, `node/src/service.rs`):
+
+- `--state-pruning 256` unless the operator sets pruning
+- `--sync warp` on live networks unless the operator sets `--sync` or archive pruning
+- `--pruning archive --sync full` remains available
+- embedded v2.2.2 WASM override, including the live-compat 106 blob
+
+Community launchers start a local node with `--sync full` against the public EU bootnode:
+
+```text
+/dns4/boot1.bitaichain.org/tcp/30333/ws/p2p/12D3KooWSEiQYheHxeFKzSCYPtJaWRYDEMPDPg6T33TtxJJ774D9
+```
+
+The compiled mainnet chain spec currently lists this built-in boot node:
+
+```text
+/dns/bitai-node.duckdns.org/tcp/30333/p2p/12D3KooWNDMTaf4Jw2prHVA4yugYu6m7A82pFHEdFxPkhWCqvnAZ
+```
+
+Launchers override discovery with the EU `boot1.bitaichain.org` multiaddr above. Target verifying hardware remains a Raspberry Pi 5 or an entry-level laptop.
+
+The node crate publishes two binaries: `bitai-node` and `solochain-template-node`. Launchers prefer `target/release/bitai-node` and accept the template binary name as a fallback. The Linux x86_64 GitHub release archive currently contains `solochain-template-node`.
+
+## 8. Miner client and infrastructure hardening
+
+`miner-client/miner.py` defaults to `wss://rpc.bitaichain.org` and `--role both`. Launchers:
+
+- Linux / WSL: `miner-client/start-miner.sh`
+- Native Windows: `start-windows.bat`
+
+Both expose:
+
+- `[1] Fast Start` — public RPC
+- `[2] Full Node + Miner` — local P2P node, then `ws://127.0.0.1:9944`
+- `[3] Full Node + Block Producer` — local node with `--validator --rpc-methods unsafe`, wait for `isSyncing == false`, `author_rotateKeys`, `session.setKeys`, and `register_block_producer`
+
+### Secrets
+
+The signing secret is loaded from `BITAI_SURI` or `miner-client/.wallet.env`. Launchers copy an explicit wallet argument into `BITAI_SURI` so the secret stays off process argv. Docker uses the same `BITAI_SURI` variable. The faucet loads `FAUCET_SURI` from the environment / `.faucet.env` and never hardcodes a seed.
+
+### Submitter-only model encryption
+
+Paid or private training artifacts can be sealed to the submitter with PyNaCl `X25519` `SealedBox`. The public key is stored in model metadata as `bitai_encrypt_to` (64 hex chars). Ciphertext is prefixed with `BITAIENC` and published as `*.bitai.enc`. Only the submitter private key can open the artifact.
+
+### Memory, shutdown, and nonce safety
+
+- After training, and after a CUDA OOM, the client calls `gc.collect()`, `torch.cuda.empty_cache()`, and `torch.cuda.ipc_collect()` so WSL2 hosts are not killed by leftover allocations.
+- `SIGINT` / `SIGTERM` / `SIGBREAK` trigger a best-effort `unregister_validator` bounded by `SHUTDOWN_UNREGISTER_TIMEOUT_S = 8`. Combined with the v2.2.2 jail clear, a validator PC can go offline and resume later.
+- Signed submissions take `ChainClient._submit_lock`, read the pending nonce (`system_accountNextIndex`), and retry once after a priority / nonce rejection.
+
+### GPU intensity
+
+`--intensity light|medium|high|auto` changes only post-step sleep. Training math, batch tensors, and cosine-similarity checks stay the same. `auto` throttles at 74 °C, 78% fan, or 88% TDP and ramps back at 66 °C / 65% fan. If fewer than 12 blocks remain in the round, the client switches to `high` until the proof is submitted.
+
+### Baseline checkpoints
+
+Fallback rounds train Hugging Face `prajjwal1/bert-tiny` from a cached `.safetensors` file whose SHA-256 is `6b2bd012806ff8d9039974d3c3dea015c7c53b8b00573eceb712227898fff8dc`. The client refuses `.pkl`, `.pt`, `.pth`, `.ckpt`, and `.joblib` weights.
+
+## 9. Starter faucet
+
+`faucet-service/faucet.py` listens on `127.0.0.1:8787`. Defaults:
+
+| Setting | Value |
+| --- | --- |
+| Miner drip | 1.5 BTAI |
+| Developer drip | 15.0 BTAI |
+| Daily cap | 100.0 BTAI |
+| Miner pause | 100 active miners |
+| IP cooldown | 24 hours |
+| Challenge TTL | 300 seconds |
+| Max existing balance | 20.0 BTAI |
+
+Each wallet can claim once. The public widget talks to `https://faucet.bitaichain.org`.
+
+## 10. Repository layout
+
+| Path | Role |
+| --- | --- |
+| `/node` | Node service, chain spec, embedded WASM override |
+| `/runtime` | Tokenomics, `spec_version` 112 / live-compat 106, pallet wiring |
+| `/pallets/bitai-pouw` | Rounds, bonds, PoL, safe-quorum producer rotation |
+| `/miner-client` | Python miner / validator / producer client |
+| `/start-windows.bat` | Native Windows launcher |
+| `/faucet-service` | Rate-limited starter faucet |
+| `/website`, `/index.html` | Public site and live explorer |
+
+Operator entry points: [README.md](./README.md), [https://bitaichain.org](https://bitaichain.org), [https://github.com/Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain).
