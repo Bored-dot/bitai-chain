@@ -303,4 +303,22 @@ Each wallet can claim once. The public widget talks to `https://faucet.bitaichai
 | `/faucet-service` | Rate-limited starter faucet |
 | `/website`, `/index.html` | Public site and live explorer |
 
+### `pallets/bitai-pouw/src` directory tree
+
+```text
+pallets/bitai-pouw/src/
+├── lib.rs            # Config, storage, events, errors, hooks, call_index 0..16
+├── types.rs          # VramTier, TaskInfo, BlockProducerInfo, codec/SCALE types
+├── math.rs           # Fixed-point math, cosine similarity, reward/bond shares
+├── session.rs        # Historical seed, Fisher-Yates rotation, quorum, equivocation
+├── rounds.rs         # Round lifecycle, finalize_round, auto-resume, storage cleanup
+├── mock.rs
+├── tests.rs
+├── adversarial.rs
+├── weights.rs
+└── benchmarking.rs
+```
+
+`lib.rs` re-exports `pub use types::*;` so existing crate-root imports stay valid.
+
 Operator entry points: [README.md](./README.md), [https://bitaichain.org](https://bitaichain.org), [https://github.com/Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain), [https://t.me/bitai_network](https://t.me/bitai_network), [https://discord.gg/88xX7sQhVP](https://discord.gg/88xX7sQhVP).
