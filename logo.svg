@@ -1,14 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="bitaiLogoTitle bitaiLogoDesc">
   <title id="bitaiLogoTitle">bitAI compute mark</title>
-  <desc id="bitaiLogoDesc">Side-profile outstretched hand with an open upward-facing palm receiving three floating isometric compute cubes.</desc>
+  <desc id="bitaiLogoDesc">Upward-cupped side-profile hand catching three floating isometric compute cubes.</desc>
   <defs>
-    <linearGradient id="bitaiFill" x1="6%" y1="94%" x2="96%" y2="8%">
+    <linearGradient id="bitaiFill" x1="8%" y1="96%" x2="94%" y2="8%">
       <stop offset="0%" stop-color="#00F5D4"/>
       <stop offset="50%" stop-color="#3B82F6"/>
       <stop offset="100%" stop-color="#8B5CF6"/>
     </linearGradient>
     <linearGradient id="bitaiCubeTop" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#D4FFF8"/>
+      <stop offset="0%" stop-color="#F2FFFC"/>
       <stop offset="100%" stop-color="#3B82F6"/>
     </linearGradient>
     <linearGradient id="bitaiCubeLeft" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -16,10 +16,10 @@
       <stop offset="100%" stop-color="#1D4ED8"/>
     </linearGradient>
     <linearGradient id="bitaiCubeRight" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="0%" stop-color="#7DD3FC"/>
       <stop offset="100%" stop-color="#7C3AED"/>
     </linearGradient>
-    <radialGradient id="bitaiHalo" cx="56%" cy="34%" r="64%">
+    <radialGradient id="bitaiHalo" cx="54%" cy="32%" r="64%">
       <stop offset="0%" stop-color="#00F5D4" stop-opacity="0.20"/>
       <stop offset="58%" stop-color="#3B82F6" stop-opacity="0.08"/>
       <stop offset="100%" stop-color="#060913" stop-opacity="0"/>
@@ -34,31 +34,27 @@
   <rect x="14" y="14" width="228" height="228" rx="48" fill="none" stroke="url(#bitaiFill)" stroke-width="4"/>
 
   <g clip-path="url(#bitaiBadgeClip)">
-    <g transform="translate(110 52)">
-      <polygon points="0,-13 13,-6.5 0,0 -13,-6.5" fill="url(#bitaiCubeTop)"/>
-      <polygon points="-13,-6.5 0,0 0,13 -13,6.5" fill="url(#bitaiCubeLeft)"/>
-      <polygon points="13,-6.5 0,0 0,13 13,6.5" fill="url(#bitaiCubeRight)"/>
+    <g transform="translate(108 44)" stroke="#E8FFFB" stroke-width="1.1" stroke-linejoin="round">
+      <polygon points="0,-12 12,-6 0,0 -12,-6" fill="url(#bitaiCubeTop)"/>
+      <polygon points="-12,-6 0,0 0,12 -12,6" fill="url(#bitaiCubeLeft)"/>
+      <polygon points="12,-6 0,0 0,12 12,6" fill="url(#bitaiCubeRight)"/>
     </g>
-    <g transform="translate(168 40)">
+    <g transform="translate(168 36)" stroke="#E8FFFB" stroke-width="1.1" stroke-linejoin="round">
       <polygon points="0,-11 11,-5.5 0,0 -11,-5.5" fill="url(#bitaiCubeTop)"/>
       <polygon points="-11,-5.5 0,0 0,11 -11,5.5" fill="url(#bitaiCubeLeft)"/>
       <polygon points="11,-5.5 0,0 0,11 11,5.5" fill="url(#bitaiCubeRight)"/>
     </g>
-    <g transform="translate(140 82)">
-      <polygon points="0,-16 16,-8 0,0 -16,-8" fill="url(#bitaiCubeTop)"/>
-      <polygon points="-16,-8 0,0 0,16 -16,8" fill="url(#bitaiCubeLeft)"/>
-      <polygon points="16,-8 0,0 0,16 16,8" fill="url(#bitaiCubeRight)"/>
+    <g transform="translate(138 80)" stroke="#F4FFFD" stroke-width="1.25" stroke-linejoin="round">
+      <polygon points="0,-18 18,-9 0,0 -18,-9" fill="url(#bitaiCubeTop)"/>
+      <polygon points="-18,-9 0,0 0,18 -18,9" fill="url(#bitaiCubeLeft)"/>
+      <polygon points="18,-9 0,0 0,18 18,9" fill="url(#bitaiCubeRight)"/>
     </g>
 
     <g fill="url(#bitaiFill)">
-      <path d="M34 216c-6-4-8-16-2-24l14-26c6-12 16-18 30-16l24 4c10 2 16 10 14 20-2 8-10 12-18 12l-22 2c-12 2-18 12-20 22l-6 10c-2 8-8 10-14 6z"/>
-      <path d="M70 132c10-10 26-16 44-16h40c16 0 28 10 30 24l2 14c2 16-10 28-26 30H108c-22 0-40-14-40-34v-6c0-6 0-10 2-12z"/>
-      <rect x="90" y="106" width="44" height="17" rx="8.5" transform="rotate(-32 112 114.5)"/>
-      <rect x="144" y="124" width="76" height="17" rx="8.5" transform="rotate(-7 182 132.5)"/>
-      <rect x="146" y="145" width="84" height="17" rx="8.5"/>
-      <rect x="144" y="166" width="74" height="17" rx="8.5" transform="rotate(6 181 174.5)"/>
-      <rect x="138" y="187" width="58" height="16" rx="8" transform="rotate(11 167 195)"/>
+      <path d="M36 210c-6-6-6-16 2-22l18-24c4-6 6-14 6-22v-6c0-8 6-14 14-14h8c6 0 10 4 10 10v8c0 6-2 12-6 16l-10 12c-4 6-6 14-6 22v4c0 8-6 14-14 14H46c-6 0-10-4-10-8z"/>
+      <path d="M58 152c8-12 22-18 38-16 16 2 30 10 46 12 12 2 22-2 30-10l8 18c4 10 2 22-6 30-10 10-26 16-44 16H96c-26 0-46-16-46-38v-4c0-4 2-6 8-8z"/>
+      <path d="M68 146c-4-10 2-22 12-26 10-4 18 2 20 12l4 18c2 8-4 16-12 16h-8c-8 0-14-8-16-20z"/>
+      <path d="M154 144c10-10 18-22 24-36 4-12 18-16 26-6 8 10 4 22-6 30-12 10-20 22-26 36-4 10-16 14-24 6-8-8-6-20 6-30z"/>
     </g>
-    <path d="M94 142c20-7 46-7 68 2" fill="none" stroke="#071018" stroke-opacity="0.28" stroke-width="3.2" stroke-linecap="round"/>
   </g>
 </svg>
