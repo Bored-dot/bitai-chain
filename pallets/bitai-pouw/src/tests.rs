@@ -2,7 +2,7 @@ use crate::{
     mock::*, ActiveSessionValidators, BondRequired, Call, Canary, Difficulty, Error, Event,
     FallbackActive, GenesisAuthorities, GenesisMessage, ImmatureBalance, JailedValidators,
     MinerCount, MinerIdleRounds, MinerInfo, Miners, Reveals, SlashedValidators, Tasks,
-    ValidatorInfo, Validators, VramTier, DEFAULT_GENESIS_MESSAGE, STORAGE_VERSION,
+    ValidatorInfo, Validators, VramTier, CurrentRound, DEFAULT_GENESIS_MESSAGE, STORAGE_VERSION,
 };
 use pallet_session::SessionManager;
 use crate::WeightInfo;
@@ -694,7 +694,7 @@ fn equivocation_slash_jails_and_removes_validator_from_rotation() {
 }
 
 #[test]
-fn canary_liveness_jails_session_validators_that_skip_the_honeypot() {
+fn canary_liveness_does_not_jail_validators_that_skip_the_honeypot() {
     new_test_ext().execute_with(|| {
         register_validator(1);
         register_validator(2);
@@ -707,8 +707,9 @@ fn canary_liveness_jails_session_validators_that_skip_the_honeypot() {
         ));
         settle_round();
         assert!(!JailedValidators::<Test>::get(1));
-        assert!(JailedValidators::<Test>::get(2));
-        // Proof-validator jailing does not rewrite the block-producer set.
+        assert!(!JailedValidators::<Test>::get(2));
+        assert!(Validators::<Test>::get(2).unwrap().active);
+        // Proof-validator downtime does not rewrite the block-producer set.
         assert!(Pouw::eligible_block_producers().is_empty());
     });
 }
@@ -1886,6 +1887,163 @@ fn v221_m1_migration_rewrites_legacy_session_unbonding() {
         Pouw::on_runtime_upgrade();
         let (_, unlock_at) = crate::ProducerUnbonding::<Test>::get(1).expect("rewritten");
         assert_eq!(unlock_at, 120);
+    });
+}
+
+fn commit_and_reveal_round(miner: u64, round: u64, commit_block: u64, reveal_block: u64) {
+    if Miners::<Test>::get(miner).is_none() {
+        assert_ok!(Pouw::register_miner(
+            RuntimeOrigin::signed(miner),
+            VramTier::Tier1
+        ));
+    }
+    let merkle = [7u8; 32].into();
+    let grad = gradient();
+    let cid = model_cid();
+    let commitment = crate::Pallet::<Test>::proof_commitment(
+        &miner, round, &merkle, 1_000, 800, &grad, 100, 42, &cid,
+    );
+    System::set_block_number(commit_block);
+    assert_ok!(Pouw::commit_proof(RuntimeOrigin::signed(miner), commitment));
+    System::set_block_number(reveal_block);
+    assert_ok!(Pouw::reveal_proof(
+        RuntimeOrigin::signed(miner),
+        merkle,
+        1_000,
+        800,
+        grad,
+        100,
+        42,
+        cid,
+    ));
+}
+
+#[test]
+fn v222_offline_validator_is_not_jailed_and_earns_again_after_resume() {
+    new_test_ext().execute_with(|| {
+        register_validator(2);
+        register_validator(3);
+        let reserved_before = Balances::reserved_balance(3);
+        let free_before = Balances::free_balance(3);
+
+        commit_and_reveal_round(1, 0, 1, 2);
+        verify_honest(2, 1);
+        assert_ok!(Pouw::verify_canary(
+            RuntimeOrigin::signed(2),
+            honest_canary_gradient()
+        ));
+        settle_round_at(50);
+
+        assert!(!JailedValidators::<Test>::get(3));
+        assert!(!SlashedValidators::<Test>::get(3));
+        assert!(Validators::<Test>::get(3).unwrap().active);
+        assert_eq!(Balances::reserved_balance(3), reserved_before);
+        assert_eq!(Balances::free_balance(3), free_before);
+        assert_eq!(ImmatureBalance::<Test>::get(3), 0);
+        assert!(ImmatureBalance::<Test>::get(2) > 0);
+
+        commit_and_reveal_round(1, 1, 51, 52);
+        verify_honest(2, 1);
+        assert_ok!(Pouw::verify_canary(
+            RuntimeOrigin::signed(2),
+            honest_canary_gradient()
+        ));
+        settle_round_at(100);
+
+        assert!(!JailedValidators::<Test>::get(3));
+        assert_eq!(ImmatureBalance::<Test>::get(3), 0);
+        assert_eq!(Balances::reserved_balance(3), reserved_before);
+
+        commit_and_reveal_round(1, 2, 101, 102);
+        assert_eq!(CurrentRound::<Test>::get(), 2);
+        assert_ok!(Pouw::verify_canary(
+            RuntimeOrigin::signed(3),
+            honest_canary_gradient()
+        ));
+        assert_ok!(Pouw::verify_proof(
+            RuntimeOrigin::signed(3),
+            1,
+            gradient()
+        ));
+        settle_round_at(150);
+
+        assert!(!JailedValidators::<Test>::get(3));
+        assert!(Validators::<Test>::get(3).unwrap().active);
+        assert!(ImmatureBalance::<Test>::get(3) > 0);
+        assert_eq!(Balances::reserved_balance(3), reserved_before);
+    });
+}
+
+#[test]
+fn v222_migration_clears_v221_jails_and_restores_validation() {
+    new_test_ext().execute_with(|| {
+        register_validator(1);
+        register_validator(2);
+        JailedValidators::<Test>::insert(1, true);
+        Validators::<Test>::mutate(1, |maybe| {
+            maybe.as_mut().expect("validator").active = false;
+        });
+        Pouw::slash_equivocating_validator(&2);
+        assert!(JailedValidators::<Test>::get(2));
+        frame_support::traits::StorageVersion::new(6).put::<Pouw>();
+
+        let weight = Pouw::on_initialize(1);
+        let max_block = frame_support::weights::Weight::from_parts(
+            2 * frame_support::weights::constants::WEIGHT_REF_TIME_PER_SECOND,
+            512 * 1024,
+        );
+        assert!(
+            weight.all_lte(max_block),
+            "v2.2.2 jail migration exceeded block weight: {weight:?}"
+        );
+
+        assert!(!JailedValidators::<Test>::get(1));
+        assert!(!JailedValidators::<Test>::get(2));
+        assert!(Validators::<Test>::get(1).unwrap().active);
+        assert!(!Validators::<Test>::get(2).unwrap().active);
+        assert!(SlashedValidators::<Test>::get(2));
+        assert_eq!(Pouw::on_chain_storage_version(), STORAGE_VERSION);
+        assert_ok!(Pouw::verify_canary(
+            RuntimeOrigin::signed(1),
+            honest_canary_gradient()
+        ));
+        assert_noop!(
+            Pouw::verify_canary(RuntimeOrigin::signed(2), honest_canary_gradient()),
+            Error::<Test>::ValidatorSlashed
+        );
+
+        let reserved = Balances::reserved_balance(1);
+        Pouw::on_initialize(2);
+        assert!(!JailedValidators::<Test>::get(1));
+        assert_eq!(Balances::reserved_balance(1), reserved);
+        assert_eq!(Pouw::on_chain_storage_version(), STORAGE_VERSION);
+    });
+}
+
+#[test]
+fn v222_malicious_canary_and_equivocation_slashing_still_jails() {
+    new_test_ext().execute_with(|| {
+        register_validator(2);
+        register_validator(3);
+        let canary = Canary::<Test>::get().expect("canary");
+        let reserved_before = Balances::reserved_balance(2);
+        assert_ok!(Pouw::verify_canary(
+            RuntimeOrigin::signed(2),
+            canary.gradient
+        ));
+        assert!(SlashedValidators::<Test>::get(2));
+        assert!(JailedValidators::<Test>::get(2));
+        assert!(!Validators::<Test>::get(2).unwrap().active);
+        assert!(Balances::reserved_balance(2) < reserved_before || reserved_before == 0);
+
+        let slashed = Pouw::slash_equivocating_validator(&3);
+        assert!(slashed > 0 || Balances::free_balance(3) < 10_000 * UNIT);
+        assert!(SlashedValidators::<Test>::get(3));
+        assert!(JailedValidators::<Test>::get(3));
+        assert_noop!(
+            Pouw::verify_canary(RuntimeOrigin::signed(3), honest_canary_gradient()),
+            Error::<Test>::ValidatorSlashed
+        );
     });
 }
 

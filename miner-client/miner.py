@@ -5115,6 +5115,16 @@ def not_miner_backoff_seconds(attempt: int) -> float:
     return min(NOT_MINER_BACKOFF_MAX_S, delay)
 
 
+def _storage_flag(value: Any) -> bool:
+    if isinstance(value, dict):
+        if "jailed" in value:
+            return bool(value.get("jailed"))
+        if "slashed" in value:
+            return bool(value.get("slashed"))
+        return bool(value)
+    return bool(value)
+
+
 def validator_is_jailed(chain: ChainClient, address: str) -> bool:
     try:
         value = chain.query("JailedValidators", [address])
@@ -5124,11 +5134,24 @@ def validator_is_jailed(chain: ChainClient, address: str) -> bool:
         if DEBUG_MODE:
             LOG.debug("cannot read JailedValidators for %s: %s", address, exc)
         return False
-    if isinstance(value, dict):
-        if "jailed" in value:
-            return bool(value.get("jailed"))
-        return bool(value)
-    return bool(value)
+    return _storage_flag(value)
+
+
+def validator_is_slashed(chain: ChainClient, address: str) -> bool:
+    try:
+        value = chain.query("SlashedValidators", [address])
+    except Exception as exc:  # noqa: BLE001
+        if "ValidatorSlashed" in str(exc):
+            return True
+        if DEBUG_MODE:
+            LOG.debug("cannot read SlashedValidators for %s: %s", address, exc)
+        return False
+    return _storage_flag(value)
+
+
+def validator_cannot_resume(chain: ChainClient, address: str) -> bool:
+    """True only for a current on-chain jail or slash, never for past downtime."""
+    return validator_is_jailed(chain, address) or validator_is_slashed(chain, address)
 
 
 def log_jailed_validator_guidance(role: str) -> None:
@@ -5144,7 +5167,14 @@ def log_jailed_validator_guidance(role: str) -> None:
 def apply_startup_jail_policy(chain: ChainClient, keypair: Keypair, role: str) -> str:
     if role not in ("validator", "both"):
         return role
-    if not validator_is_jailed(chain, keypair.ss58_address):
+    address = keypair.ss58_address
+    if not validator_cannot_resume(chain, address):
+        info = validator_info(chain, address)
+        if info is not None:
+            LOG.info(
+                "validator %s is eligible to resume validation after downtime or a v2.2.2 jail clear",
+                address,
+            )
         return role
     log_jailed_validator_guidance(role)
     if role == "both":
@@ -5154,7 +5184,7 @@ def apply_startup_jail_policy(chain: ChainClient, keypair: Keypair, role: str) -
 
 def ensure_registered_validator(chain: ChainClient, keypair: Keypair, bond_required: bool) -> None:
     ensure_account_open(chain, keypair)
-    if validator_is_jailed(chain, keypair.ss58_address):
+    if validator_cannot_resume(chain, keypair.ss58_address):
         raise ValidatorJailedError(VALIDATOR_JAIL_GUIDANCE)
     info = validator_info(chain, keypair.ss58_address)
     if info is None:
@@ -5166,6 +5196,13 @@ def ensure_registered_validator(chain: ChainClient, keypair: Keypair, bond_requi
                 raise ValidatorJailedError(VALIDATOR_JAIL_GUIDANCE) from exc
             raise
         info = validator_info(chain, keypair.ss58_address)
+    elif info.get("active") is False:
+        LOG.info(
+            "validator %s is registered but inactive after downtime; resuming validation on this round",
+            keypair.ss58_address,
+        )
+    else:
+        LOG.info("validator %s already registered; resuming validation", keypair.ss58_address)
     if bond_required and info is not None:
         bonded = info.get("bonded", 0)
         if int(bonded or 0) == 0:

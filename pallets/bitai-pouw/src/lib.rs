@@ -113,7 +113,15 @@ pub const DEFAULT_GENESIS_MESSAGE: &[u8] =
 /// safe-quorum session rotation.
 /// v6 is the v2.2.1 upgrade: eligible-producer index, 100-block unbonding,
 /// KeyOwner fallback resolution, and equivocation exclusion.
-pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(6);
+/// v7 is the v2.2.2 upgrade: clear downtime jails so proof validators resume
+/// after a PC shutdown, power loss, network drop, or crash.
+pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(7);
+
+/// Storage version written by the v2.2.1 runtime.
+pub const STORAGE_VERSION_V221: StorageVersion = StorageVersion::new(6);
+
+/// Maximum `JailedValidators` entries cleared in one v2.2.2 migration pass.
+pub const MAX_JAIL_MIGRATION_BATCH: u32 = 4_096;
 
 /// Minimum registered producers required before multi-authority sessions activate.
 pub const MIN_MULTI_AUTHORITY_QUORUM: u32 = 4;
@@ -696,7 +704,8 @@ pub mod pallet {
     pub type GenesisAuthorities<T: Config> =
         StorageValue<_, BoundedVec<T::AccountId, T::MaxSessionValidators>, ValueQuery>;
 
-    /// Validators jailed for equivocation, canary failure, or liveness failure.
+    /// Validators jailed for equivocation or deliberately invalid proof approval.
+    /// Ordinary PC downtime never inserts an account here.
     #[pallet::storage]
     pub type JailedValidators<T: Config> =
         StorageMap<_, Blake2_128Concat, T::AccountId, bool, ValueQuery>;
@@ -1119,7 +1128,7 @@ pub mod pallet {
         Equivocation,
         /// Accepted a honeypot/canary proof.
         CanaryFailure,
-        /// Skipped the round canary or otherwise failed liveness.
+        /// Historical downtime jail. v2.2.2 no longer emits this reason.
         LivenessFailure,
     }
 
@@ -1243,7 +1252,6 @@ pub mod pallet {
 
             let blocks_per_round = T::BlocksPerRound::get();
             if !n.is_zero() && (n % blocks_per_round).is_zero() {
-                Self::enforce_canary_liveness();
                 Self::finalize_round();
                 Self::start_next_round(n);
                 weight = weight.saturating_add(Self::session_planning_weight());
@@ -1845,7 +1853,12 @@ pub mod pallet {
                 Error::<T>::ValidatorJailed
             );
             let mut validator = Validators::<T>::get(who).ok_or(Error::<T>::NotValidator)?;
-            ensure!(validator.active, Error::<T>::NotValidator);
+            if !validator.active {
+                // Downtime never unregisters a proof validator. Reactivate leftover
+                // v2.2.1 liveness records so the operator can resume immediately.
+                validator.active = true;
+                Validators::<T>::insert(who, validator.clone());
+            }
             if BondRequired::<T>::get() && validator.bonded.is_zero() {
                 validator.bonded = Self::reserve_validator_bond(who)?;
                 Validators::<T>::insert(who, validator.clone());
@@ -2455,41 +2468,6 @@ pub mod pallet {
         pub fn slash_equivocating_validator(who: &T::AccountId) -> BalanceOf<T> {
             let validator_slash = Self::slash_and_jail(who, JailReason::Equivocation);
             validator_slash.saturating_add(Self::slash_equivocating_producer(who))
-        }
-
-        fn jail_for_liveness(who: &T::AccountId) {
-            if JailedValidators::<T>::get(who) || SlashedValidators::<T>::get(who) {
-                return;
-            }
-            JailedValidators::<T>::insert(who, true);
-            if let Some(mut validator) = Validators::<T>::get(who) {
-                validator.active = false;
-                Validators::<T>::insert(who, validator);
-            }
-            let round = CurrentRound::<T>::get();
-            ValidatorWork::<T>::remove(round, who);
-            Self::deposit_event(Event::ValidatorJailed {
-                validator: who.clone(),
-                reason: JailReason::LivenessFailure,
-            });
-        }
-
-        fn enforce_canary_liveness() {
-            let canary_active = Canary::<T>::get().map(|c| c.active).unwrap_or(false);
-            if !canary_active {
-                return;
-            }
-            let round = CurrentRound::<T>::get();
-            // Canary liveness applies only to GPU PoUW proof validators.
-            let validators: Vec<T::AccountId> = Validators::<T>::iter()
-                .filter(|(_, info)| info.active)
-                .map(|(who, _)| who)
-                .collect();
-            for who in validators {
-                if !CanaryVotes::<T>::get(round, &who) {
-                    Self::jail_for_liveness(&who);
-                }
-            }
         }
 
         /// Build the permissionless session producer set.
@@ -3104,16 +3082,50 @@ pub mod pallet {
             active
         }
 
-        /// Idempotent v2.2 / v2.2.1 migration: v2.1 bond refunds, fallback capture,
-        /// eligible-producer index rebuild, and 100-block unbonding rewrite.
+        /// Idempotent v2.2 / v2.2.1 / v2.2.2 migration: v2.1 bond refunds, fallback
+        /// capture, eligible-producer index rebuild, 100-block unbonding rewrite,
+        /// and a one-time clear of downtime `JailedValidators`.
         pub fn migrate_v22() -> Weight {
             let mut weight = Self::migrate_v2_refund_excess_bonds();
             weight = weight.saturating_add(Self::migrate_v22_fallback_authority());
             weight = weight.saturating_add(Self::migrate_v221_indexes_and_unbonding());
-            if Pallet::<T>::on_chain_storage_version() < STORAGE_VERSION {
+            weight = weight.saturating_add(Self::migrate_v222_clear_jailed_validators());
+            if Pallet::<T>::on_chain_storage_version() < STORAGE_VERSION
+                && JailedValidators::<T>::iter_keys().next().is_none()
+            {
                 STORAGE_VERSION.put::<Pallet<T>>();
+                weight = weight.saturating_add(T::DbWeight::get().reads_writes(1, 1));
             }
             weight
+        }
+
+        /// Clear every `JailedValidators` entry and restore non-slashed proof
+        /// validators so a PC that went offline can resume immediately.
+        /// Bounded by `MAX_JAIL_MIGRATION_BATCH` so the pass stays inside block weight.
+        pub fn migrate_v222_clear_jailed_validators() -> Weight {
+            if Pallet::<T>::on_chain_storage_version() >= STORAGE_VERSION {
+                return T::DbWeight::get().reads(1);
+            }
+
+            let limit = MAX_JAIL_MIGRATION_BATCH as usize;
+            let jailed: Vec<T::AccountId> = JailedValidators::<T>::iter_keys().take(limit).collect();
+            let mut reads = 2u64;
+            let mut writes = 0u64;
+            for who in jailed.iter() {
+                reads = reads.saturating_add(3);
+                if !SlashedValidators::<T>::get(who) {
+                    if let Some(mut validator) = Validators::<T>::get(who) {
+                        if !validator.active {
+                            validator.active = true;
+                            Validators::<T>::insert(who, validator);
+                            writes = writes.saturating_add(1);
+                        }
+                    }
+                }
+                JailedValidators::<T>::remove(who);
+                writes = writes.saturating_add(1);
+            }
+            T::DbWeight::get().reads_writes(reads, writes)
         }
 
         /// Capture live Aura/GRANDPA keys and seed empty `pallet_session` storage.
@@ -3180,7 +3192,7 @@ pub mod pallet {
         }
 
         fn migrate_v221_indexes_and_unbonding() -> Weight {
-            if Pallet::<T>::on_chain_storage_version() >= STORAGE_VERSION {
+            if Pallet::<T>::on_chain_storage_version() >= STORAGE_VERSION_V221 {
                 return T::DbWeight::get().reads(1);
             }
             Self::rebuild_eligible_producer_index();

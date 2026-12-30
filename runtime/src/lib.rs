@@ -58,13 +58,13 @@ impl_opaque_keys! {
 	}
 }
 
-/// Canonical v2.2.1 spec. The `live-compat-spec` feature rebuilds a blob that
+/// Canonical v2.2.2 spec. The `live-compat-spec` feature rebuilds a blob that
 /// still reports mainnet specVersion 106 so the embedded override can execute
 /// against the existing chain database.
 #[cfg(feature = "live-compat-spec")]
 pub const SPEC_VERSION: u32 = 106;
 #[cfg(not(feature = "live-compat-spec"))]
-pub const SPEC_VERSION: u32 = 111;
+pub const SPEC_VERSION: u32 = 112;
 
 // To learn more about runtime versioning, see:
 // https://docs.substrate.io/main-docs/build/upgrade#runtime-versioning
@@ -94,7 +94,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 111,
+	spec_version: 112,
 	impl_version: 1,
 	apis: apis::RUNTIME_API_VERSIONS,
 	transaction_version: 3,
@@ -365,9 +365,9 @@ mod tests {
 	}
 
 	#[test]
-	fn canonical_spec_version_is_v221() {
-		assert_eq!(SPEC_VERSION, 111);
-		assert_eq!(VERSION.spec_version, 111);
+	fn canonical_spec_version_is_v222() {
+		assert_eq!(SPEC_VERSION, 112);
+		assert_eq!(VERSION.spec_version, 112);
 	}
 
 	#[test]

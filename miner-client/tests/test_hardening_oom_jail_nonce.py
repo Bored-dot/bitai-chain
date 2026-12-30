@@ -74,6 +74,7 @@ class FakeApi:
         self._flight_lock = threading.Lock()
         self.validators: dict[str, Any] = {}
         self.jailed: dict[str, bool] = {}
+        self.slashed: dict[str, bool] = {}
 
     def query(self, module: str, storage: str, params: list[Any]) -> Any:
         if module == "System" and storage == "Account":
@@ -82,6 +83,8 @@ class FakeApi:
             return SimpleNamespace(value=self.validators.get(params[0]))
         if storage == "JailedValidators":
             return SimpleNamespace(value=self.jailed.get(params[0], False))
+        if storage == "SlashedValidators":
+            return SimpleNamespace(value=self.slashed.get(params[0], False))
         if storage == miner.MINERS_STORAGE:
             return SimpleNamespace(value=None)
         raise AssertionError(f"unexpected query {module}.{storage}")

@@ -37,11 +37,11 @@ fn live_chain(config: &Configuration) -> bool {
 	matches!(config.chain_spec.chain_type(), ChainType::Live | ChainType::Custom(_))
 }
 
-/// Write the embedded v2.2.1 runtime blobs into `dir`.
+/// Write the embedded v2.2.2 runtime blobs into `dir`.
 ///
 /// Substrate applies an override only when the blob `spec_version` matches the
 /// on-chain runtime. Mainnet is still spec 106, so the live-compat blob is
-/// required for existing databases. The canonical 111 blob is kept for a later
+/// required for existing databases. The canonical 112 blob is kept for a later
 /// on-chain runtime.
 pub fn write_embedded_wasm_overrides(dir: &std::path::Path) -> bool {
 	if std::fs::create_dir_all(dir).is_err() {
@@ -57,7 +57,7 @@ pub fn write_embedded_wasm_overrides(dir: &std::path::Path) -> bool {
 	wrote
 }
 
-/// Write the embedded v2.2.1 runtime into a local overrides directory.
+/// Write the embedded v2.2.2 runtime into a local overrides directory.
 ///
 /// Full nodes then execute this WASM against the existing chain database without
 /// requiring a manual `--wasm-runtime-overrides` / `--wasm-override` flag.
