@@ -6,8 +6,8 @@
   <title>bitAI (BTAI) — Decentralized AI & GPU Compute Protocol</title>
   <meta name="description" content="bitAI is a Fair Launch Layer-1 where GPU miners train AI models and earn BTAI. 0 pre-mine, 100M max supply." />
   <link rel="canonical" href="https://bitaichain.org/" />
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="apple-touch-icon" href="/logo.svg" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=cubes" />
+  <link rel="apple-touch-icon" href="/logo.svg?v=cubes" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -55,11 +55,14 @@
         radial-gradient(700px 380px at 70% 110%, rgba(59, 130, 246, 0.10), transparent 50%),
         var(--bg);
     }
-    pre, code, .font-mono {
+    pre, code {
       font-family: "JetBrains Mono", ui-monospace, monospace;
       max-width: 100%;
       overflow-wrap: anywhere;
       word-break: break-word;
+    }
+    .font-mono {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
     }
     @media (max-width: 640px) {
       pre { white-space: pre-wrap; }
@@ -149,18 +152,46 @@
     .code-shell pre { padding-right: 5.5rem; }
     .btai-logo {
       display: block;
-      border-radius: 9999px;
+      border-radius: 22%;
       filter: drop-shadow(0 0 10px rgba(0, 245, 212, 0.28));
     }
     .btai-amount {
       display: inline-flex;
       align-items: center;
       gap: 0.4rem;
+      white-space: nowrap;
     }
     .btai-amount img {
-      width: 1.05em;
-      height: 1.05em;
+      width: 1.15em;
+      height: 1.15em;
+      min-width: 16px;
+      min-height: 16px;
       flex: none;
+    }
+    .table-scroll {
+      overflow-x: auto;
+      max-width: 100%;
+      min-width: 0;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior-x: contain;
+    }
+    .data-table {
+      width: max-content;
+      min-width: 100%;
+      border-collapse: collapse;
+    }
+    .data-table th,
+    .data-table td {
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+    .data-table .allow-wrap {
+      white-space: normal;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      white-space: nowrap;
     }
     .faucet-tier[aria-pressed="true"] {
       background: linear-gradient(135deg, rgba(0,245,212,0.92), rgba(59,130,246,0.92));
@@ -292,7 +323,7 @@
       <div>
         <p id="hero-live-badge" class="mb-5 inline-flex items-center gap-2 rounded-full border border-mint/30 bg-mint/10 px-3 py-1.5 text-xs font-medium uppercase tracking-[0.16em] text-mint">
           <span class="live-dot" aria-hidden="true"></span>
-          v2.2.1 LIVE • EU Bootnode Connected
+          <span id="hero-live-text">v2.2.1 LIVE • EU Bootnode Connected</span>
         </p>
         <p class="mb-3 font-mono text-xs uppercase tracking-[0.22em] text-azure">Decentralized AI &amp; GPU Compute Protocol</p>
         <h1 class="font-display text-4xl font-bold leading-[1.05] tracking-tight md:text-6xl">Train useful models.<br />Earn <span class="bg-gradient-to-r from-mint via-azure to-indigo bg-clip-text text-transparent">BTAI</span>.</h1>
@@ -1036,7 +1067,7 @@ cargo build --release</pre>
     </section>
 
     <section id="models" class="mx-auto max-w-6xl px-5 py-12">
-      <div class="rounded-[2rem] border border-line bg-panel p-6 md:p-8">
+      <div class="min-w-0 rounded-[2rem] border border-line bg-panel p-6 md:p-8">
         <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
           <div>
             <p class="mb-3 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Completed rounds</p>
@@ -1046,15 +1077,15 @@ cargo build --release</pre>
           <button id="refresh-hub-btn" type="button" class="rounded-full border border-line px-3 py-1.5 text-xs font-semibold">Refresh hub</button>
         </div>
 
-        <div class="mt-6 overflow-x-auto rounded-2xl border border-line">
-          <table class="min-w-full text-left text-sm">
+        <div class="table-scroll mt-6 min-w-0 rounded-2xl border border-line">
+          <table class="data-table min-w-[760px] text-left text-sm">
             <thead class="bg-ink/80 text-xs uppercase tracking-widest text-mist">
               <tr>
                 <th class="px-4 py-3 font-medium">Round</th>
                 <th class="px-4 py-3 font-medium">Task type</th>
                 <th class="px-4 py-3 font-medium">Privacy</th>
                 <th class="px-4 py-3 font-medium">Verified work score</th>
-                <th class="px-4 py-3 font-medium">Download / Decrypt</th>
+                <th class="allow-wrap px-4 py-3 font-medium">Download / Decrypt</th>
               </tr>
             </thead>
             <tbody id="models-hub-body" class="divide-y divide-line/80 bg-ink/40">
@@ -1090,12 +1121,12 @@ cargo build --release</pre>
     </section>
 
     <section id="bitpool" class="mx-auto max-w-6xl px-5 py-12">
-      <div class="rounded-[2rem] border border-line bg-panel p-6 md:p-8">
+      <div class="min-w-0 rounded-[2rem] border border-line bg-panel p-6 md:p-8">
         <div class="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <p class="mb-3 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Blockchain Explorer · Mining Pool</p>
             <h2 class="flex items-center gap-3 font-display text-3xl font-bold">
-              <img src="/logo.svg" alt="" class="btai-logo h-10 w-10" width="40" height="40" />
+              <img src="/logo.svg?v=cubes" alt="" class="btai-logo h-10 w-10" width="40" height="40" />
               bitpool
             </h2>
             <p class="mt-2 max-w-3xl text-sm text-mist">Live bitAI chain metrics, recent blocks, and the current AI round miner leaderboard. The dashboard talks to the RPC directly from the browser, so it works on GitHub Pages with no backend.</p>
@@ -1145,7 +1176,7 @@ cargo build --release</pre>
         <p class="mt-2 text-xs text-mist">Search a block number to inspect header, extrinsics, and events. Search an SS58 address to inspect free BTAI, immature coinbase, miner status, and the round history audit below.</p>
         <div id="bitpool-search-result" class="mt-4 hidden rounded-2xl border border-line bg-ink/70 p-4 text-sm"></div>
 
-        <article id="round-history" class="mt-8 rounded-3xl border border-line bg-ink/80 p-5 md:p-6">
+        <article id="round-history" class="mt-8 min-w-0 rounded-3xl border border-line bg-ink/80 p-5 md:p-6">
           <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">Wallet audit</p>
           <h3 class="mt-2 font-display text-2xl text-white">Round History &amp; Wallet Audit</h3>
           <p class="mt-2 max-w-3xl text-sm leading-relaxed text-mist">Scan the last 8 finalized rounds (about 400 blocks) for a connected SubWallet account or any pasted SS58 <span class="font-mono text-slate-200">5...</span> address. Events are read in bounded RPC batches of 25 and cached in this browser so repeat loads stay fast.</p>
@@ -1168,12 +1199,12 @@ cargo build --release</pre>
             <div class="rounded-2xl border border-line bg-panel/80 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Paid Task Bounty</dt><dd id="round-history-total-bounty" class="mt-1 font-display text-xl text-gold">—</dd></div>
             <div class="rounded-2xl border border-line bg-panel/80 p-3"><dt class="text-xs uppercase tracking-widest text-mist">Cumulative total</dt><dd id="round-history-total-all" class="mt-1 font-display text-xl text-white">—</dd></div>
           </dl>
-          <div class="mt-4 overflow-x-auto rounded-2xl border border-line">
-            <table class="min-w-full text-left text-sm">
+          <div class="table-scroll mt-4 min-w-0 rounded-2xl border border-line">
+            <table class="data-table min-w-[920px] text-left text-sm">
               <thead class="bg-ink/80 text-xs uppercase tracking-widest text-mist">
                 <tr>
                   <th class="px-4 py-3 font-medium">Round</th>
-                  <th class="px-4 py-3 font-medium">Status &amp; Reason</th>
+                  <th class="allow-wrap px-4 py-3 font-medium">Status &amp; Reason</th>
                   <th class="px-4 py-3 font-medium">Verifier(s)</th>
                   <th class="px-4 py-3 font-medium">Mining 84%</th>
                   <th class="px-4 py-3 font-medium">Validator 15%</th>
@@ -1214,7 +1245,7 @@ cargo build --release</pre>
             <div class="rounded-2xl border border-line bg-ink/70 p-4 sm:col-span-2 xl:col-span-1">
               <dt class="text-xs uppercase tracking-widest text-mist">Total BTAI issuance</dt>
               <dd id="bitpool-issuance" class="btai-amount mt-2 font-display text-2xl">
-                <img src="/logo.svg" alt="" class="btai-logo" width="28" height="28" />
+                <img src="/logo.svg?v=cubes" alt="" class="btai-logo" width="28" height="28" />
                 <span id="bitpool-issuance-value">—</span>
               </dd>
               <p class="mt-1 text-xs text-mist">Hard cap 100,000,000 BTAI</p>
@@ -1229,19 +1260,19 @@ cargo build --release</pre>
         </div>
 
         <div class="mt-8 grid gap-6 xl:grid-cols-2">
-          <div>
-            <div class="flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center justify-between gap-3">
               <h3 class="font-display text-xl">Latest blocks</h3>
               <p class="text-xs uppercase tracking-widest text-mist">Last 10</p>
             </div>
-            <div class="mt-4 overflow-x-auto rounded-2xl border border-line">
-              <table class="min-w-full text-left text-sm">
+            <div class="table-scroll mt-4 min-w-0 rounded-2xl border border-line">
+              <table class="data-table min-w-[640px] text-left text-sm">
                 <thead class="bg-ink/80 text-xs uppercase tracking-widest text-mist">
                   <tr>
-                    <th class="px-4 py-3 font-medium">Block</th>
+                    <th class="w-28 px-4 py-3 font-medium">Block</th>
                     <th class="px-4 py-3 font-medium">Hash</th>
-                    <th class="px-4 py-3 font-medium">Extrinsics</th>
-                    <th class="px-4 py-3 font-medium">Time ago</th>
+                    <th class="w-28 px-4 py-3 font-medium">Extrinsics</th>
+                    <th class="w-28 px-4 py-3 font-medium">Time ago</th>
                   </tr>
                 </thead>
                 <tbody id="bitpool-blocks" class="divide-y divide-line/80 bg-ink/40">
@@ -1251,23 +1282,23 @@ cargo build --release</pre>
             </div>
           </div>
 
-          <div>
-            <div class="flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center justify-between gap-3">
               <h3 class="font-display text-xl">Active miners and round leaderboard</h3>
               <p id="bitpool-pool-help" class="btai-amount shrink-0 whitespace-nowrap text-xs text-mist">
-                <img src="/logo.svg" alt="" class="btai-logo" width="16" height="16" />
+                <img src="/logo.svg?v=cubes" alt="" class="btai-logo" width="16" height="16" />
                 <span id="bitpool-pool-help-text">84 BTAI miner pool</span>
               </p>
             </div>
-            <div class="mt-4 overflow-x-auto rounded-2xl border border-line">
-              <table class="min-w-full text-left text-sm">
+            <div class="table-scroll mt-4 min-w-0 rounded-2xl border border-line">
+              <table class="data-table min-w-[720px] text-left text-sm">
                 <thead class="bg-ink/80 text-xs uppercase tracking-widest text-mist">
                   <tr>
                     <th class="px-4 py-3 font-medium">Miner</th>
-                    <th class="px-4 py-3 font-medium">Status</th>
-                    <th class="px-4 py-3 font-medium">VRAM tier</th>
-                    <th class="px-4 py-3 font-medium">Work score</th>
-                    <th class="px-4 py-3 font-medium">Est. share</th>
+                    <th class="w-44 px-4 py-3 font-medium">Status</th>
+                    <th class="w-28 px-4 py-3 font-medium">VRAM tier</th>
+                    <th class="w-28 px-4 py-3 font-medium">Work score</th>
+                    <th class="w-36 px-4 py-3 font-medium">Est. share</th>
                   </tr>
                 </thead>
                 <tbody id="bitpool-leaderboard" class="divide-y divide-line/80 bg-ink/40">
@@ -1428,19 +1459,30 @@ cargo build --release</pre>
       refresh();
     }
 
-    function rpcCall(ws, method, params = []) {
+    function rpcCall(ws, method, params = [], timeoutMs = 5000) {
       const id = Math.floor(Math.random() * 1e9);
       return new Promise((resolve, reject) => {
+        const timerId = setTimeout(() => {
+          ws.removeEventListener("message", onMessage);
+          reject(new Error("RPC timeout"));
+        }, timeoutMs);
         const onMessage = (event) => {
           let payload;
           try { payload = JSON.parse(event.data); } catch { return; }
           if (payload.id !== id) return;
+          clearTimeout(timerId);
           ws.removeEventListener("message", onMessage);
           if (payload.error) reject(new Error(payload.error.message || "RPC error"));
           else resolve(payload.result);
         };
         ws.addEventListener("message", onMessage);
-        ws.send(JSON.stringify({ id, jsonrpc: "2.0", method, params }));
+        try {
+          ws.send(JSON.stringify({ id, jsonrpc: "2.0", method, params }));
+        } catch (err) {
+          clearTimeout(timerId);
+          ws.removeEventListener("message", onMessage);
+          reject(err);
+        }
       });
     }
 
@@ -1554,6 +1596,7 @@ cargo build --release</pre>
     const PUBLIC_RPC = "wss://rpc.bitaichain.org";
     const RPC_STORAGE_KEY = "bitai.rpc";
     const RPC_MODE_KEY = "bitai.rpcMode";
+    const LOGO_SRC = "/logo.svg?v=cubes";
     const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
     const PINATA_GATEWAY = "https://gateway.pinata.cloud/ipfs/";
     const CIDV0_RE = /^Qm[1-9A-HJ-NP-Za-km-z]{44}$/;
@@ -1839,8 +1882,9 @@ cargo build --release</pre>
       const candidates = rpcCandidates();
       let lastError = null;
       for (const url of candidates) {
+        let provider = null;
         try {
-          const provider = new WsProvider(url, 2500);
+          provider = new WsProvider(url, 2500);
           const next = await ApiPromise.create({ provider, throwOnConnect: true });
           await next.isReady;
           api = next;
@@ -1848,6 +1892,7 @@ cargo build --release</pre>
           return api;
         } catch (err) {
           lastError = err;
+          try { await provider?.disconnect(); } catch { /* ignore leaked sockets */ }
         }
       }
       throw new Error(lastError?.message || "Unable to connect to a bitAI RPC endpoint.");
@@ -1883,6 +1928,14 @@ cargo build --release</pre>
     function faucetBaseUrl() {
       const typed = (faucetUi.url?.value || "").trim().replace(/\/+$/, "");
       return typed || DEFAULT_FAUCET_URL;
+    }
+
+    function friendlyFetchError(err, service) {
+      const message = err && err.message ? err.message : String(err || "request failed");
+      if (/failed to fetch|networkerror|load failed|cors/i.test(message)) {
+        return `${service} is unreachable from this page. Open https://bitaichain.org or check the API URL.`;
+      }
+      return message;
     }
 
     function fillFaucetAddress(address) {
@@ -1933,7 +1986,7 @@ cargo build --release</pre>
         }
       } catch (err) {
         faucetUi.balance.textContent = "Faucet Balance: unavailable";
-        if (faucetUi.statusLine) faucetUi.statusLine.textContent = err.message;
+        if (faucetUi.statusLine) faucetUi.statusLine.textContent = friendlyFetchError(err, "Faucet");
       }
     }
 
@@ -1946,7 +1999,7 @@ cargo build --release</pre>
         faucetChallenge = await faucetFetch("/challenge");
         faucetUi.question.textContent = faucetChallenge.question || "Solve the challenge";
       } catch (err) {
-        faucetUi.question.textContent = err.message;
+        faucetUi.question.textContent = friendlyFetchError(err, "Faucet challenge");
       }
     }
 
@@ -1957,6 +2010,10 @@ cargo build --release</pre>
       const answer = (faucetUi.answer?.value || "").trim();
       if (!address) {
         setFaucetClaimStatus("Enter a 5... wallet address.", "error");
+        return;
+      }
+      if (!isSs58Address(address)) {
+        setFaucetClaimStatus("Enter a valid SS58 wallet address.", "error");
         return;
       }
       if (!faucetChallenge?.token) {
@@ -1980,7 +2037,7 @@ cargo build --release</pre>
         await refreshFaucetStatus();
         await loadFaucetChallenge();
       } catch (err) {
-        setFaucetClaimStatus(err.message, "error");
+        setFaucetClaimStatus(friendlyFetchError(err, "Faucet"), "error");
         await loadFaucetChallenge();
       } finally {
         faucetClaiming = false;
@@ -2070,6 +2127,9 @@ cargo build --release</pre>
     }
 
     function readForm() {
+      if (!ui.modelCid || !ui.dataCid || !ui.tier || !ui.epochs || !ui.bounty) {
+        throw new Error("The task form is incomplete.");
+      }
       const modelCid = ui.modelCid.value.trim();
       const dataCid = ui.dataCid.value.trim();
       const tier = ui.tier.value;
@@ -2094,6 +2154,7 @@ cargo build --release</pre>
     }
 
     async function refreshTasks() {
+      if (!ui.tasks) return;
       try {
         await connectApi();
         const nextId = (await api.query.bitaiPouw.nextTaskId()).toNumber();
@@ -2197,7 +2258,7 @@ cargo build --release</pre>
       }
 
       submitting = true;
-      ui.submit.disabled = true;
+      if (ui.submit) ui.submit.disabled = true;
       setStep("pending");
       setTxStatus(`Pending · submitting ${form.modelCid} for ${form.epochs} round(s) with a ${form.bounty} BTAI bounty (${form.bountyPlanck} units).`);
 
@@ -2255,7 +2316,7 @@ cargo build --release</pre>
         setTxStatus(err.message || "Transaction failed.", "error");
       } finally {
         submitting = false;
-        ui.submit.disabled = false;
+        if (ui.submit) ui.submit.disabled = false;
       }
     }
 
@@ -2315,7 +2376,7 @@ cargo build --release</pre>
     }
 
     function btaiAmountHtml(text) {
-      return `<span class="btai-amount"><img src="/logo.svg" alt="" class="btai-logo" width="18" height="18" />${text}</span>`;
+      return `<span class="btai-amount"><img src="${LOGO_SRC}" alt="" class="btai-logo" width="18" height="18" />${escapeHtml(text)}</span>`;
     }
 
     function timeAgo(timestampMs) {
@@ -2406,6 +2467,7 @@ cargo build --release</pre>
     }
 
     async function loadLatestBlocks(bestNumber) {
+      if (!poolUi.blocks) return;
       const start = Math.max(0, bestNumber - 9);
       const numbers = [];
       for (let n = bestNumber; n >= start; n--) numbers.push(n);
@@ -2423,17 +2485,17 @@ cargo build --release</pre>
       }
       poolUi.blocks.innerHTML = rows.map((row) => `
         <tr class="hover:bg-white/5">
-          <td class="px-4 py-3 font-mono">
+          <td class="whitespace-nowrap px-4 py-3 font-mono">
             <button type="button" data-block="${row.number}" class="text-mint hover:underline">#${row.number}</button>
           </td>
-          <td class="px-4 py-3">
-            <div class="flex items-center gap-2">
+          <td class="whitespace-nowrap px-4 py-3">
+            <div class="flex items-center gap-2 whitespace-nowrap">
               <span class="font-mono text-xs text-slate-300" title="${escapeHtml(row.hash)}">${escapeHtml(shortHash(row.hash))}</span>
               ${copyButton(row.hash)}
             </div>
           </td>
-          <td class="px-4 py-3 font-mono">${row.extrinsics}</td>
-          <td class="px-4 py-3 text-mist" data-ts="${row.timestamp}">${timeAgo(row.timestamp)}</td>
+          <td class="whitespace-nowrap px-4 py-3 font-mono">${row.extrinsics}</td>
+          <td class="whitespace-nowrap px-4 py-3 text-mist" data-ts="${row.timestamp}">${timeAgo(row.timestamp)}</td>
         </tr>
       `).join("") || `<tr><td colspan="4" class="px-4 py-6 text-mist">No blocks available yet.</td></tr>`;
     }
@@ -2475,12 +2537,13 @@ cargo build --release</pre>
 
     function minerStatusBadge(miner, round) {
       if (minerSubmittedThisRound(miner)) {
-        return `<span class="inline-flex rounded-full border border-mint/40 bg-mint/10 px-2.5 py-1 text-[11px] font-semibold text-mint">Mining Round #${escapeHtml(String(round))}</span>`;
+        return `<span class="status-pill rounded-full border border-mint/40 bg-mint/10 px-2.5 py-1 text-[11px] font-semibold text-mint">Mining Round #${escapeHtml(String(round))}</span>`;
       }
-      return `<span class="inline-flex rounded-full border border-line bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-mist">Ready</span>`;
+      return `<span class="status-pill rounded-full border border-line bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-mist">Ready</span>`;
     }
 
     async function loadLeaderboard(round) {
+      if (!poolUi.leaderboard) return 0;
       const minerEntries = await api.query.bitaiPouw.miners.entries();
       const workEntries = await api.query.bitaiPouw.minerWork.entries(round);
       const committed = await loadRoundMinerSet(api.query.bitaiPouw.commits, round);
@@ -2517,8 +2580,8 @@ cargo build --release</pre>
 
       const totalWork = miners.reduce((sum, miner) => sum + miner.work, 0n);
       const pool = minerPoolForRound(round);
-      poolUi.poolHelp.textContent = `${formatBtai(pool, 2)} miner pool this round`;
-      poolUi.miners.textContent = miners.length.toLocaleString("en-US");
+      if (poolUi.poolHelp) poolUi.poolHelp.textContent = `${formatBtai(pool, 2)} miner pool this round`;
+      if (poolUi.miners) poolUi.miners.textContent = miners.length.toLocaleString("en-US");
 
       if (!miners.length) {
         poolUi.leaderboard.innerHTML = `<tr><td colspan="5" class="px-4 py-6 text-mist">No miners are currently active.</td></tr>`;
@@ -2529,16 +2592,16 @@ cargo build --release</pre>
         const share = totalWork > 0n ? (pool * miner.work) / totalWork : 0n;
         return `
           <tr class="hover:bg-white/5">
-            <td class="px-4 py-3">
-              <div class="flex items-center gap-2">
+            <td class="whitespace-nowrap px-4 py-3">
+              <div class="flex items-center gap-2 whitespace-nowrap">
                 <button type="button" data-address="${escapeHtml(miner.address)}" class="font-mono text-xs text-mint hover:underline" title="${escapeHtml(miner.address)}">${escapeHtml(shortAddr(miner.address))}</button>
                 ${copyButton(miner.address)}
               </div>
             </td>
-            <td class="px-4 py-3">${minerStatusBadge(miner, round)}</td>
-            <td class="px-4 py-3">${escapeHtml(tierLabel(miner.tier))}</td>
-            <td class="px-4 py-3 font-mono">${formatInt(miner.work)}</td>
-            <td class="px-4 py-3 font-mono text-mint">${btaiAmountHtml(formatBtai(share, 4))}</td>
+            <td class="whitespace-nowrap px-4 py-3">${minerStatusBadge(miner, round)}</td>
+            <td class="whitespace-nowrap px-4 py-3">${escapeHtml(tierLabel(miner.tier))}</td>
+            <td class="whitespace-nowrap px-4 py-3 font-mono">${formatInt(miner.work)}</td>
+            <td class="whitespace-nowrap px-4 py-3 font-mono text-mint">${btaiAmountHtml(formatBtai(share, 4))}</td>
           </tr>
         `;
       }).join("");
@@ -2812,6 +2875,7 @@ cargo build --release</pre>
     document.getElementById("bitpool")?.addEventListener("click", async (event) => {
       const copy = event.target.closest("[data-copy]");
       if (copy) {
+        if (!copy.dataset.copy) return;
         try {
           await navigator.clipboard.writeText(copy.dataset.copy);
           copy.textContent = "Copied";
@@ -3179,6 +3243,7 @@ cargo build --release</pre>
       let minerTotal = 0n;
       let validatorTotal = 0n;
       let bountyTotal = 0n;
+      if (!ui.rows || !ui.status) return;
       ui.rows.innerHTML = rows.map((row) => {
         minerTotal += row.mining;
         validatorTotal += row.validating;
@@ -3188,26 +3253,27 @@ cargo build --release</pre>
           : "text-gold";
         return `
           <tr class="hover:bg-white/5">
-            <td class="px-4 py-3 font-mono">#${row.round}</td>
-            <td class="px-4 py-3"><span class="${statusClass} font-semibold">${escapeHtml(row.status)}</span><span class="mt-1 block text-xs text-mist">${escapeHtml(row.reason)}</span></td>
-            <td class="px-4 py-3 font-mono text-xs">${escapeHtml(row.verifiers)}</td>
-            <td class="px-4 py-3 font-mono text-mint">${btaiAmountHtml(formatBtai(row.mining, 4))}</td>
-            <td class="px-4 py-3 font-mono text-mint">${btaiAmountHtml(formatBtai(row.validating, 4))}</td>
-            <td class="px-4 py-3 font-mono text-gold">${btaiAmountHtml(formatBtai(row.bounty, 4))}</td>
+            <td class="whitespace-nowrap px-4 py-3 font-mono">#${row.round}</td>
+            <td class="allow-wrap px-4 py-3"><span class="${statusClass} font-semibold">${escapeHtml(row.status)}</span><span class="mt-1 block text-xs text-mist">${escapeHtml(row.reason)}</span></td>
+            <td class="whitespace-nowrap px-4 py-3 font-mono text-xs">${escapeHtml(row.verifiers)}</td>
+            <td class="whitespace-nowrap px-4 py-3 font-mono text-mint">${btaiAmountHtml(formatBtai(row.mining, 4))}</td>
+            <td class="whitespace-nowrap px-4 py-3 font-mono text-mint">${btaiAmountHtml(formatBtai(row.validating, 4))}</td>
+            <td class="whitespace-nowrap px-4 py-3 font-mono text-gold">${btaiAmountHtml(formatBtai(row.bounty, 4))}</td>
           </tr>
         `;
       }).join("") || `<tr><td colspan="6" class="px-4 py-6 text-mist">No rounds found in the scanned window.</td></tr>`;
-      ui.totals.classList.remove("hidden");
-      ui.totalMiner.innerHTML = btaiAmountHtml(formatBtai(minerTotal, 4));
-      ui.totalValidator.innerHTML = btaiAmountHtml(formatBtai(validatorTotal, 4));
-      ui.totalBounty.innerHTML = btaiAmountHtml(formatBtai(bountyTotal, 4));
-      ui.totalAll.innerHTML = btaiAmountHtml(formatBtai(minerTotal + validatorTotal + bountyTotal, 4));
+      if (ui.totals) ui.totals.classList.remove("hidden");
+      if (ui.totalMiner) ui.totalMiner.innerHTML = btaiAmountHtml(formatBtai(minerTotal, 4));
+      if (ui.totalValidator) ui.totalValidator.innerHTML = btaiAmountHtml(formatBtai(validatorTotal, 4));
+      if (ui.totalBounty) ui.totalBounty.innerHTML = btaiAmountHtml(formatBtai(bountyTotal, 4));
+      if (ui.totalAll) ui.totalAll.innerHTML = btaiAmountHtml(formatBtai(minerTotal + validatorTotal + bountyTotal, 4));
       ui.status.textContent = `Audited ${shortAddr(address)} · ${rows.length} rounds · ${scanned} blocks · ${cached} cached · ${elapsedMs} ms`;
     }
 
     async function loadRoundHistory(rawAddress) {
       const ui = historyUi();
-      const typed = String(rawAddress || ui.address.value || "").trim();
+      if (!ui.status) return;
+      const typed = String(rawAddress || ui.address?.value || "").trim();
       if (!typed) {
         ui.status.textContent = "Enter a 5... SS58 address or connect SubWallet.";
         return;
@@ -3217,7 +3283,8 @@ cargo build --release</pre>
         return;
       }
       const address = normalizeSs58(typed);
-      ui.address.value = address;
+      if (ui.address) ui.address.value = address;
+      if (!ui.rows) return;
       if (roundHistoryLoading) {
         roundHistoryQueuedAddress = address;
         return;
@@ -3267,7 +3334,7 @@ cargo build --release</pre>
         }
       } catch (err) {
         ui.status.textContent = err.message || "Round history scan failed.";
-        ui.rows.innerHTML = `<tr><td colspan="6" class="px-4 py-6 text-gold">${escapeHtml(err.message || "Round history scan failed.")}</td></tr>`;
+        if (ui.rows) ui.rows.innerHTML = `<tr><td colspan="6" class="px-4 py-6 text-gold">${escapeHtml(err.message || "Round history scan failed.")}</td></tr>`;
       } finally {
         roundHistoryLoading = false;
         if (roundHistoryQueuedAddress) {
@@ -3343,7 +3410,7 @@ cargo build --release</pre>
 
     ui.tasks?.addEventListener("click", async (event) => {
       const copy = event.target.closest("[data-copy]");
-      if (!copy) return;
+      if (!copy || !copy.dataset.copy) return;
       try {
         await navigator.clipboard.writeText(copy.dataset.copy);
         copy.textContent = "Copied";
@@ -3583,11 +3650,11 @@ cargo build --release</pre>
               </div>`;
           rows.push(`
             <tr data-hub-round="${round}">
-              <td class="px-4 py-3 font-mono">#${round}</td>
-              <td class="px-4 py-3">${escapeHtml(taskType)}</td>
-              <td class="px-4 py-3" data-hub-privacy="${escapeHtml(cid)}">${privacy}</td>
-              <td class="px-4 py-3 font-mono">${bestWork === 0n ? "—" : bestWork.toString()}</td>
-              <td class="px-4 py-3">${action}<div class="mt-1 break-all font-mono text-[11px] text-mist">${cid ? escapeHtml(cid) : "—"}</div></td>
+              <td class="whitespace-nowrap px-4 py-3 font-mono">#${round}</td>
+              <td class="whitespace-nowrap px-4 py-3">${escapeHtml(taskType)}</td>
+              <td class="whitespace-nowrap px-4 py-3" data-hub-privacy="${escapeHtml(cid)}">${privacy}</td>
+              <td class="whitespace-nowrap px-4 py-3 font-mono">${bestWork === 0n ? "—" : bestWork.toString()}</td>
+              <td class="allow-wrap px-4 py-3">${action}<div class="mt-1 break-all font-mono text-[11px] text-mist">${cid ? escapeHtml(cid) : "—"}</div></td>
             </tr>
           `);
           if (cid && isDownloadableIpfsCid(cid)) pendingPrivacy.push(cid);
@@ -3796,7 +3863,7 @@ cargo build --release</pre>
         renderNewsPosts();
       } catch (err) {
         newsPosts = [];
-        if (status) status.textContent = "Unable to load news right now.";
+        if (status) status.textContent = friendlyFetchError(err, "News");
         renderNewsPosts();
       }
     }
@@ -3936,7 +4003,7 @@ cargo build --release</pre>
 
   <script>
     (function syncHeroTelemetry() {
-      const badge = document.getElementById("hero-live-badge");
+      const badgeText = document.getElementById("hero-live-text");
       const block = document.getElementById("hero-stat-block");
       const round = document.getElementById("hero-stat-round");
       const miners = document.getElementById("hero-stat-miners");
@@ -3955,12 +4022,12 @@ cargo build --release</pre>
         if (rpcLine && endpoint && endpoint.textContent && endpoint.textContent !== "—") {
           rpcLine.textContent = endpoint.textContent;
         }
-        if (!badge) return;
+        if (!badgeText) return;
         const live = (bitpoolStatus && /Live|Connected/.test(bitpoolStatus.textContent || ""))
           || (statusLabel && statusLabel.textContent === "Connected");
-        badge.lastChild.textContent = live
-          ? " v2.2.1 LIVE • EU Bootnode Connected"
-          : " v2.2.1 • Connecting to EU Bootnode";
+        badgeText.textContent = live
+          ? "v2.2.1 LIVE • EU Bootnode Connected"
+          : "v2.2.1 • Connecting to EU Bootnode";
       };
 
       const watch = (node) => {
