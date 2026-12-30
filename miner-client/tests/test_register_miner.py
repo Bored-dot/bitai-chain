@@ -61,8 +61,15 @@ class FakeApi:
             "call_params": call_params,
         }
 
-    def create_signed_extrinsic(self, call: dict[str, Any], keypair: miner.Keypair) -> dict[str, Any]:
-        return {"call": call, "address": keypair.ss58_address}
+    def rpc_request(self, method: str, params: Optional[list[Any]] = None) -> dict[str, Any]:
+        if method == "system_accountNextIndex":
+            return {"result": int(self.account.get("nonce") or 0)}
+        raise AssertionError(f"unexpected rpc {method}")
+
+    def create_signed_extrinsic(
+        self, call: dict[str, Any], keypair: miner.Keypair, nonce: Optional[int] = None
+    ) -> dict[str, Any]:
+        return {"call": call, "address": keypair.ss58_address, "nonce": nonce}
 
     def submit_extrinsic(self, extrinsic: dict[str, Any], wait_for_inclusion: bool = False) -> FakeReceipt:
         self.submits.append(

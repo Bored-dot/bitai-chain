@@ -22,6 +22,8 @@ set "RPC_URL=%PUBLIC_URL%"
 set "BOOTNODE=/dns4/boot1.bitaichain.org/tcp/30333/ws/p2p/12D3KooWSEiQYheHxeFKzSCYPtJaWRYDEMPDPg6T33TtxJJ774D9"
 set "CUDA_INDEX=https://download.pytorch.org/whl/cu124"
 set "ROLE=both"
+set "INTENSITY=auto"
+if defined BITAI_INTENSITY set "INTENSITY=%BITAI_INTENSITY%"
 set "WALLET_PATH=%WALLET_FILE%"
 set "PYTHON_EXE="
 set "HAS_NVIDIA=0"
@@ -69,6 +71,8 @@ if not errorlevel 1 (
 call :choose_connection
 if errorlevel 1 goto :fail
 call :choose_role
+if errorlevel 1 goto :fail
+call :choose_intensity
 if errorlevel 1 goto :fail
 call :ensure_wallet
 if errorlevel 1 goto :fail
@@ -361,6 +365,36 @@ if /I "%ROLE%"=="validator" (
 echo Role    %ROLE%
 exit /b 0
 
+:choose_intensity
+if defined BITAI_INTENSITY (
+  echo GPU     intensity %INTENSITY%
+  exit /b 0
+)
+echo.
+echo GPU intensity mode (training math stays identical in every mode):
+echo   1: light   quieter GPU, longer inter-step sleeps
+echo   2: medium  balanced sleeps
+echo   3: high    full speed, no extra sleeps
+echo   4: auto    thermal/power closed loop (default)
+set "INTENSITY_CHOICE="
+set /p "INTENSITY_CHOICE=Choice [4]: "
+if "%INTENSITY_CHOICE%"=="" set "INTENSITY_CHOICE=4"
+set "INTENSITY=auto"
+if "%INTENSITY_CHOICE%"=="1" set "INTENSITY=light"
+if "%INTENSITY_CHOICE%"=="2" set "INTENSITY=medium"
+if "%INTENSITY_CHOICE%"=="3" set "INTENSITY=high"
+if "%INTENSITY_CHOICE%"=="4" set "INTENSITY=auto"
+if /I "%INTENSITY_CHOICE%"=="light" set "INTENSITY=light"
+if /I "%INTENSITY_CHOICE%"=="medium" set "INTENSITY=medium"
+if /I "%INTENSITY_CHOICE%"=="high" set "INTENSITY=high"
+if /I "%INTENSITY_CHOICE%"=="auto" set "INTENSITY=auto"
+if /I not "%INTENSITY_CHOICE%"=="1" if /I not "%INTENSITY_CHOICE%"=="2" if /I not "%INTENSITY_CHOICE%"=="3" if /I not "%INTENSITY_CHOICE%"=="4" if /I not "%INTENSITY_CHOICE%"=="light" if /I not "%INTENSITY_CHOICE%"=="medium" if /I not "%INTENSITY_CHOICE%"=="high" if /I not "%INTENSITY_CHOICE%"=="auto" (
+  echo Unknown intensity '%INTENSITY_CHOICE%'. Using auto.
+  set "INTENSITY=auto"
+)
+echo GPU     intensity %INTENSITY%
+exit /b 0
+
 :wallet_file_ready
 set "CHECK_WALLET=%~1"
 if not exist "%CHECK_WALLET%" exit /b 1
@@ -559,17 +593,18 @@ goto :wait_for_rpc
 
 :launch_miner
 echo.
-echo Starting miner.py --role %ROLE% --url %RPC_URL%
+echo Starting miner.py --role %ROLE% --url %RPC_URL% --intensity %INTENSITY%
 echo Wallet file: %WALLET_PATH%
 echo.
 set "BITAI_WALLET_FILE=%WALLET_PATH%"
 set "BITAI_URL=%RPC_URL%"
 set "BITAI_ROLE=%ROLE%"
+set "BITAI_INTENSITY=%INTENSITY%"
 pushd "%MINER_DIR%"
 if "%BLOCK_PRODUCER_MODE%"=="1" (
-  "%VENV_PY%" miner.py --url %RPC_URL% --role %ROLE% --register-block-producer
+  "%VENV_PY%" miner.py --url %RPC_URL% --role %ROLE% --intensity %INTENSITY% --register-block-producer
 ) else (
-  "%VENV_PY%" miner.py --url %RPC_URL% --role %ROLE%
+  "%VENV_PY%" miner.py --url %RPC_URL% --role %ROLE% --intensity %INTENSITY%
 )
 set "MINER_RC=!ERRORLEVEL!"
 popd

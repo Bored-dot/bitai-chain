@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import gc
 import hashlib
 import json
 import logging
@@ -20,6 +21,7 @@ import re
 import secrets
 import select
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -174,6 +176,12 @@ DATASET_FEATURE_KEYS = ("x", "features", "inputs", "data", "X")
 DATASET_LABEL_KEYS = ("y", "labels", "targets", "Y")
 
 TIER_ORDER = {"Tier1": 1, "Tier2": 2, "Tier3": 3}
+SHUTDOWN_UNREGISTER_TIMEOUT_S = 8.0
+PRIORITY_RETRY_BACKOFF_S = 1.5
+VALIDATOR_JAIL_GUIDANCE = (
+    "This account is jailed for validation. Create a fresh sub-account with 15 BTAI to validate."
+)
+_VALIDATOR_UNREGISTER_DONE = threading.Event()
 
 
 # ---------------------------------------------------------------------------
@@ -798,6 +806,24 @@ def enable_consensus_determinism() -> None:
         torch.backends.cudnn.benchmark = False
 
 
+def is_priority_too_low_error(value: Any) -> bool:
+    """True for RPC pool rejections that should refresh the pending nonce and retry once."""
+    text = str(value or "").lower()
+    return (
+        "1014" in text
+        or "priority is too low" in text
+        or "temporarily banned" in text
+    )
+
+
+def is_validator_jailed_error(exc: BaseException) -> bool:
+    return "ValidatorJailed" in str(exc)
+
+
+class ValidatorJailedError(RuntimeError):
+    """Raised when the signing account is jailed and cannot validate."""
+
+
 def is_transport_error(exc: BaseException) -> bool:
     """True for WebSocket / socket failures that should trigger one reconnect."""
     transport_types: tuple[type[BaseException], ...] = (
@@ -1103,6 +1129,8 @@ class IntensityHotkeys:
                 return False
         except Exception:
             return False
+        if os.name == "nt":
+            return self._start_windows()
         try:
             import termios
             import tty
@@ -1165,12 +1193,53 @@ class IntensityHotkeys:
                 if mode:
                     try:
                         self.controller.set_mode(mode, source="hotkey")
-                    except Exception:
-                        pass
-        except Exception:
-            pass
+                    except Exception as exc:  # noqa: BLE001
+                        LOG.warning("GPU intensity hotkey %s failed: %s", char, exc)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("GPU intensity hotkey listener stopped: %s", exc)
         finally:
             self._restore_terminal()
+
+    def _start_windows(self) -> bool:
+        try:
+            import msvcrt  # noqa: F401
+        except ImportError:
+            return False
+        try:
+            if not sys.stdin.isatty():
+                return False
+        except Exception:
+            return False
+        atexit.register(self.stop)
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run_windows, name="bitai-intensity-hotkeys", daemon=True)
+        self._thread.start()
+        self._active = True
+        LOG.info("GPU intensity hotkeys: [1] Light  [2] Medium  [3] High  [4] Auto")
+        return True
+
+    def _run_windows(self) -> None:
+        try:
+            import msvcrt
+        except ImportError:
+            return
+        try:
+            while not self._stop.is_set():
+                try:
+                    if not msvcrt.kbhit():
+                        time.sleep(0.25)
+                        continue
+                    char = msvcrt.getwch()
+                except Exception:
+                    break
+                mode = HOTKEY_TO_INTENSITY.get(char)
+                if mode:
+                    try:
+                        self.controller.set_mode(mode, source="hotkey")
+                    except Exception as exc:  # noqa: BLE001
+                        LOG.warning("GPU intensity hotkey %s failed: %s", char, exc)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("GPU intensity hotkey listener stopped: %s", exc)
 
 
 def round_reward_planck(round_index: int) -> int:
@@ -2027,17 +2096,22 @@ def atomic_write_bytes(path: Path, payload: bytes) -> Path:
     return dest
 
 
-def save_model_safetensors(model: nn.Module, path: Path) -> None:
-    assert_safe_model_path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+def snapshot_model_state_dict(model: nn.Module) -> dict[str, torch.Tensor]:
+    """Copy trainable weights to CPU so GPU/optimizer state can be released before I/O."""
     if isinstance(model, UniversalSafetensorsModel):
         raw = model.checkpoint_state_dict()
     else:
         raw = model.state_dict()
-    tensors = {k: v.detach().cpu().contiguous() for k, v in raw.items()}
+    return {key: value.detach().cpu().contiguous() for key, value in raw.items()}
+
+
+def save_state_dict_safetensors(tensors: dict[str, torch.Tensor], path: Path) -> None:
+    assert_safe_model_path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {key: value.detach().cpu().contiguous() for key, value in tensors.items()}
     tmp_path = atomic_temp_path(path)
     try:
-        save_file(tensors, str(tmp_path))
+        save_file(payload, str(tmp_path))
         os.replace(tmp_path, path)
     except Exception:
         try:
@@ -2049,9 +2123,16 @@ def save_model_safetensors(model: nn.Module, path: Path) -> None:
     assert_safe_model_path(path, must_exist=True)
 
 
+def save_model_safetensors(model: nn.Module, path: Path) -> None:
+    save_state_dict_safetensors(snapshot_model_state_dict(model), path)
+
+
 def read_safetensors_state(path: Path) -> dict[str, torch.Tensor]:
     assert_safe_model_path(path, must_exist=True)
-    return load_file(str(path), device="cpu")
+    try:
+        return load_file(str(path), device="cpu")
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"corrupted .safetensors checkpoint: {path.name}") from exc
 
 
 def load_model_safetensors(model: nn.Module, path: Path) -> None:
@@ -2681,12 +2762,13 @@ def maybe_load_task_model(model: nn.Module, model_cid: str, artifact_dir: Path) 
     except requests.RequestException as exc:
         LOG.warning("IPFS model fetch failed (%s); falling back to synthetic weights", exc)
         return False
-    except RuntimeError as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         message = str(exc).lower()
         if "cannot fetch ipfs cid" in message:
             LOG.warning("IPFS model %s unavailable (%s); falling back to synthetic weights", cid, exc)
             return False
-        raise
+        LOG.warning("IPFS model %s is unusable (%s); falling back to synthetic weights", cid, exc)
+        return False
     LOG.info("loaded task model from IPFS CID %s", cid)
     return True
 
@@ -2907,7 +2989,7 @@ def resolve_round_model(
         raise RuntimeError(
             f"paid task model CID {cid} unavailable from IPFS; skipping round"
         ) from exc
-    except RuntimeError as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         message = str(exc).lower()
         if "cannot fetch ipfs cid" in message:
             LOG.warning(
@@ -2918,7 +3000,14 @@ def resolve_round_model(
             raise RuntimeError(
                 f"paid task model CID {cid} unavailable from IPFS; skipping round"
             ) from exc
-        raise
+        LOG.warning(
+            "paid task model CID %s is corrupted or unreadable (%s); skipping round",
+            cid,
+            exc,
+        )
+        raise RuntimeError(
+            f"paid task model CID {cid} is corrupted; skipping round"
+        ) from exc
     model = load_state_dict(
         state,
         input_dim=input_dim,
@@ -2955,12 +3044,13 @@ def maybe_load_task_dataset(
     except requests.RequestException as exc:
         LOG.warning("IPFS dataset fetch failed (%s); falling back to synthetic data", exc)
         return make_dataset(seed, n=4096, input_dim=input_dim)
-    except RuntimeError as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         message = str(exc).lower()
         if "cannot fetch ipfs cid" in message:
             LOG.warning("IPFS dataset %s unavailable (%s); falling back to synthetic data", cid, exc)
             return make_dataset(seed, n=4096, input_dim=input_dim)
-        raise
+        LOG.warning("IPFS dataset %s is corrupted or unreadable (%s); falling back to synthetic data", cid, exc)
+        return make_dataset(seed, n=4096, input_dim=input_dim)
     if features.size(1) != input_dim:
         raise RuntimeError(
             f"dataset input_dim {features.size(1)} does not match task architecture {input_dim}"
@@ -3011,7 +3101,11 @@ def maybe_load_universal_dataset(
         )
         return None
     dest = artifact_dir / "task_data.safetensors"
-    download_ipfs_safetensors(cid, dest)
+    try:
+        download_ipfs_safetensors(cid, dest)
+    except (requests.RequestException, RuntimeError, OSError, ValueError) as exc:
+        LOG.warning("paid task dataset CID %s unavailable or corrupted (%s); skipping dataset", cid, exc)
+        return None
     if not safetensors_has_dataset_keys(dest) and safetensors_has_float_weights(dest):
         LOG.info(
             "data_cid %s contains float model weights without feature/label keys; "
@@ -3086,14 +3180,32 @@ def is_cuda_oom_error(exc: BaseException) -> bool:
 
 
 def skip_universal_oom_round(profile: HardwareProfile, exc: BaseException) -> None:
-    if profile.device.type == "cuda" or torch.cuda.is_available():
-        try:
-            torch.cuda.empty_cache()
-        except Exception:
-            pass
+    release_host_and_device_memory()
     message = "CUDA OOM during universal model training; skipping round"
     _warn_vram_skip(message)
     raise RuntimeError(message) from exc
+
+
+def release_host_and_device_memory() -> None:
+    """Drop cached CPU/GPU allocations after training so WSL2 hosts are not OOM-killed."""
+    gc.collect()
+    cuda_available = False
+    try:
+        cuda_available = bool(torch.cuda.is_available())
+    except Exception:
+        cuda_available = False
+    if not cuda_available:
+        return
+    try:
+        torch.cuda.empty_cache()
+    except Exception:
+        pass
+    try:
+        ipc_collect = getattr(torch.cuda, "ipc_collect", None)
+        if callable(ipc_collect):
+            ipc_collect()
+    except Exception:
+        pass
 
 
 def local_ipfs_reachable() -> bool:
@@ -3436,10 +3548,15 @@ def publish_model_cid(path: Path) -> str:
     """Upload trained weights to IPFS when possible, else return a content-hash CID."""
     if not ipfs_offline_mode():
         uploaded = None
-        if local_ipfs_reachable() or ensure_local_ipfs_daemon():
-            uploaded = upload_to_local_ipfs(path)
-        pinata_cid = upload_to_pinata(path) if pinata_jwt() else None
-        uploaded = uploaded or pinata_cid
+        pinata_cid = None
+        try:
+            if local_ipfs_reachable() or ensure_local_ipfs_daemon():
+                uploaded = upload_to_local_ipfs(path)
+            pinata_cid = upload_to_pinata(path) if pinata_jwt() else None
+            uploaded = uploaded or pinata_cid
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("IPFS publish failed (%s); falling back to a local content-hash CID", exc)
+            uploaded = None
         if uploaded:
             LOG.info("uploaded trained model to IPFS: %s", uploaded)
             if pinata_cid and pinata_cid != uploaded:
@@ -3764,6 +3881,9 @@ def train_round(
         if universal and is_cuda_oom_error(exc):
             skip_universal_oom_round(profile, exc)
         raise
+    except Exception:
+        release_host_and_device_memory()
+        raise
     if not (loss_after_f == loss_after_f) or loss_after_f in (float("inf"), float("-inf")):
         LOG.warning("eval loss is non-finite after training; treating the round as not improved")
         loss_after_f = loss_before_f
@@ -3774,8 +3894,34 @@ def train_round(
             loss_after_f,
         )
 
+    LOG.info(
+        "training complete  loss %.6f -> %.6f  %.2f it/s  %.3f TFLOPS",
+        loss_before_f,
+        loss_after_f,
+        it_per_s,
+        tflops,
+    )
+    cpu_state = snapshot_model_state_dict(model)
+    _release_train_round_objects(
+        model=model,
+        optimizer=optimizer,
+        scaler=scaler,
+        criterion=criterion,
+        features=features,
+        labels=labels,
+        paid_dataset=paid_dataset,
+    )
+    model = None
+    optimizer = None
+    scaler = None
+    criterion = None
+    features = None
+    labels = None
+    paid_dataset = None
+
     model_path = artifact_dir / "model.safetensors"
-    save_model_safetensors(model, model_path)
+    save_state_dict_safetensors(cpu_state, model_path)
+    cpu_state = None
     root = merkle_root(leaves)
     (artifact_dir / "merkle.json").write_text(
         json.dumps(
@@ -3799,13 +3945,6 @@ def train_round(
             tflops=tflops,
         )
         DASHBOARD.set_status("Proof ready")
-    LOG.info(
-        "training complete  loss %.6f -> %.6f  %.2f it/s  %.3f TFLOPS",
-        loss_before_f,
-        loss_after_f,
-        it_per_s,
-        tflops,
-    )
     return TrainResult(
         loss_before=loss_to_u64(loss_before_f),
         loss_after=loss_to_u64(loss_after_f),
@@ -3818,6 +3957,30 @@ def train_round(
         it_per_s=it_per_s,
         tflops=tflops,
     )
+
+
+def _release_train_round_objects(
+    *,
+    model: Any = None,
+    optimizer: Any = None,
+    scaler: Any = None,
+    criterion: Any = None,
+    features: Any = None,
+    labels: Any = None,
+    paid_dataset: Any = None,
+) -> None:
+    try:
+        if optimizer is not None:
+            optimizer.zero_grad(set_to_none=True)
+    except Exception:
+        pass
+    try:
+        if model is not None:
+            model.to("cpu")
+    except Exception:
+        pass
+    del model, optimizer, scaler, criterion, features, labels, paid_dataset
+    release_host_and_device_memory()
 
 
 # ---------------------------------------------------------------------------
@@ -3848,6 +4011,7 @@ class ChainClient:
         self.url = url
         self.substrate: Optional[SubstrateInterface] = None
         self.pallet = PALLET
+        self._submit_lock = threading.RLock()
 
     def connect(self, timeout_s: float = 60.0, *, quiet: bool = False) -> SubstrateInterface:
         deadline = time.time() + timeout_s
@@ -3974,7 +4138,31 @@ class ChainClient:
                 return receipt
             raise RuntimeError(f"{call_function} failed: {receipt.error_message}")
 
-        return self.run(_submit)
+        with self._submit_lock:
+            return self.run(_submit)
+
+    def _pending_nonce(self, address: str) -> Optional[int]:
+        try:
+            value = self.rpc_result("system_accountNextIndex", [address])
+            return int(value or 0)
+        except Exception as exc:  # noqa: BLE001
+            if DEBUG_MODE:
+                LOG.debug("pending nonce unavailable for %s: %s", address, exc)
+            return None
+
+    def _create_signed_extrinsic(
+        self,
+        substrate: SubstrateInterface,
+        call: Any,
+        keypair: Keypair,
+        nonce: Optional[int],
+    ) -> Any:
+        if nonce is None:
+            return substrate.create_signed_extrinsic(call=call, keypair=keypair)
+        try:
+            return substrate.create_signed_extrinsic(call=call, keypair=keypair, nonce=nonce)
+        except TypeError:
+            return substrate.create_signed_extrinsic(call=call, keypair=keypair)
 
     def submit(self, keypair: Keypair, call_function: str, params: dict[str, Any]) -> Any:
         last_error: Optional[Exception] = None
@@ -3983,28 +4171,51 @@ class ChainClient:
             alt = dict(params)
             alt["tier"] = {params["tier"]: None}
             variants.append(alt)
-        for variant in variants:
-            try:
-                def _submit(substrate: SubstrateInterface, call_params: dict[str, Any] = variant) -> Any:
-                    call = substrate.compose_call(
-                        call_module=self.pallet,
-                        call_function=call_function,
-                        call_params=call_params,
-                    )
-                    extrinsic = substrate.create_signed_extrinsic(call=call, keypair=keypair)
-                    return substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
+        with self._submit_lock:
+            for variant in variants:
+                retried_priority = False
+                while True:
+                    try:
+                        def _submit(substrate: SubstrateInterface, call_params: dict[str, Any] = variant) -> Any:
+                            call = substrate.compose_call(
+                                call_module=self.pallet,
+                                call_function=call_function,
+                                call_params=call_params,
+                            )
+                            nonce = self._pending_nonce(keypair.ss58_address)
+                            extrinsic = self._create_signed_extrinsic(substrate, call, keypair, nonce)
+                            return substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
 
-                receipt = self.run(_submit)
-                if receipt.is_success:
-                    if call_function in {"reveal_proof", "verify_proof"}:
-                        ui_accepted("%s included in block %s", call_function, receipt.block_hash)
-                    else:
-                        LOG.info("%s included in block %s", call_function, receipt.block_hash)
-                    return receipt
-                last_error = RuntimeError(f"{call_function} failed: {receipt.error_message}")
-            except (SubstrateRequestException, ValueError, TypeError) as exc:
-                last_error = exc
-                continue
+                        receipt = self.run(_submit)
+                        if receipt.is_success:
+                            if call_function in {"reveal_proof", "verify_proof"}:
+                                ui_accepted("%s included in block %s", call_function, receipt.block_hash)
+                            else:
+                                LOG.info("%s included in block %s", call_function, receipt.block_hash)
+                            return receipt
+                        last_error = RuntimeError(f"{call_function} failed: {receipt.error_message}")
+                        if (not retried_priority) and is_priority_too_low_error(receipt.error_message):
+                            retried_priority = True
+                            LOG.warning(
+                                "%s rejected (%s); refreshing pending nonce and retrying once",
+                                call_function,
+                                receipt.error_message,
+                            )
+                            time.sleep(PRIORITY_RETRY_BACKOFF_S)
+                            continue
+                        break
+                    except (SubstrateRequestException, ValueError, TypeError, RuntimeError) as exc:
+                        last_error = exc
+                        if (not retried_priority) and is_priority_too_low_error(exc):
+                            retried_priority = True
+                            LOG.warning(
+                                "%s rejected (%s); refreshing pending nonce and retrying once",
+                                call_function,
+                                exc,
+                            )
+                            time.sleep(PRIORITY_RETRY_BACKOFF_S)
+                            continue
+                        break
         raise RuntimeError(str(last_error))
 
     def rpc_result(self, method: str, params: Optional[list[Any]] = None) -> Any:
@@ -4570,23 +4781,49 @@ def submit_with_pending_nonce(
     call_function: str,
     params: dict[str, Any],
 ) -> Any:
-    nonce = account_next_index(chain, keypair.ss58_address)
+    retried_priority = False
+    with chain._submit_lock:
+        while True:
+            nonce = account_next_index(chain, keypair.ss58_address)
 
-    def _submit(substrate: SubstrateInterface) -> Any:
-        call = substrate.compose_call(
-            call_module=call_module,
-            call_function=call_function,
-            call_params=params,
-        )
-        extrinsic = substrate.create_signed_extrinsic(call=call, keypair=keypair, nonce=nonce)
-        return substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
+            def _submit(substrate: SubstrateInterface, pending_nonce: int = nonce) -> Any:
+                call = substrate.compose_call(
+                    call_module=call_module,
+                    call_function=call_function,
+                    call_params=params,
+                )
+                extrinsic = substrate.create_signed_extrinsic(
+                    call=call, keypair=keypair, nonce=pending_nonce
+                )
+                return substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
 
-    receipt = chain.run(_submit)
-    if receipt is None or not getattr(receipt, "is_success", False):
-        message = getattr(receipt, "error_message", None) or f"{call_function} failed"
-        raise RuntimeError(str(message))
-    LOG.info("%s included in block %s", call_function, getattr(receipt, "block_hash", None))
-    return receipt
+            try:
+                receipt = chain.run(_submit)
+            except Exception as exc:  # noqa: BLE001
+                if (not retried_priority) and is_priority_too_low_error(exc):
+                    retried_priority = True
+                    LOG.warning(
+                        "%s rejected (%s); refreshing pending nonce and retrying once",
+                        call_function,
+                        exc,
+                    )
+                    time.sleep(PRIORITY_RETRY_BACKOFF_S)
+                    continue
+                raise
+            if receipt is None or not getattr(receipt, "is_success", False):
+                message = getattr(receipt, "error_message", None) or f"{call_function} failed"
+                if (not retried_priority) and is_priority_too_low_error(message):
+                    retried_priority = True
+                    LOG.warning(
+                        "%s rejected (%s); refreshing pending nonce and retrying once",
+                        call_function,
+                        message,
+                    )
+                    time.sleep(PRIORITY_RETRY_BACKOFF_S)
+                    continue
+                raise RuntimeError(str(message))
+            LOG.info("%s included in block %s", call_function, getattr(receipt, "block_hash", None))
+            return receipt
 
 
 def rotate_keys_cli(chain: ChainClient) -> str:
@@ -4792,10 +5029,26 @@ def submit_register_miner(chain: ChainClient, keypair: Keypair, tier: str) -> An
                     call_function="register_miner",
                     call_params=call_params,
                 )
-                extrinsic = substrate.create_signed_extrinsic(call=call, keypair=keypair)
+                nonce = chain._pending_nonce(keypair.ss58_address)
+                extrinsic = chain._create_signed_extrinsic(substrate, call, keypair, nonce)
                 return substrate.submit_extrinsic(extrinsic, wait_for_inclusion=True)
 
-            receipt = chain.run(_register)
+            retried_priority = False
+            while True:
+                try:
+                    with chain._submit_lock:
+                        receipt = chain.run(_register)
+                    break
+                except (SubstrateRequestException, ValueError, TypeError, RuntimeError) as retry_exc:
+                    if (not retried_priority) and is_priority_too_low_error(retry_exc):
+                        retried_priority = True
+                        LOG.warning(
+                            "register_miner rejected (%s); refreshing pending nonce and retrying once",
+                            retry_exc,
+                        )
+                        time.sleep(PRIORITY_RETRY_BACKOFF_S)
+                        continue
+                    raise
         except (SubstrateRequestException, ValueError, TypeError) as exc:
             last_error = exc
             last_message = extrinsic_error_message(exc=exc)
@@ -4862,12 +5115,56 @@ def not_miner_backoff_seconds(attempt: int) -> float:
     return min(NOT_MINER_BACKOFF_MAX_S, delay)
 
 
+def validator_is_jailed(chain: ChainClient, address: str) -> bool:
+    try:
+        value = chain.query("JailedValidators", [address])
+    except Exception as exc:  # noqa: BLE001
+        if is_validator_jailed_error(exc):
+            return True
+        if DEBUG_MODE:
+            LOG.debug("cannot read JailedValidators for %s: %s", address, exc)
+        return False
+    if isinstance(value, dict):
+        if "jailed" in value:
+            return bool(value.get("jailed"))
+        return bool(value)
+    return bool(value)
+
+
+def log_jailed_validator_guidance(role: str) -> None:
+    if role == "both":
+        LOG.error(
+            "account is jailed for validation; downgrading --role both to miner-only so GPU mining continues uninterrupted"
+        )
+        LOG.error("%s", VALIDATOR_JAIL_GUIDANCE)
+        return
+    LOG.error("%s", VALIDATOR_JAIL_GUIDANCE)
+
+
+def apply_startup_jail_policy(chain: ChainClient, keypair: Keypair, role: str) -> str:
+    if role not in ("validator", "both"):
+        return role
+    if not validator_is_jailed(chain, keypair.ss58_address):
+        return role
+    log_jailed_validator_guidance(role)
+    if role == "both":
+        return "miner"
+    raise ValidatorJailedError(VALIDATOR_JAIL_GUIDANCE)
+
+
 def ensure_registered_validator(chain: ChainClient, keypair: Keypair, bond_required: bool) -> None:
     ensure_account_open(chain, keypair)
+    if validator_is_jailed(chain, keypair.ss58_address):
+        raise ValidatorJailedError(VALIDATOR_JAIL_GUIDANCE)
     info = validator_info(chain, keypair.ss58_address)
     if info is None:
         LOG.info("registering validator")
-        chain.submit(keypair, "register_validator", {})
+        try:
+            chain.submit(keypair, "register_validator", {})
+        except Exception as exc:  # noqa: BLE001
+            if is_validator_jailed_error(exc):
+                raise ValidatorJailedError(VALIDATOR_JAIL_GUIDANCE) from exc
+            raise
         info = validator_info(chain, keypair.ss58_address)
     if bond_required and info is not None:
         bonded = info.get("bonded", 0)
@@ -5159,6 +5456,13 @@ def mine_one_round(
             )
         except RuntimeError as exc:
             LOG.warning("skipping round %s: %s", state["round"], exc)
+            release_host_and_device_memory()
+            if INTENSITY is not None:
+                INTENSITY.end_round_work()
+            return
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("skipping round %s after unexpected training error: %s", state["round"], exc)
+            release_host_and_device_memory()
             if INTENSITY is not None:
                 INTENSITY.end_round_work()
             return
@@ -5190,7 +5494,17 @@ def mine_one_round(
             if INTENSITY is not None:
                 INTENSITY.end_round_work()
             return
-        model_cid = publish_model_cid(output_path)
+        try:
+            model_cid = publish_model_cid(output_path)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("IPFS upload failed for round %s (%s); using content-hash CID", state["round"], exc)
+            try:
+                model_cid = model_cid_from_file(output_path)
+            except Exception as hash_exc:  # noqa: BLE001
+                LOG.warning("skipping round %s: cannot hash trained output (%s)", state["round"], hash_exc)
+                if INTENSITY is not None:
+                    INTENSITY.end_round_work()
+                return
         prune_round_outputs()
         commitment = proof_commitment(
             bytes(keypair.public_key),
@@ -5354,6 +5668,8 @@ def verify_canary_if_needed(
             {"gradient": bounded_vec_param(exact_gradient_sketch(gradient))},
         )
     except Exception as exc:  # noqa: BLE001
+        if is_validator_jailed_error(exc):
+            raise ValidatorJailedError(VALIDATOR_JAIL_GUIDANCE) from exc
         LOG.warning("verify_canary failed: %s", exc)
 
 
@@ -5449,6 +5765,8 @@ def validate_round(
                 if DASHBOARD is not None:
                     DASHBOARD.note_accepted(round_index, "validator")
             except Exception as exc:  # noqa: BLE001
+                if is_validator_jailed_error(exc):
+                    raise ValidatorJailedError(VALIDATOR_JAIL_GUIDANCE) from exc
                 if reveal_is_verified(chain, round_index, str(miner)):
                     LOG.info("proof for %s already verified by another validator", miner)
                     attempted.add(key)
@@ -5650,6 +5968,70 @@ class NetworkPoller:
             self._stop.wait(self.interval_s)
 
 
+def install_shutdown_signals() -> None:
+    def _handle_stop(signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    for signum in (getattr(signal, "SIGINT", None), getattr(signal, "SIGTERM", None), getattr(signal, "SIGBREAK", None)):
+        if signum is None:
+            continue
+        try:
+            signal.signal(signum, _handle_stop)
+        except Exception:
+            pass
+
+
+def graceful_unregister_validator(
+    chain: Optional[ChainClient],
+    keypair: Optional[Keypair],
+    role: str,
+    *,
+    timeout_s: float = SHUTDOWN_UNREGISTER_TIMEOUT_S,
+) -> bool:
+    """Best-effort unregister_validator bounded by timeout_s so shutdown never hangs."""
+    if chain is None or keypair is None:
+        return False
+    if role not in ("validator", "both"):
+        return False
+    if _VALIDATOR_UNREGISTER_DONE.is_set():
+        return True
+
+    outcome: dict[str, Any] = {"ok": False, "skipped": False, "error": None}
+
+    def _worker() -> None:
+        try:
+            info = validator_info(chain, keypair.ss58_address)
+            if info is None:
+                outcome["skipped"] = True
+                outcome["ok"] = True
+                return
+            LOG.info("shutdown: submitting unregister_validator for %s", keypair.ss58_address)
+            chain.submit(keypair, "unregister_validator", {})
+            LOG.info("shutdown: unregister_validator included; validator will not be marked offline")
+            outcome["ok"] = True
+        except Exception as exc:  # noqa: BLE001
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=_worker, name="bitai-unregister-validator", daemon=True)
+    worker.start()
+    worker.join(timeout=max(0.1, float(timeout_s)))
+    if worker.is_alive():
+        LOG.warning(
+            "unregister_validator timed out after %.0fs; exiting without waiting for RPC",
+            timeout_s,
+        )
+        _VALIDATOR_UNREGISTER_DONE.set()
+        return False
+    if outcome["ok"]:
+        _VALIDATOR_UNREGISTER_DONE.set()
+        if outcome["skipped"]:
+            LOG.info("shutdown: no Validators record to unregister")
+        return True
+    LOG.warning("shutdown: unregister_validator failed: %s", outcome["error"])
+    _VALIDATOR_UNREGISTER_DONE.set()
+    return False
+
+
 def poll_accepted_rounds(chain: ChainClient, keypair: Keypair, current_round: int, role: str) -> None:
     if DASHBOARD is None or role == "validator":
         return
@@ -5752,6 +6134,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             LOG.error("re-register failed: %s", exc)
             return 1
 
+    install_shutdown_signals()
+    _VALIDATOR_UNREGISTER_DONE.clear()
+
     profile = detect_hardware()
     gpu = GpuMonitor(profile)
     dashboard = MinerDashboard(profile, gpu)
@@ -5791,27 +6176,44 @@ def main(argv: Optional[list[str]] = None) -> int:
     LOG.info("GPU intensity %s", intensity.dashboard_label())
 
     chain = ChainClient(args.url)
+    role = args.role
     try:
         chain.connect()
         ARTIFACT_ROOT.mkdir(parents=True, exist_ok=True)
 
         try:
             boot_state = chain.round_state()
-            if args.role == "both":
+            role = apply_startup_jail_policy(chain, keypair, role)
+            if role != args.role:
+                dashboard.set_identity(keypair.ss58_address, role, args.url)
+            if role == "both":
                 LOG.info("startup --role both: register miner first, then validator")
             ensure_registered_roles(
                 chain,
                 keypair,
-                args.role,
+                role,
                 profile.tier,
                 bool(boot_state["bond_required"]),
             )
+        except ValidatorJailedError:
+            log_jailed_validator_guidance(args.role)
+            if args.role == "validator":
+                return 0
+            role = "miner"
+            dashboard.set_identity(keypair.ss58_address, role, args.url)
         except Exception as exc:  # noqa: BLE001
-            LOG.error("startup registration incomplete: %s", exc)
-            LOG.error(
-                "register_miner receipt is_success=False error_message=%s",
-                exc,
-            )
+            if is_validator_jailed_error(exc):
+                log_jailed_validator_guidance(args.role)
+                if args.role == "validator":
+                    return 0
+                role = "miner"
+                dashboard.set_identity(keypair.ss58_address, role, args.url)
+            else:
+                LOG.error("startup registration incomplete: %s", exc)
+                LOG.error(
+                    "register_miner receipt is_success=False error_message=%s",
+                    exc,
+                )
 
         if args.register_block_producer:
             try:
@@ -5853,31 +6255,46 @@ def main(argv: Optional[list[str]] = None) -> int:
                         state["difficulty"],
                     )
                     last_seen_round = state["round"]
-                    poll_accepted_rounds(chain, keypair, state["round"], args.role)
+                    poll_accepted_rounds(chain, keypair, state["round"], role)
 
-                if args.role == "both":
+                if role == "both":
                     dashboard.set_status("Mining")
                     ensure_registered_miner(chain, keypair, profile.tier, state["bond_required"])
                     if not miner_record_present(chain.miner_info(keypair.ss58_address)):
                         raise RuntimeError(
                             "register_miner is not included yet; refusing validator-only registration"
                         )
-                    ensure_registered_validator(chain, keypair, state["bond_required"])
+                    try:
+                        ensure_registered_validator(chain, keypair, state["bond_required"])
+                    except ValidatorJailedError:
+                        log_jailed_validator_guidance("both")
+                        role = "miner"
+                        dashboard.set_identity(keypair.ss58_address, role, args.url)
                     if not already_revealed(chain, state["round"], keypair.ss58_address):
                         mine_one_round(chain, keypair, profile, state)
                     else:
                         maybe_mark_accepted(chain, keypair, state["round"], "miner")
-                    validate_round(chain, keypair, profile, chain.round_state())
-                elif args.role == "miner":
+                    if role == "both":
+                        try:
+                            validate_round(chain, keypair, profile, chain.round_state())
+                        except ValidatorJailedError:
+                            log_jailed_validator_guidance("both")
+                            role = "miner"
+                            dashboard.set_identity(keypair.ss58_address, role, args.url)
+                elif role == "miner":
                     dashboard.set_status("Mining")
                     ensure_registered_miner(chain, keypair, profile.tier, state["bond_required"])
                     if not already_revealed(chain, state["round"], keypair.ss58_address):
                         mine_one_round(chain, keypair, profile, state)
                     else:
                         maybe_mark_accepted(chain, keypair, state["round"], "miner")
-                elif args.role == "validator":
-                    ensure_registered_validator(chain, keypair, state["bond_required"])
-                    validate_round(chain, keypair, profile, chain.round_state())
+                elif role == "validator":
+                    try:
+                        ensure_registered_validator(chain, keypair, state["bond_required"])
+                        validate_round(chain, keypair, profile, chain.round_state())
+                    except ValidatorJailedError:
+                        log_jailed_validator_guidance("validator")
+                        return 0
 
                 if state["round"] != acted_round:
                     acted_round = state["round"]
@@ -5892,6 +6309,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             except KeyboardInterrupt:
                 LOG.info("miner stopped")
                 return 0
+            except ValidatorJailedError:
+                log_jailed_validator_guidance(role)
+                if role == "validator" or args.role == "validator":
+                    return 0
+                role = "miner"
+                dashboard.set_identity(keypair.ss58_address, role, args.url)
+                continue
             except Exception as exc:  # noqa: BLE001
                 dashboard.set_rpc("OFFLINE")
                 dashboard.set_status("Error")
@@ -5913,8 +6337,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 if is_transport_error(exc):
                     try:
                         chain.reconnect(timeout_s=30)
-                    except Exception:
-                        pass
+                    except Exception as reconnect_exc:  # noqa: BLE001
+                        LOG.warning("RPC reconnect failed: %s", reconnect_exc)
     except KeyboardInterrupt:
         LOG.info("miner stopped")
         return 0
@@ -5925,6 +6349,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             LOG.error("startup failed: %s", exc)
         return 1
     finally:
+        try:
+            graceful_unregister_validator(chain, keypair, args.role)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("shutdown unregister_validator failed: %s", exc)
         if poller is not None:
             poller.stop()
         try:

@@ -909,4 +909,5 @@ for arg in "${PASSTHROUGH[@]}"; do
   FILTERED_PASSTHROUGH+=("$arg")
 done
 
+# Replace this shell so Ctrl+C / SIGTERM reach miner.py for validator unregistration.
 exec python "$ROOT/miner.py" "${MINER_ARGS[@]}" "${DEBUG_ARGS[@]}" "${FILTERED_PASSTHROUGH[@]}"
