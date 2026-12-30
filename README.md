@@ -197,6 +197,33 @@ Background, `nohup`, and other non-TTY sessions skip hotkeys and keep the select
 
 `./start-miner.sh` accepts `--rpc` / `--url`, `--role`, `--intensity`, `--dev`, and `--suri`. Option `[1]`, `[2]`, and `[3]` are the launcher connection modes.
 
+### Safe AI datasets and LoRA `.safetensors` adapters
+
+AI developers can publish paid-task datasets as Apache Parquet (`.parquet`), JSON Lines (`.jsonl`), plain text (`.txt`), CSV (`.csv`), or the existing `.safetensors` feature/label tensors. The miner detects Parquet by the `.parquet` suffix or `PAR1` magic bytes and reads rows with `pyarrow`. Training samples are taken from standard Hugging Face columns in deterministic sorted order:
+
+- `text`
+- `prompt` + `completion`
+- `instruction` + `output`
+- `input` + `output`
+
+Pickle-backed files stay banned for both models and datasets: `.pt`, `.pth`, `.bin`, `.pkl`, and `.pickle` are rejected even if they are renamed.
+
+LoRA jobs ship a `.safetensors` adapter whose `__metadata__` contains:
+
+```json
+{
+  "base_model": "org/model-name",
+  "lora_r": "8",
+  "lora_alpha": "16",
+  "target_modules": "[\"q_proj\",\"v_proj\"]",
+  "learning_rate": "0.0002"
+}
+```
+
+`base_model` must be a Hugging Face repo id matching `^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`. Local paths, `..`, and URLs are rejected. The client loads that base model only with `use_safetensors=True`, so Hugging Face `.bin` pickle fallback is never used. Before loading, the miner compares the estimated base-model size with local GPU VRAM and skips the round instead of risking an OOM crash. Miners and validators run the same deterministic LoRA training and 64-element gradient sketch, so cosine similarity stays aligned. After training, the client exports only the LoRA adapter `.safetensors` weights. If the input adapter metadata includes `bitai_encrypt_to`, the trained adapter is still sealed with the submitter X25519 `SealedBox`.
+
+`./start-miner.sh` and `start-windows.bat` install `pyarrow` and `transformers` from `miner-client/requirements.txt`. If either package is missing, the launcher prints a clear install hint.
+
 ### Automatic downloadable trained `.safetensors` checkpoints
 
 When a round has no paid user task (`fallback=True`), miners and validators train the built-in Hugging Face `prajjwal1/bert-tiny` `.safetensors` model. The client downloads that checkpoint once, caches it at `~/.cache/bitai-ipfs/default_baseline_bert_tiny.safetensors`, and verifies the recorded SHA256 so every node starts from the same immutable weights. After each round, including these baseline rounds, the miner writes the updated weights to `~/.cache/bitai-ipfs/outputs/round_<round>_<account>.safetensors`, publishes them to IPFS, and deletes older local outputs so only the 10 most recent checkpoints remain on disk. `./start-miner.sh` installs and starts a local Kubo daemon when needed, so miners do not need a Pinata account. The proof then submits the real IPFS CID and the log prints `uploaded trained model to IPFS: <cid>`. If the first baseline download cannot complete because the machine is offline, training falls back to TinyMLP and mining continues.

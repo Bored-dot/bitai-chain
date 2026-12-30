@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import csv
 import gc
 import hashlib
+import io
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -75,6 +78,13 @@ try:
 except ImportError:  # pragma: no cover - AMD / CPU hosts
     pynvml = None  # type: ignore[assignment]
 
+try:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+except ImportError:  # pragma: no cover - installed via requirements.txt
+    pa = None  # type: ignore[assignment]
+    pq = None  # type: ignore[assignment]
+
 LOG = logging.getLogger("bitai-miner")
 ACCEPTED_LEVEL = 25
 logging.addLevelName(ACCEPTED_LEVEL, "ACCEPTED")
@@ -101,8 +111,11 @@ ROUND_ABORT_ELAPSED_BLOCKS = 46  # abort when current_block >= round_start + 46
 VERIFY_JITTER_MIN_S = 0.1
 VERIFY_JITTER_MAX_S = 1.2
 SS58_FORMAT = 42
-FORBIDDEN_MODEL_SUFFIXES = {".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib"}
+FORBIDDEN_MODEL_SUFFIXES = {".pkl", ".pickle", ".pt", ".pth", ".ckpt", ".joblib", ".bin"}
 ALLOWED_MODEL_SUFFIX = ".safetensors"
+FORBIDDEN_DATASET_SUFFIXES = set(FORBIDDEN_MODEL_SUFFIXES)
+ALLOWED_DATASET_SUFFIXES = {".safetensors", ".parquet", ".jsonl", ".json", ".txt", ".csv"}
+PARQUET_MAGIC = b"PAR1"
 PICKLE_MAGIC_PREFIXES = (b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05", b"\x80\x06")
 ARTIFACT_ROOT = Path(__file__).resolve().parent / "artifacts"
 CLIENT_ROOT = Path(__file__).resolve().parent
@@ -174,6 +187,24 @@ _IPFS_BOOTSTRAP_LOCK = threading.Lock()
 _IPFS_BOOTSTRAP_DONE = False
 DATASET_FEATURE_KEYS = ("x", "features", "inputs", "data", "X")
 DATASET_LABEL_KEYS = ("y", "labels", "targets", "Y")
+HF_TEXT_COLUMN = "text"
+HF_PROMPT_COMPLETION_COLUMNS = ("prompt", "completion")
+HF_INSTRUCTION_OUTPUT_COLUMNS = ("instruction", "output")
+HF_INPUT_OUTPUT_COLUMNS = ("input", "output")
+TEXT_DATASET_FEATURE_DIM = 32
+LORA_METADATA_KEYS = ("base_model", "lora_r", "lora_alpha", "target_modules", "learning_rate")
+HF_REPO_ID_RE = re.compile(r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")
+LORA_TARGET_MODULE_RE = re.compile(r"^[A-Za-z0-9_.]+$")
+LORA_TOKEN_VOCAB = 256
+LORA_TOKEN_LENGTH = 32
+HF_FROM_PRETRAINED_KWARGS = {
+    "use_safetensors": True,
+    "trust_remote_code": False,
+}
+HF_SAFETENSORS_CANDIDATES = (
+    "model.safetensors",
+    "adapter_model.safetensors",
+)
 
 TIER_ORDER = {"Tier1": 1, "Tier2": 2, "Tier3": 3}
 SHUTDOWN_UNREGISTER_TIMEOUT_S = 8.0
@@ -2098,20 +2129,32 @@ def atomic_write_bytes(path: Path, payload: bytes) -> Path:
 
 def snapshot_model_state_dict(model: nn.Module) -> dict[str, torch.Tensor]:
     """Copy trainable weights to CPU so GPU/optimizer state can be released before I/O."""
-    if isinstance(model, UniversalSafetensorsModel):
+    if isinstance(model, LoraAdapterModel):
+        raw = model.adapter_state_dict()
+    elif isinstance(model, UniversalSafetensorsModel):
         raw = model.checkpoint_state_dict()
     else:
         raw = model.state_dict()
     return {key: value.detach().cpu().contiguous() for key, value in raw.items()}
 
 
-def save_state_dict_safetensors(tensors: dict[str, torch.Tensor], path: Path) -> None:
+def save_state_dict_safetensors(
+    tensors: dict[str, torch.Tensor],
+    path: Path,
+    metadata: Optional[dict[str, str]] = None,
+) -> None:
     assert_safe_model_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {key: value.detach().cpu().contiguous() for key, value in tensors.items()}
     tmp_path = atomic_temp_path(path)
+    clean_meta: Optional[dict[str, str]] = None
+    if metadata:
+        clean_meta = {str(key): str(value) for key, value in metadata.items()}
     try:
-        save_file(payload, str(tmp_path))
+        if clean_meta:
+            save_file(payload, str(tmp_path), metadata=clean_meta)
+        else:
+            save_file(payload, str(tmp_path))
         os.replace(tmp_path, path)
     except Exception:
         try:
@@ -2554,6 +2597,10 @@ def ipfs_cache_path(cid: str) -> Path:
     return ipfs_cache_dir() / f"{cid}.safetensors"
 
 
+def ipfs_dataset_cache_path(cid: str) -> Path:
+    return ipfs_cache_dir() / f"{cid}.dataset"
+
+
 def _validate_cached_safetensors(path: Path, *, cid: str, limit: int) -> Optional[bytes]:
     """Return cached bytes only when size and safetensors header checks pass."""
     try:
@@ -2717,6 +2764,124 @@ def download_ipfs_safetensors(cid: str, dest: Path) -> Path:
     return dest
 
 
+def _validate_cached_dataset(path: Path, *, cid: str, limit: int) -> Optional[bytes]:
+    try:
+        if not path.is_file():
+            return None
+        size = path.stat().st_size
+        if size <= 0 or size > limit:
+            return None
+        data = path.read_bytes()
+        if len(data) != size or len(data) > limit:
+            return None
+        assert_safe_dataset_bytes(data, name=f"cache:{cid}")
+        return data
+    except (OSError, RuntimeError):
+        return None
+
+
+def read_ipfs_dataset_cache(cid: str, *, max_bytes: Optional[int] = None) -> Optional[bytes]:
+    value = (cid or "").strip()
+    if not is_safe_cid(value):
+        return None
+    limit = ipfs_max_bytes() if max_bytes is None else max(1, int(max_bytes))
+    cached = _validate_cached_dataset(ipfs_dataset_cache_path(value), cid=value, limit=limit)
+    if cached is not None:
+        return cached
+    return _validate_cached_dataset(ipfs_cache_path(value), cid=value, limit=limit)
+
+
+def write_ipfs_dataset_cache(cid: str, payload: bytes) -> None:
+    value = (cid or "").strip()
+    if not is_safe_cid(value):
+        return
+    try:
+        fmt = assert_safe_dataset_bytes(payload, name=f"ipfs:{value}")
+    except RuntimeError:
+        return
+    dest = ipfs_cache_path(value) if fmt == "safetensors" else ipfs_dataset_cache_path(value)
+    try:
+        atomic_write_bytes(dest, payload)
+    except OSError as exc:
+        LOG.warning("cannot write IPFS dataset cache for %s: %s", value, exc)
+
+
+def fetch_ipfs_dataset_bytes(cid: str, *, max_bytes: Optional[int] = None) -> bytes:
+    """Download a dataset CID, accepting safetensors, parquet, jsonl, csv, and txt."""
+    value = (cid or "").strip()
+    if not is_safe_cid(value):
+        raise RuntimeError(f"refusing unsafe IPFS CID: {cid!r}")
+    limit = ipfs_max_bytes() if max_bytes is None else max(1, int(max_bytes))
+    cached = read_ipfs_dataset_cache(value, max_bytes=limit)
+    if cached is not None:
+        LOG.info("loaded IPFS dataset CID %s from local cache", value)
+        return cached
+    last_error: Optional[Exception] = None
+    deadline = time.monotonic() + ipfs_wall_clock_s()
+    for gateway in ipfs_gateways():
+        try:
+            _ipfs_deadline_remaining(deadline, value)
+        except RuntimeError as exc:
+            last_error = exc
+            break
+        url = f"{gateway.rstrip('/')}/{value}"
+        attempts = 1 + IPFS_429_RETRIES
+        for attempt in range(attempts):
+            try:
+                payload = _download_gateway_bytes(
+                    url, gateway, cid=value, limit=limit, deadline=deadline
+                )
+                assert_safe_dataset_bytes(payload, name=f"ipfs:{value}")
+                write_ipfs_dataset_cache(value, payload)
+                return payload
+            except RuntimeError as exc:
+                message = str(exc)
+                if "exceeds" in message:
+                    raise
+                last_error = exc
+                if "wall-clock deadline" in message:
+                    raise
+                if "HTTP 429" in message and attempt + 1 < attempts:
+                    delay = IPFS_429_BACKOFF_S * (attempt + 1)
+                    remaining = _ipfs_deadline_remaining(deadline, value)
+                    if delay >= remaining:
+                        raise RuntimeError(
+                            f"IPFS download for {value} exceeded {ipfs_wall_clock_s():.0f}s wall-clock deadline"
+                        ) from exc
+                    LOG.warning(
+                        "IPFS gateway rate-limited %s (attempt %s/%s); retrying in %.2fs",
+                        url,
+                        attempt + 1,
+                        attempts,
+                        delay,
+                    )
+                    time.sleep(delay)
+                    continue
+                break
+            except requests.RequestException as exc:
+                last_error = exc
+                break
+    raise RuntimeError(f"cannot fetch IPFS CID {value}: {last_error}")
+
+
+def download_ipfs_dataset(cid: str, artifact_dir: Path) -> tuple[Path, bytes, str]:
+    payload = fetch_ipfs_dataset_bytes(cid)
+    fmt = assert_safe_dataset_bytes(payload, name=f"ipfs:{cid}")
+    suffix = {
+        "safetensors": ".safetensors",
+        "parquet": ".parquet",
+        "jsonl": ".jsonl",
+        "json": ".json",
+        "csv": ".csv",
+        "txt": ".txt",
+    }.get(fmt, ".txt")
+    dest = Path(artifact_dir) / f"task_data{suffix}"
+    atomic_write_bytes(dest, payload)
+    assert_safe_dataset_path(dest, must_exist=True)
+    write_ipfs_dataset_cache(cid, payload)
+    return dest, payload, fmt
+
+
 def load_dataset_safetensors(
     path: Path,
     *,
@@ -2747,6 +2912,750 @@ def load_dataset_safetensors(
         raise RuntimeError("dataset feature/label length mismatch")
     features = features.to(dtype=torch.float32)
     return features.contiguous(), labels
+
+
+def _payload_suffix(name: str) -> str:
+    return Path(str(name or "")).suffix.lower()
+
+
+def _looks_like_parquet(data: bytes, *, name: str = "") -> bool:
+    if data.startswith(PARQUET_MAGIC):
+        return True
+    return _payload_suffix(name) == ".parquet"
+
+
+def _decode_dataset_text(data: bytes, *, name: str) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError(f"dataset payload is not valid UTF-8 text: {name}") from exc
+
+
+def assert_safe_dataset_bytes(data: bytes, *, name: str = "dataset") -> str:
+    """Return the detected dataset format after rejecting pickle and unsafe suffixes."""
+    if not data:
+        raise RuntimeError(f"empty dataset payload rejected: {name}")
+    suffix = _payload_suffix(name)
+    lowered = Path(str(name or "dataset")).name.lower()
+    if suffix in FORBIDDEN_DATASET_SUFFIXES or lowered.endswith(".pkl") or ".pkl." in lowered:
+        raise RuntimeError(f"forbidden unsafe dataset format: {name}")
+    header = data[:16]
+    if _looks_like_parquet(data, name=name):
+        if not data.startswith(PARQUET_MAGIC):
+            raise RuntimeError(f"file is not valid Apache Parquet: {name}")
+        return "parquet"
+    if _looks_like_safetensors(header):
+        assert_safe_safetensors_bytes(data, name=name)
+        return "safetensors"
+    if data.startswith(PICKLE_MAGIC_PREFIXES) or header[:1] == b"\x80":
+        raise RuntimeError(f"rejected pickle/pkl content in dataset {name}")
+    if suffix in {".jsonl", ".json"}:
+        return "jsonl" if suffix == ".jsonl" else "json"
+    if suffix == ".csv":
+        return "csv"
+    if suffix == ".txt":
+        return "txt"
+    text = data.lstrip()[:1]
+    if text in {b"{", b"["}:
+        return "jsonl"
+    if suffix and suffix not in ALLOWED_DATASET_SUFFIXES:
+        raise RuntimeError(
+            "only .safetensors, .parquet, .jsonl, .txt, and .csv datasets are loaded, "
+            f"got: {name}"
+        )
+    return "txt"
+
+
+def assert_safe_dataset_path(path: Path, *, must_exist: bool = False) -> str:
+    """Allow safe dataset suffixes and reject pickle-backed `.pt` / `.pkl` / `.bin` files."""
+    dest = Path(path)
+    suffix = dest.suffix.lower()
+    lowered = dest.name.lower()
+    if suffix in FORBIDDEN_DATASET_SUFFIXES or lowered.endswith(".pkl") or ".pkl." in lowered:
+        raise RuntimeError(f"forbidden unsafe dataset format: {dest.name}")
+    if suffix and suffix not in ALLOWED_DATASET_SUFFIXES:
+        raise RuntimeError(
+            "only .safetensors, .parquet, .jsonl, .txt, and .csv datasets are loaded, "
+            f"got: {dest.name}"
+        )
+    if must_exist or dest.exists():
+        if not dest.is_file():
+            raise RuntimeError(f"dataset is not a file: {dest}")
+        return assert_safe_dataset_bytes(dest.read_bytes(), name=dest.name)
+    if suffix == ".parquet":
+        return "parquet"
+    if suffix == ".safetensors":
+        return "safetensors"
+    if suffix in {".jsonl", ".json"}:
+        return "jsonl" if suffix == ".jsonl" else "json"
+    if suffix == ".csv":
+        return "csv"
+    return "txt"
+
+
+def require_pyarrow() -> None:
+    if pq is None or pa is None:
+        LOG.error(
+            "pyarrow is required to load Apache Parquet datasets. "
+            "Install miner-client/requirements.txt (pip install pyarrow)."
+        )
+        raise RuntimeError("pyarrow is required for .parquet datasets")
+
+
+def _stringify_dataset_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace").strip()
+    if isinstance(value, (list, tuple)):
+        return " ".join(_stringify_dataset_value(item) for item in value if item is not None).strip()
+    return str(value).strip()
+
+
+def extract_training_sample_from_mapping(row: dict[str, Any]) -> Optional[str]:
+    """Build one training string from standard Hugging Face dataset columns."""
+    if not isinstance(row, dict):
+        text = _stringify_dataset_value(row)
+        return text or None
+    lowered = {str(key).strip().lower(): value for key, value in row.items()}
+    text = _stringify_dataset_value(lowered.get(HF_TEXT_COLUMN))
+    if text:
+        return text
+    prompt = _stringify_dataset_value(lowered.get(HF_PROMPT_COMPLETION_COLUMNS[0]))
+    completion = _stringify_dataset_value(lowered.get(HF_PROMPT_COMPLETION_COLUMNS[1]))
+    if prompt or completion:
+        return f"{prompt}\n{completion}".strip()
+    instruction = _stringify_dataset_value(lowered.get(HF_INSTRUCTION_OUTPUT_COLUMNS[0]))
+    output = _stringify_dataset_value(lowered.get(HF_INSTRUCTION_OUTPUT_COLUMNS[1]))
+    if instruction and output:
+        return f"{instruction}\n{output}".strip()
+    source = _stringify_dataset_value(lowered.get(HF_INPUT_OUTPUT_COLUMNS[0]))
+    if source and output:
+        return f"{source}\n{output}".strip()
+    if instruction:
+        return instruction
+    if source:
+        return source
+    if output:
+        return output
+    return None
+
+
+def sort_training_samples(samples: Iterable[str]) -> list[str]:
+    """Return samples in deterministic sorted order for miner/validator parity."""
+    cleaned = [str(item).strip() for item in samples if str(item).strip()]
+    return sorted(cleaned)
+
+
+def load_parquet_training_samples(source: Path | bytes, *, name: str = "dataset.parquet") -> list[str]:
+    """Read a Parquet dataset with pyarrow and extract deterministic HF text samples."""
+    require_pyarrow()
+    if isinstance(source, (bytes, bytearray)):
+        payload = bytes(source)
+        assert_safe_dataset_bytes(payload, name=name)
+        table = pq.read_table(io.BytesIO(payload))
+    else:
+        path = Path(source)
+        assert_safe_dataset_path(path, must_exist=True)
+        table = pq.read_table(str(path))
+    rows = table.to_pylist()
+    samples: list[str] = []
+    for row in rows:
+        sample = extract_training_sample_from_mapping(row if isinstance(row, dict) else {"text": row})
+        if sample:
+            samples.append(sample)
+    ordered = sort_training_samples(samples)
+    if not ordered:
+        raise RuntimeError(
+            "parquet dataset has no usable Hugging Face text columns "
+            "(text, prompt+completion, instruction+output, or input+output)"
+        )
+    LOG.info("loaded %s parquet training samples from %s", len(ordered), name)
+    return ordered
+
+
+def _json_objects_from_text(text: str, *, jsonl: bool) -> list[Any]:
+    stripped = text.strip()
+    if not stripped:
+        return []
+    if not jsonl:
+        parsed = json.loads(stripped)
+        if isinstance(parsed, list):
+            return parsed
+        return [parsed]
+    objects: list[Any] = []
+    for line in stripped.splitlines():
+        item = line.strip()
+        if not item:
+            continue
+        objects.append(json.loads(item))
+    return objects
+
+
+def load_text_training_samples(data: bytes, *, fmt: str, name: str) -> list[str]:
+    text = _decode_dataset_text(data, name=name)
+    samples: list[str] = []
+    if fmt in {"jsonl", "json"}:
+        for item in _json_objects_from_text(text, jsonl=(fmt == "jsonl" or "\n" in text.strip())):
+            if isinstance(item, dict):
+                sample = extract_training_sample_from_mapping(item)
+            else:
+                sample = _stringify_dataset_value(item)
+            if sample:
+                samples.append(sample)
+    elif fmt == "csv":
+        reader = csv.DictReader(io.StringIO(text))
+        if reader.fieldnames:
+            for row in reader:
+                sample = extract_training_sample_from_mapping(dict(row))
+                if sample:
+                    samples.append(sample)
+        else:
+            for line in text.splitlines():
+                value = line.strip()
+                if value:
+                    samples.append(value)
+    else:
+        for line in text.splitlines():
+            value = line.strip()
+            if value:
+                samples.append(value)
+    ordered = sort_training_samples(samples)
+    if not ordered:
+        raise RuntimeError(f"{fmt} dataset has no usable training samples: {name}")
+    return ordered
+
+
+def load_training_samples_from_bytes(data: bytes, *, name: str = "dataset") -> list[str]:
+    fmt = assert_safe_dataset_bytes(data, name=name)
+    if fmt == "parquet":
+        return load_parquet_training_samples(data, name=name)
+    if fmt == "safetensors":
+        raise RuntimeError(f"safetensors datasets use tensor loading, not text samples: {name}")
+    return load_text_training_samples(data, fmt=fmt, name=name)
+
+
+def _hash_feature_vector(text: str, *, dim: int, seed: bytes) -> np.ndarray:
+    width = max(int(dim), 1)
+    values = np.zeros(width, dtype=np.float32)
+    material = seed + text.encode("utf-8")
+    digest = hashlib.blake2b(material, digest_size=64).digest()
+    for index in range(width):
+        start = (index * 4) % max(len(digest) - 3, 1)
+        chunk = digest[start : start + 4]
+        if len(chunk) < 4:
+            chunk = hashlib.blake2b(material + bytes([index]), digest_size=4).digest()
+        raw = int.from_bytes(chunk, "little")
+        values[index] = ((raw % 20001) / 10000.0) - 1.0
+        digest = hashlib.blake2b(digest + bytes([index]), digest_size=64).digest()
+    return values
+
+
+def text_samples_to_feature_tensors(
+    samples: list[str],
+    *,
+    feature_dim: int,
+    seed: bytes,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if not samples:
+        raise RuntimeError("text dataset produced no training samples")
+    dim = max(int(feature_dim), 1)
+    features = np.stack([_hash_feature_vector(sample, dim=dim, seed=seed) for sample in samples], axis=0)
+    labels = np.asarray(
+        [int(hashlib.blake2b(seed + sample.encode("utf-8"), digest_size=8).digest()[0] % 2) for sample in samples],
+        dtype=np.int64,
+    )
+    return torch.from_numpy(features).contiguous(), torch.from_numpy(labels).contiguous()
+
+
+def _hash_token_ids(text: str, *, seed: bytes, vocab: int, length: int) -> list[int]:
+    size = max(int(length), 2)
+    modulus = max(int(vocab), 2)
+    ids: list[int] = []
+    digest = hashlib.blake2b(seed + text.encode("utf-8"), digest_size=64).digest()
+    while len(ids) < size:
+        for offset in range(0, len(digest), 2):
+            if len(ids) >= size:
+                break
+            ids.append(int.from_bytes(digest[offset : offset + 2], "little") % modulus)
+        digest = hashlib.blake2b(digest + text.encode("utf-8"), digest_size=64).digest()
+    return ids
+
+
+def text_samples_to_lora_tensors(
+    samples: list[str],
+    *,
+    seed: bytes,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if not samples:
+        raise RuntimeError("LoRA text dataset produced no training samples")
+    rows = [_hash_token_ids(sample, seed=seed, vocab=LORA_TOKEN_VOCAB, length=LORA_TOKEN_LENGTH) for sample in samples]
+    tokens = torch.tensor(rows, dtype=torch.int64)
+    return tokens[:, :-1].contiguous(), tokens[:, 1:].contiguous()
+
+
+def load_dataset_from_bytes(
+    data: bytes,
+    *,
+    name: str = "dataset",
+    seed: bytes = b"\x00" * 32,
+    feature_dim: int = TEXT_DATASET_FEATURE_DIM,
+    preserve_label_dtype: bool = True,
+    require_feature_matrix: bool = True,
+    for_lora: bool = False,
+    artifact_dir: Optional[Path] = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Load tensors from safetensors or hashed/tokenized samples from text datasets."""
+    fmt = assert_safe_dataset_bytes(data, name=name)
+    if fmt == "safetensors":
+        dest_dir = Path(artifact_dir) if artifact_dir is not None else ARTIFACT_ROOT
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / "task_data.safetensors"
+        atomic_write_bytes(dest, data)
+        return load_dataset_safetensors(
+            dest,
+            preserve_label_dtype=preserve_label_dtype,
+            require_feature_matrix=require_feature_matrix,
+        )
+    samples = load_training_samples_from_bytes(data, name=name)
+    if for_lora:
+        return text_samples_to_lora_tensors(samples, seed=seed)
+    return text_samples_to_feature_tensors(samples, feature_dim=feature_dim, seed=seed)
+
+
+def validate_lora_base_model(value: Any) -> str:
+    """Allow only `org/name` Hugging Face repo ids. Reject paths, URLs, and `..`."""
+    text = str(value or "").strip()
+    if not text:
+        raise RuntimeError("LoRA base_model is empty")
+    lowered = text.lower()
+    if (
+        ".." in text
+        or text.startswith(("/", "\\", ".", "~"))
+        or "\\" in text
+        or "://" in text
+        or lowered.startswith(("http:", "https:", "file:", "hf:"))
+        or text.count("/") != 1
+    ):
+        raise RuntimeError(f"rejected unsafe LoRA base_model: {text}")
+    if not HF_REPO_ID_RE.fullmatch(text):
+        raise RuntimeError(f"rejected unsafe LoRA base_model: {text}")
+    org, name = text.split("/", 1)
+    if org in {".", ".."} or name in {".", ".."} or ".." in org or ".." in name:
+        raise RuntimeError(f"rejected unsafe LoRA base_model: {text}")
+    return text
+
+
+def parse_lora_target_modules(value: Any) -> list[str]:
+    raw = str(value or "").strip()
+    if not raw:
+        raise RuntimeError("LoRA target_modules is empty")
+    items: list[str]
+    if raw.startswith("["):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("LoRA target_modules is not valid JSON") from exc
+        if not isinstance(parsed, list) or not parsed:
+            raise RuntimeError("LoRA target_modules must be a non-empty list")
+        items = [str(item).strip() for item in parsed]
+    else:
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+    modules: list[str] = []
+    for item in items:
+        if not LORA_TARGET_MODULE_RE.fullmatch(item) or ".." in item:
+            raise RuntimeError(f"rejected unsafe LoRA target module: {item}")
+        modules.append(item)
+    if not modules:
+        raise RuntimeError("LoRA target_modules is empty")
+    return modules
+
+
+def parse_lora_metadata(meta: dict[str, str]) -> dict[str, Any]:
+    missing = [key for key in LORA_METADATA_KEYS if not str(meta.get(key) or "").strip()]
+    if missing:
+        raise RuntimeError(f"incomplete LoRA metadata; missing {missing}")
+    try:
+        lora_r = int(str(meta["lora_r"]).strip())
+        lora_alpha = float(str(meta["lora_alpha"]).strip())
+        learning_rate = float(str(meta["learning_rate"]).strip())
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("LoRA metadata has invalid numeric fields") from exc
+    if lora_r < 1 or lora_r > 256:
+        raise RuntimeError(f"LoRA lora_r out of range: {lora_r}")
+    if not math.isfinite(lora_alpha) or lora_alpha <= 0:
+        raise RuntimeError(f"LoRA lora_alpha is invalid: {lora_alpha}")
+    if not math.isfinite(learning_rate) or learning_rate <= 0:
+        raise RuntimeError(f"LoRA learning_rate is invalid: {learning_rate}")
+    parsed = {
+        "base_model": validate_lora_base_model(meta["base_model"]),
+        "lora_r": lora_r,
+        "lora_alpha": lora_alpha,
+        "target_modules": parse_lora_target_modules(meta["target_modules"]),
+        "learning_rate": learning_rate,
+    }
+    encrypt_to = normalize_x25519_key_hex(meta.get(BITAI_ENCRYPT_TO_META, ""))
+    if encrypt_to:
+        parsed[BITAI_ENCRYPT_TO_META] = encrypt_to
+    return parsed
+
+
+def is_lora_adapter_metadata(meta: dict[str, str]) -> bool:
+    return bool(str(meta.get("base_model") or "").strip())
+
+
+def lora_export_metadata(parsed: dict[str, Any]) -> dict[str, str]:
+    modules = parsed.get("target_modules") or []
+    out = {
+        "base_model": str(parsed["base_model"]),
+        "lora_r": str(int(parsed["lora_r"])),
+        "lora_alpha": str(parsed["lora_alpha"]),
+        "target_modules": json.dumps(list(modules), separators=(",", ":")),
+        "learning_rate": str(parsed["learning_rate"]),
+        "format": "lora-adapter-safetensors",
+    }
+    encrypt_to = parsed.get(BITAI_ENCRYPT_TO_META)
+    if encrypt_to:
+        out[BITAI_ENCRYPT_TO_META] = str(encrypt_to)
+    return out
+
+
+class LoRALinear(nn.Module):
+    """Frozen base Linear plus trainable LoRA A/B matrices."""
+
+    def __init__(self, base: nn.Linear, *, r: int, alpha: float) -> None:
+        super().__init__()
+        if not isinstance(base, nn.Linear):
+            raise RuntimeError("LoRA can wrap nn.Linear modules only")
+        self.base = base
+        for param in self.base.parameters():
+            param.requires_grad = False
+        self.r = int(r)
+        self.scale = float(alpha) / float(max(self.r, 1))
+        self.lora_A = nn.Parameter(torch.empty(self.r, int(base.in_features)))
+        self.lora_B = nn.Parameter(torch.zeros(int(base.out_features), self.r))
+        nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))
+        self.base.eval()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        result = self.base(x)
+        update = F.linear(F.linear(x, self.lora_A), self.lora_B)
+        return result + update * self.scale
+
+
+def _module_by_name(root: nn.Module, name: str) -> nn.Module:
+    current: nn.Module = root
+    if not name:
+        return current
+    for part in name.split("."):
+        current = getattr(current, part)
+    return current
+
+
+def _set_module_by_name(root: nn.Module, name: str, module: nn.Module) -> None:
+    parts = name.split(".")
+    parent = _module_by_name(root, ".".join(parts[:-1])) if len(parts) > 1 else root
+    setattr(parent, parts[-1], module)
+
+
+def inject_lora_adapters(
+    base_model: nn.Module,
+    *,
+    target_modules: list[str],
+    r: int,
+    alpha: float,
+) -> list[str]:
+    wrapped: list[str] = []
+    for name, module in list(base_model.named_modules()):
+        if not isinstance(module, nn.Linear):
+            continue
+        leaf = name.rsplit(".", 1)[-1]
+        if leaf not in target_modules and name not in target_modules:
+            continue
+        _set_module_by_name(base_model, name, LoRALinear(module, r=r, alpha=alpha))
+        wrapped.append(name)
+    if not wrapped:
+        raise RuntimeError(
+            "LoRA target_modules did not match any nn.Linear layers: "
+            + ",".join(target_modules)
+        )
+    return wrapped
+
+
+def load_hf_base_model_safetensors(repo_id: str) -> nn.Module:
+    """Load a Hugging Face base model with pickle `.bin` fallback disabled."""
+    repo = validate_lora_base_model(repo_id)
+    if HF_FROM_PRETRAINED_KWARGS.get("use_safetensors") is not True:
+        raise RuntimeError("refusing to load a Hugging Face model without use_safetensors=True")
+    try:
+        from transformers import AutoModelForCausalLM
+    except ImportError as exc:
+        LOG.error(
+            "transformers is required to load LoRA base models with use_safetensors=True. "
+            "Install miner-client/requirements.txt."
+        )
+        raise RuntimeError("transformers is required for LoRA .safetensors adapters") from exc
+    kwargs = dict(HF_FROM_PRETRAINED_KWARGS)
+    if kwargs.get("use_safetensors") is not True:
+        raise RuntimeError("refusing to load a Hugging Face model without use_safetensors=True")
+    try:
+        model = AutoModelForCausalLM.from_pretrained(repo, **kwargs)
+    except Exception:
+        try:
+            from transformers import AutoModel
+        except ImportError as exc:
+            raise RuntimeError("transformers is required for LoRA .safetensors adapters") from exc
+        model = AutoModel.from_pretrained(repo, **kwargs)
+    if hasattr(model, "config") and hasattr(model.config, "use_cache"):
+        model.config.use_cache = False
+    model.eval()
+    for param in model.parameters():
+        param.requires_grad = False
+    return model
+
+
+def estimate_hf_repo_weight_bytes(repo_id: str) -> Optional[int]:
+    """Best-effort Content-Length of the remote `.safetensors` weights."""
+    repo = validate_lora_base_model(repo_id)
+    if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("BITAI_LORA_ALLOW_DOWNLOAD", "").strip() != "1":
+        return None
+    headers = {"User-Agent": IPFS_USER_AGENT, "Accept": "application/octet-stream"}
+    for filename in HF_SAFETENSORS_CANDIDATES:
+        url = f"https://huggingface.co/{repo}/resolve/main/{filename}"
+        try:
+            response = requests.head(url, timeout=8.0, headers=headers, allow_redirects=True)
+        except requests.RequestException:
+            continue
+        if response.status_code != 200:
+            continue
+        length_header = response.headers.get("Content-Length")
+        if not length_header:
+            continue
+        try:
+            size = int(length_header)
+        except ValueError:
+            continue
+        if size > 0:
+            return size
+    return None
+
+
+def ensure_lora_vram_budget(
+    *,
+    repo_id: str,
+    profile: Optional[HardwareProfile],
+    adapter_bytes: int = 0,
+) -> None:
+    """Skip oversized LoRA base models before they are loaded into GPU memory."""
+    if profile is None:
+        return
+    available = available_training_memory_bytes(profile)
+    if available is None:
+        return
+    weight_bytes = estimate_hf_repo_weight_bytes(repo_id)
+    if weight_bytes is None:
+        weight_bytes = max(int(adapter_bytes), 1) * 32
+    required = int(weight_bytes) * VRAM_TRAINING_COPIES
+    usable = int(available * (1.0 - VRAM_SAFETY_MARGIN))
+    if required > usable:
+        message = (
+            f"LoRA base model {repo_id} needs about {required} bytes, "
+            f"exceeding available GPU memory {available} bytes; skipping round"
+        )
+        _warn_vram_skip(message)
+        raise RuntimeError(message)
+
+
+class LoraAdapterModel(nn.Module):
+    """Train only LoRA adapter weights on top of a frozen safetensors base model."""
+
+    def __init__(
+        self,
+        base_model: nn.Module,
+        *,
+        metadata: dict[str, Any],
+        adapter_state: Optional[dict[str, torch.Tensor]] = None,
+        seed: bytes,
+        tier: str,
+    ) -> None:
+        super().__init__()
+        self.base_model = base_model
+        self.lora_config = dict(metadata)
+        self.learning_rate = float(metadata["learning_rate"])
+        self.seed = bytes(seed)
+        self.tier = tier if tier in TIER_ORDER else "Tier1"
+        self.wrapped_modules = inject_lora_adapters(
+            self.base_model,
+            target_modules=list(metadata["target_modules"]),
+            r=int(metadata["lora_r"]),
+            alpha=float(metadata["lora_alpha"]),
+        )
+        if adapter_state:
+            self.load_adapter_state(adapter_state)
+        self.train(True)
+
+    def train(self, mode: bool = True) -> "LoraAdapterModel":
+        super().train(mode)
+        self.base_model.eval()
+        for module in self.modules():
+            if isinstance(module, LoRALinear):
+                module.base.eval()
+                module.train(mode)
+        return self
+
+    def adapter_state_dict(self) -> dict[str, torch.Tensor]:
+        out: dict[str, torch.Tensor] = {}
+        for name, module in self.named_modules():
+            if isinstance(module, LoRALinear):
+                prefix = name[len("base_model.") :] if name.startswith("base_model.") else name
+                out[f"{prefix}.lora_A.weight"] = module.lora_A.detach()
+                out[f"{prefix}.lora_B.weight"] = module.lora_B.detach()
+        if not out:
+            raise RuntimeError("LoRA adapter has no trainable weights")
+        return out
+
+    def export_metadata(self) -> dict[str, str]:
+        return lora_export_metadata(self.lora_config)
+
+    def load_adapter_state(self, state: dict[str, torch.Tensor]) -> None:
+        named = dict(self.named_modules())
+        for key, tensor in state.items():
+            if not torch.is_tensor(tensor) or not tensor.is_floating_point():
+                continue
+            target_name = None
+            attr = None
+            if key.endswith(".lora_A.weight") or key.endswith(".lora_A"):
+                target_name = key[: -len(".lora_A.weight")] if key.endswith(".lora_A.weight") else key[: -len(".lora_A")]
+                attr = "lora_A"
+            elif key.endswith(".lora_B.weight") or key.endswith(".lora_B"):
+                target_name = key[: -len(".lora_B.weight")] if key.endswith(".lora_B.weight") else key[: -len(".lora_B")]
+                attr = "lora_B"
+            if not target_name or attr is None:
+                continue
+            module = named.get(target_name) or named.get(f"base_model.{target_name}")
+            if not isinstance(module, LoRALinear):
+                continue
+            dest = getattr(module, attr)
+            if tuple(dest.shape) != tuple(tensor.shape):
+                continue
+            with torch.no_grad():
+                dest.copy_(tensor.to(dtype=dest.dtype))
+
+    def _token_ids(self, inputs: torch.Tensor) -> torch.Tensor:
+        values = inputs.to(dtype=torch.long)
+        if values.ndim == 1:
+            values = values.unsqueeze(0)
+        elif values.ndim > 2:
+            values = values.reshape(values.shape[0], -1)
+        values = torch.remainder(values, LORA_TOKEN_VOCAB)
+        return values
+
+    def _forward_logits(self, input_ids: torch.Tensor) -> torch.Tensor:
+        try:
+            outputs = self.base_model(input_ids)
+        except TypeError:
+            outputs = self.base_model(input_ids=input_ids)
+        if torch.is_tensor(outputs):
+            logits = outputs
+        elif hasattr(outputs, "logits"):
+            logits = outputs.logits
+        elif isinstance(outputs, (tuple, list)) and outputs:
+            logits = outputs[0]
+        elif hasattr(outputs, "last_hidden_state"):
+            logits = outputs.last_hidden_state
+        else:
+            raise RuntimeError("LoRA base model did not return logits or hidden states")
+        if logits.ndim == 2:
+            logits = logits.unsqueeze(1)
+        return logits
+
+    def projection_loss(self) -> torch.Tensor:
+        device = next(self.parameters()).device
+        rng = np.random.default_rng(seed_from_bytes(self.seed + self.tier.encode("utf-8")) % (2 ** 32))
+        tokens = torch.from_numpy(
+            rng.integers(0, LORA_TOKEN_VOCAB, size=(2, LORA_TOKEN_LENGTH - 1), dtype=np.int64)
+        ).to(device=device)
+        logits = self._forward_logits(tokens)
+        target = torch.from_numpy(
+            rng.normal(0.0, 0.05, size=tuple(logits.shape)).astype(np.float32)
+        ).to(device=device, dtype=logits.dtype)
+        return torch.mean((torch.tanh(logits) - target).pow(2))
+
+    def dataset_loss(
+        self,
+        inputs: torch.Tensor,
+        targets: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        input_ids = self._token_ids(inputs).to(device=next(self.parameters()).device)
+        logits = self._forward_logits(input_ids)
+        if targets is None:
+            return torch.mean(torch.tanh(logits).pow(2)) + self.projection_loss()
+        labels = targets.to(device=logits.device)
+        if labels.dtype.is_floating_point:
+            aligned = labels
+            if aligned.ndim == 1:
+                aligned = aligned.unsqueeze(-1)
+            while aligned.ndim < logits.ndim:
+                aligned = aligned.unsqueeze(-1)
+            aligned = aligned.expand_as(logits)
+            data_term = F.mse_loss(torch.tanh(logits), torch.tanh(aligned.to(dtype=logits.dtype)))
+        else:
+            labels = torch.remainder(labels.to(dtype=torch.long), max(int(logits.shape[-1]), 1))
+            if labels.ndim == 1:
+                labels = labels.unsqueeze(-1).expand(logits.shape[0], logits.shape[1])
+            elif labels.shape != logits.shape[:2]:
+                labels = labels.reshape(logits.shape[0], -1)
+                if labels.shape[1] != logits.shape[1]:
+                    labels = labels[:, : logits.shape[1]]
+                    if labels.shape[1] < logits.shape[1]:
+                        pad = logits.shape[1] - labels.shape[1]
+                        labels = F.pad(labels, (0, pad))
+            vocab = int(logits.shape[-1])
+            data_term = F.cross_entropy(
+                logits.reshape(-1, vocab),
+                torch.remainder(labels.reshape(-1), vocab),
+            )
+        return data_term + 0.01 * self.projection_loss()
+
+    def forward(
+        self,
+        x: Optional[torch.Tensor] = None,
+        targets: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        if x is None:
+            return self.projection_loss()
+        return self.dataset_loss(x, targets)
+
+
+def load_lora_adapter_model(
+    path: Path,
+    *,
+    seed: bytes,
+    tier: str,
+    profile: Optional[HardwareProfile] = None,
+) -> LoraAdapterModel:
+    assert_safe_model_path(path, must_exist=True)
+    payload = path.read_bytes()
+    meta = read_safetensors_metadata(payload)
+    parsed = parse_lora_metadata(meta)
+    ensure_lora_vram_budget(repo_id=str(parsed["base_model"]), profile=profile, adapter_bytes=len(payload))
+    adapter_state = read_safetensors_state(path)
+    base = load_hf_base_model_safetensors(str(parsed["base_model"]))
+    model = LoraAdapterModel(
+        base,
+        metadata=parsed,
+        adapter_state=adapter_state,
+        seed=seed,
+        tier=tier,
+    )
+    LOG.info(
+        "loaded LoRA adapter for base_model %s (r=%s alpha=%s modules=%s)",
+        parsed["base_model"],
+        parsed["lora_r"],
+        parsed["lora_alpha"],
+        ",".join(parsed["target_modules"]),
+    )
+    return model
 
 
 def maybe_load_task_model(model: nn.Module, model_cid: str, artifact_dir: Path) -> bool:
@@ -2962,6 +3871,7 @@ def resolve_round_model(
     seed: bytes,
     tier: str,
     fallback: bool = False,
+    profile: Optional[HardwareProfile] = None,
 ) -> nn.Module:
     """Build TinyMLP or UniversalSafetensorsModel from the task CID checkpoint."""
     tiny = TinyMLP(input_dim, hidden, layers)
@@ -2979,6 +3889,10 @@ def resolve_round_model(
     dest = artifact_dir / "task_model.safetensors"
     try:
         download_ipfs_safetensors(cid, dest)
+        payload = dest.read_bytes()
+        metadata = read_safetensors_metadata(payload)
+        if is_lora_adapter_metadata(metadata):
+            return load_lora_adapter_model(dest, seed=seed, tier=tier, profile=profile)
         state = read_safetensors_state(dest)
     except requests.RequestException as exc:
         LOG.warning(
@@ -3037,10 +3951,20 @@ def maybe_load_task_dataset(
     cid = (data_cid or "").strip()
     if is_placeholder_cid(cid):
         return make_dataset(seed, n=4096, input_dim=input_dim)
-    dest = artifact_dir / "task_data.safetensors"
     try:
-        download_ipfs_safetensors(cid, dest)
-        features, labels = load_dataset_safetensors(dest, preserve_label_dtype=False)
+        dest, payload, fmt = download_ipfs_dataset(cid, artifact_dir)
+        if fmt == "safetensors":
+            features, labels = load_dataset_safetensors(dest, preserve_label_dtype=False)
+        else:
+            features, labels = load_dataset_from_bytes(
+                payload,
+                name=dest.name,
+                seed=seed,
+                feature_dim=input_dim,
+                preserve_label_dtype=False,
+                require_feature_matrix=True,
+                artifact_dir=artifact_dir,
+            )
     except requests.RequestException as exc:
         LOG.warning("IPFS dataset fetch failed (%s); falling back to synthetic data", exc)
         return make_dataset(seed, n=4096, input_dim=input_dim)
@@ -3051,9 +3975,9 @@ def maybe_load_task_dataset(
             return make_dataset(seed, n=4096, input_dim=input_dim)
         LOG.warning("IPFS dataset %s is corrupted or unreadable (%s); falling back to synthetic data", cid, exc)
         return make_dataset(seed, n=4096, input_dim=input_dim)
-    if features.size(1) != input_dim:
+    if features.ndim < 2 or features.size(1) != input_dim:
         raise RuntimeError(
-            f"dataset input_dim {features.size(1)} does not match task architecture {input_dim}"
+            f"dataset input_dim {features.size(-1)} does not match task architecture {input_dim}"
         )
     LOG.info("loaded task dataset from IPFS CID %s  n=%s", cid, features.size(0))
     return features, labels
@@ -3083,6 +4007,8 @@ def maybe_load_universal_dataset(
     artifact_dir: Path,
     *,
     model_cid: str = "",
+    seed: bytes = b"\x00" * 32,
+    for_lora: bool = False,
 ) -> Optional[tuple[torch.Tensor, torch.Tensor]]:
     """Load a paid custom-task dataset, preserving original label dtypes.
 
@@ -3100,24 +4026,39 @@ def maybe_load_universal_dataset(
             cid,
         )
         return None
-    dest = artifact_dir / "task_data.safetensors"
     try:
-        download_ipfs_safetensors(cid, dest)
+        dest, payload, fmt = download_ipfs_dataset(cid, artifact_dir)
     except (requests.RequestException, RuntimeError, OSError, ValueError) as exc:
         LOG.warning("paid task dataset CID %s unavailable or corrupted (%s); skipping dataset", cid, exc)
         return None
-    if not safetensors_has_dataset_keys(dest) and safetensors_has_float_weights(dest):
-        LOG.info(
-            "data_cid %s contains float model weights without feature/label keys; "
-            "falling back to projection_loss on the loaded model weights",
-            cid,
+    if fmt == "safetensors":
+        if not safetensors_has_dataset_keys(dest) and safetensors_has_float_weights(dest):
+            LOG.info(
+                "data_cid %s contains float model weights without feature/label keys; "
+                "falling back to projection_loss on the loaded model weights",
+                cid,
+            )
+            return None
+        features, labels = load_dataset_safetensors(
+            dest,
+            preserve_label_dtype=True,
+            require_feature_matrix=False,
         )
-        return None
-    features, labels = load_dataset_safetensors(
-        dest,
-        preserve_label_dtype=True,
-        require_feature_matrix=False,
-    )
+    else:
+        try:
+            features, labels = load_dataset_from_bytes(
+                payload,
+                name=dest.name,
+                seed=seed,
+                feature_dim=TEXT_DATASET_FEATURE_DIM,
+                preserve_label_dtype=True,
+                require_feature_matrix=False,
+                for_lora=for_lora,
+                artifact_dir=artifact_dir,
+            )
+        except (RuntimeError, OSError, ValueError) as exc:
+            LOG.warning("paid task dataset CID %s is unreadable (%s); skipping dataset", cid, exc)
+            return None
     LOG.info(
         "loaded paid task dataset from IPFS CID %s  n=%s  label_dtype=%s",
         cid,
@@ -3687,9 +4628,13 @@ def train_round(
         seed=seed,
         tier=arch_tier,
         fallback=fallback,
+        profile=profile,
     )
-    universal = isinstance(model, UniversalSafetensorsModel)
-    if universal:
+    lora = isinstance(model, LoraAdapterModel)
+    universal = isinstance(model, UniversalSafetensorsModel) or lora
+    if isinstance(model, UniversalSafetensorsModel):
+        ensure_universal_vram_budget(model, profile)
+    elif lora:
         ensure_universal_vram_budget(model, profile)
     try:
         model = model.to(profile.device)
@@ -3703,8 +4648,23 @@ def train_round(
             data_cid,
             artifact_dir,
             model_cid=model_cid,
+            seed=seed,
+            for_lora=lora,
         )
-    if universal:
+    export_metadata: Optional[dict[str, str]] = None
+    if lora:
+        export_metadata = model.export_metadata()
+        trainable = [param for param in model.parameters() if param.requires_grad]
+        optimizer = torch.optim.AdamW(trainable, lr=float(model.learning_rate))
+        criterion = None
+        if paid_dataset is not None:
+            features, labels = paid_dataset
+            dataset_n = int(features.shape[0])
+        else:
+            features = None
+            labels = None
+            dataset_n = 0
+    elif universal:
         optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
         criterion = None
         if paid_dataset is not None:
@@ -3902,6 +4862,8 @@ def train_round(
         tflops,
     )
     cpu_state = snapshot_model_state_dict(model)
+    if export_metadata is None and isinstance(model, LoraAdapterModel):
+        export_metadata = model.export_metadata()
     _release_train_round_objects(
         model=model,
         optimizer=optimizer,
@@ -3920,7 +4882,10 @@ def train_round(
     paid_dataset = None
 
     model_path = artifact_dir / "model.safetensors"
-    save_state_dict_safetensors(cpu_state, model_path)
+    if export_metadata:
+        save_state_dict_safetensors(cpu_state, model_path, metadata=export_metadata)
+    else:
+        save_state_dict_safetensors(cpu_state, model_path)
     cpu_state = None
     root = merkle_root(leaves)
     (artifact_dir / "merkle.json").write_text(

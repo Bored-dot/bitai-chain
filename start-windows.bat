@@ -68,6 +68,7 @@ if not errorlevel 1 (
   call :write_req_hash
   if errorlevel 1 goto :fail
 )
+call :check_dataset_deps
 call :choose_connection
 if errorlevel 1 goto :fail
 call :choose_role
@@ -276,6 +277,20 @@ if "%HAS_NVIDIA%"=="1" (
     )
   )
   echo CUDA    torch.cuda.is_available = true
+)
+exit /b 0
+
+:check_dataset_deps
+if not exist "%VENV_PY%" exit /b 0
+"%VENV_PY%" -c "import pyarrow" >nul 2>&1
+if errorlevel 1 (
+  echo pyarrow is missing. Apache Parquet datasets need miner-client\requirements.txt.
+  echo Install with: miner-client\.venv\Scripts\python.exe -m pip install -r miner-client\requirements.txt
+)
+"%VENV_PY%" -c "import transformers" >nul 2>&1
+if errorlevel 1 (
+  echo transformers is missing. LoRA .safetensors adapters need miner-client\requirements.txt.
+  echo Install with: miner-client\.venv\Scripts\python.exe -m pip install -r miner-client\requirements.txt
 )
 exit /b 0
 

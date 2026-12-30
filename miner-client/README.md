@@ -52,7 +52,7 @@ chmod +x start-miner.sh
 The script:
 
 1. creates a Python `venv` in `.venv`
-2. installs packages from `requirements.txt` (`substrate-interface`, `torch`, `safetensors`, `numpy`, `requests`)
+2. installs packages from `requirements.txt` (`substrate-interface`, `torch`, `safetensors`, `numpy`, `requests`, `pyarrow`, `transformers`)
 3. on the first run, creates a new BTAI wallet and walks you through saving the recovery phrase
 4. on an interactive terminal, asks for `[1] Fast Start` or `[2] Full Node + Miner` (Enter and non-interactive runs default to Fast Start / the public mainnet RPC)
 5. for `[2]`, downloads the prebuilt node into `~/.cache/bitai-node/` when needed, starts it with chain data in `~/.local/share/bitai-node`, and mines against `ws://127.0.0.1:9944` (`--dev` starts a development chain instead)

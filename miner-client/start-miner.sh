@@ -329,6 +329,15 @@ else
   printf '%s\n' "$CURRENT_REQ_HASH" > "$REQ_HASH_FILE"
 fi
 
+if ! python -c "import pyarrow" >/dev/null 2>&1; then
+  echo "pyarrow is missing. Apache Parquet datasets need miner-client/requirements.txt."
+  echo "Install with: python -m pip install -r \"$ROOT/requirements.txt\""
+fi
+if ! python -c "import transformers" >/dev/null 2>&1; then
+  echo "transformers is missing. LoRA .safetensors adapters need miner-client/requirements.txt."
+  echo "Install with: python -m pip install -r \"$ROOT/requirements.txt\""
+fi
+
 rpc_host_port() {
   python - "$URL" <<'PY'
 import sys
