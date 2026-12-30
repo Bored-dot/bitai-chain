@@ -91,17 +91,9 @@ while [[ $# -gt 0 ]]; do
       PASSTHROUGH+=("$1")
       shift
       ;;
-    --suri)
-      if [[ $# -lt 2 || -z "${2:-}" ]]; then
-        echo "Missing value for --suri. Prefer BITAI_SURI so the secret never appears on argv."
-        exit 1
-      fi
-      EXPLICIT_WALLET="$2"
-      shift 2
-      ;;
-    --suri=*)
-      EXPLICIT_WALLET="${1#*=}"
-      shift
+    --suri|--suri=*)
+      echo "--suri is disabled. Set BITAI_SURI in the environment so the secret never appears in process argv."
+      exit 1
       ;;
     --help|-h)
       echo "Usage: ./start-miner.sh [--rpc URL] [--role miner|validator|both] [--intensity light|medium|high|auto] [--dev] [wallet]"
@@ -299,7 +291,7 @@ PY
 install_torch() {
   if command -v nvidia-smi >/dev/null 2>&1; then
     echo "NVIDIA GPU detected, installing PyTorch with CUDA support."
-    python -m pip install torch --index-url https://download.pytorch.org/whl/cu128 \
+    python -m pip install torch --index-url https://download.pytorch.org/whl/cu124 \
       || python -m pip install torch
   elif [[ -d /opt/rocm ]] || command -v rocminfo >/dev/null 2>&1 || command -v rocm-smi >/dev/null 2>&1; then
     echo "AMD ROCm detected, installing PyTorch with ROCm support."
@@ -329,14 +321,27 @@ else
   printf '%s\n' "$CURRENT_REQ_HASH" > "$REQ_HASH_FILE"
 fi
 
-if ! python -c "import pyarrow" >/dev/null 2>&1; then
-  echo "pyarrow is missing. Apache Parquet datasets need miner-client/requirements.txt."
+ensure_optional_python_package() {
+  local module="$1"
+  local requirement="$2"
+  local purpose="$3"
+  if python -c "import ${module}" >/dev/null 2>&1; then
+    echo "${module} is installed."
+    return 0
+  fi
+  echo "${module} is missing. ${purpose} Installing ${requirement}."
+  python -m pip install -q "${requirement}" || true
+  if python -c "import ${module}" >/dev/null 2>&1; then
+    echo "${module} is installed."
+    return 0
+  fi
+  echo "${module} is still missing. ${purpose}"
   echo "Install with: python -m pip install -r \"$ROOT/requirements.txt\""
-fi
-if ! python -c "import transformers" >/dev/null 2>&1; then
-  echo "transformers is missing. LoRA .safetensors adapters need miner-client/requirements.txt."
-  echo "Install with: python -m pip install -r \"$ROOT/requirements.txt\""
-fi
+  echo "Baseline mining can continue; paid .parquet / LoRA rounds need this package."
+}
+
+ensure_optional_python_package "pyarrow" "pyarrow>=15.0.0" "Apache Parquet datasets need miner-client/requirements.txt."
+ensure_optional_python_package "transformers" "transformers>=4.40.0" "LoRA .safetensors adapters need miner-client/requirements.txt."
 
 rpc_host_port() {
   python - "$URL" <<'PY'
@@ -900,20 +905,10 @@ echo "GPU   intensity $INTENSITY"
 ipfs_publish_status
 
 FILTERED_PASSTHROUGH=()
-skip_suri_value=0
 for arg in "${PASSTHROUGH[@]}"; do
-  if [[ "$skip_suri_value" == "1" ]]; then
-    export BITAI_SURI="$arg"
-    skip_suri_value=0
-    continue
-  fi
-  if [[ "$arg" == "--suri" ]]; then
-    skip_suri_value=1
-    continue
-  fi
-  if [[ "$arg" == --suri=* ]]; then
-    export BITAI_SURI="${arg#--suri=}"
-    continue
+  if [[ "$arg" == "--suri" || "$arg" == --suri=* ]]; then
+    echo "--suri is disabled. Set BITAI_SURI in the environment so the secret never appears in process argv."
+    exit 1
   fi
   FILTERED_PASSTHROUGH+=("$arg")
 done

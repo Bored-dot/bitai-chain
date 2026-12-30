@@ -284,13 +284,33 @@ exit /b 0
 if not exist "%VENV_PY%" exit /b 0
 "%VENV_PY%" -c "import pyarrow" >nul 2>&1
 if errorlevel 1 (
-  echo pyarrow is missing. Apache Parquet datasets need miner-client\requirements.txt.
-  echo Install with: miner-client\.venv\Scripts\python.exe -m pip install -r miner-client\requirements.txt
+  echo pyarrow is missing. Apache Parquet datasets need miner-client\requirements.txt. Installing pyarrow.
+  "%VENV_PY%" -m pip install -q "pyarrow>=15.0.0"
+  "%VENV_PY%" -c "import pyarrow" >nul 2>&1
+  if errorlevel 1 (
+    echo pyarrow is still missing. Apache Parquet datasets need miner-client\requirements.txt.
+    echo Install with: miner-client\.venv\Scripts\python.exe -m pip install -r miner-client\requirements.txt
+    echo Baseline mining can continue; paid .parquet rounds need this package.
+  ) else (
+    echo pyarrow is installed.
+  )
+) else (
+  echo pyarrow is installed.
 )
 "%VENV_PY%" -c "import transformers" >nul 2>&1
 if errorlevel 1 (
-  echo transformers is missing. LoRA .safetensors adapters need miner-client\requirements.txt.
-  echo Install with: miner-client\.venv\Scripts\python.exe -m pip install -r miner-client\requirements.txt
+  echo transformers is missing. LoRA .safetensors adapters need miner-client\requirements.txt. Installing transformers.
+  "%VENV_PY%" -m pip install -q "transformers>=4.40.0"
+  "%VENV_PY%" -c "import transformers" >nul 2>&1
+  if errorlevel 1 (
+    echo transformers is still missing. LoRA .safetensors adapters need miner-client\requirements.txt.
+    echo Install with: miner-client\.venv\Scripts\python.exe -m pip install -r miner-client\requirements.txt
+    echo Baseline mining can continue; LoRA rounds need this package.
+  ) else (
+    echo transformers is installed.
+  )
+) else (
+  echo transformers is installed.
 )
 exit /b 0
 

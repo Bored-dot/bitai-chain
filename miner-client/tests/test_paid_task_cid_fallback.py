@@ -248,4 +248,4 @@ def test_mine_one_round_skips_paid_task_when_model_cid_ipfs_misses(
 
     assert chain.submits == []
     assert "skipping round 9" in caplog.text
-    assert "unavailable from IPFS" in caplog.text
+    assert "unavailable" in caplog.text

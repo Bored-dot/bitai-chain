@@ -4,10 +4,10 @@
 
 | Version | Supported |
 | ------- | --------- |
-| v2.1 Mainnet | Yes |
+| v2.2.2 Mainnet | Yes |
 | Older releases | No |
 
-Security fixes are applied to the current **v2.1 Mainnet** release of [Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain).
+Security fixes are applied to the current **v2.2.2 Mainnet** release of [Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain).
 
 ## Reporting a vulnerability
 

@@ -927,7 +927,7 @@ cargo build --release</pre>
         <div class="mt-8 hidden" data-panel="validator">
           <p class="font-mono text-xs uppercase tracking-[0.18em] text-mint">Option D · Permissionless</p>
           <h3 class="mt-2 font-display text-2xl">Join Aura + GRANDPA block production</h3>
-          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">Any node operator can enter validator rotation. There is no founder allow-list. Every 50 blocks, <span class="font-mono text-slate-200">pallet_session</span> rebuilds the Aura and GRANDPA set from registered, bonded, non-jailed validators that have published session keys. Equivocation, canary failure, and skipped liveness checks slash and jail the offender. Block producers still enforce the 512 KB block limit, 100M BTAI cap, 84/15/1 split, and valid extrinsic execution.</p>
+          <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">Proof validators and Aura + GRANDPA block producers are separate roles. A proof validator submits <span class="font-mono text-slate-200">bitaiPouw.registerValidator</span> and, after the first 10,000 blocks, reserves a <span class="font-mono text-slate-200">10 BTAI</span> <span class="font-mono text-slate-200">ValidatorBond</span>. On v2.2.2, ordinary PC shutdown does not jail a proof validator: the account stays eligible and auto-resumes when the client comes back online. A block producer instead reserves a <span class="font-mono text-slate-200">500 BTAI</span> producer bond. Idle producer sessions can slash that producer bond. Equivocation and canary failure still slash and jail the offender. Block producers still enforce the 512 KB block limit, 100M BTAI cap, 84/15/1 split, and valid extrinsic execution.</p>
 
           <ol class="mt-6 space-y-6">
             <li class="rounded-2xl border border-line bg-ink/70 p-5">
@@ -942,7 +942,7 @@ cargo build --release</pre>
             <li class="rounded-2xl border border-line bg-ink/70 p-5">
               <p class="font-mono text-mint">Step 2</p>
               <h4 class="mt-1 font-display text-xl">Register and bond the validator account</h4>
-              <p class="mt-2 text-sm leading-relaxed text-mist">Submit <span class="font-mono text-slate-200">bitaiPouw.registerValidator</span> from the account that will own the node. After the first 10,000 blocks the call reserves the 500 BTAI <span class="font-mono text-slate-200">ValidatorBond</span>. The account also needs a little BTAI for transaction fees.</p>
+              <p class="mt-2 text-sm leading-relaxed text-mist">Submit <span class="font-mono text-slate-200">bitaiPouw.registerValidator</span> from the account that will own the proof-validator client. After the first 10,000 blocks the call reserves the <span class="font-mono text-slate-200">10 BTAI</span> <span class="font-mono text-slate-200">ValidatorBond</span>. On v2.2.2, taking that PC offline does not jail the proof validator; the client auto-resumes when it reconnects. The <span class="font-mono text-slate-200">500 BTAI</span> bond applies to block producers, not proof validators. The account also needs a little BTAI for transaction fees.</p>
             </li>
             <li class="rounded-2xl border border-line bg-ink/70 p-5">
               <p class="font-mono text-mint">Step 3</p>

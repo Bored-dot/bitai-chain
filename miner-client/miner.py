@@ -44,7 +44,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from safetensors.torch import load as load_safetensors_bytes
-from safetensors.torch import load_file, save_file
+from safetensors.torch import load_file, save as save_safetensors_bytes, save_file
 from substrateinterface import Keypair, KeypairType, SubstrateInterface
 from substrateinterface.exceptions import SubstrateRequestException
 
@@ -204,6 +204,21 @@ HF_FROM_PRETRAINED_KWARGS = {
 HF_SAFETENSORS_CANDIDATES = (
     "model.safetensors",
     "adapter_model.safetensors",
+)
+HF_DATASET_FILE_CANDIDATES = (
+    "train.parquet",
+    "data/train.parquet",
+    "train.jsonl",
+    "data/train.jsonl",
+    "train.csv",
+    "data.csv",
+    "dataset.safetensors",
+    "train.safetensors",
+)
+HF_ALLOWED_HOST_SUFFIXES = (".huggingface.co", ".hf.co")
+HF_DATASET_SUFFIXES = (".parquet", ".jsonl", ".json", ".csv", ".txt", ".safetensors")
+SURI_CLI_DISABLED_MESSAGE = (
+    "`--suri` is disabled. Set BITAI_SURI in the environment so the secret never appears in process argv."
 )
 
 TIER_ORDER = {"Tier1": 1, "Tier2": 2, "Tier3": 3}
@@ -2471,6 +2486,12 @@ def is_downloadable_ipfs_cid(cid: str) -> bool:
     return not lowered.startswith(("qmtest", "bafytest"))
 
 
+def looks_like_hf_locator(cid: str) -> bool:
+    """True when a task locator is an hf:// URI or a huggingface.co URL."""
+    lowered = (cid or "").strip().lower()
+    return lowered.startswith(("hf://", "https://huggingface.co/", "http://huggingface.co/"))
+
+
 def is_placeholder_cid(cid: str) -> bool:
     """True for local/dev placeholder CIDs that must not be fetched."""
     value = (cid or "").strip()
@@ -2481,7 +2502,84 @@ def is_placeholder_cid(cid: str) -> bool:
         return True
     if value in FALLBACK_PLACEHOLDER_CIDS:
         return True
+    if looks_like_hf_locator(value):
+        return False
     return not is_safe_cid(value)
+
+
+def artifact_cache_key(locator: str) -> str:
+    """Return a filesystem-safe cache key for an IPFS CID or Hugging Face locator."""
+    value = (locator or "").strip()
+    if is_safe_cid(value):
+        return value
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+    return f"hf{digest[:61]}"
+
+
+def validate_hf_repo_id(value: Any) -> str:
+    """Allow only `org/name` Hugging Face repo ids."""
+    text = str(value or "").strip()
+    if not text:
+        raise RuntimeError("Hugging Face repo id is empty")
+    lowered = text.lower()
+    if (
+        ".." in text
+        or text.startswith(("/", "\\", ".", "~"))
+        or "\\" in text
+        or "://" in text
+        or lowered.startswith(("http:", "https:", "file:", "hf:"))
+        or text.count("/") != 1
+    ):
+        raise RuntimeError(f"rejected unsafe Hugging Face repo id: {text}")
+    if not HF_REPO_ID_RE.fullmatch(text):
+        raise RuntimeError(f"rejected unsafe Hugging Face repo id: {text}")
+    org, name = text.split("/", 1)
+    if org in {".", ".."} or name in {".", ".."} or ".." in org or ".." in name:
+        raise RuntimeError(f"rejected unsafe Hugging Face repo id: {text}")
+    return text
+
+
+def parse_hf_locator(value: str, *, role: str) -> tuple[str, str]:
+    """Parse a Hugging Face model or dataset locator into `(repo_id, kind)`.
+
+    `role` is `model` or `dataset`. Dataset locators also accept `org/repo`
+    without the `datasets/` prefix. Model locators reject dataset URLs.
+    """
+    text = (value or "").strip().rstrip("/")
+    if not text:
+        raise RuntimeError("Hugging Face locator is empty")
+    lowered = text.lower()
+    remainder = ""
+    if lowered.startswith("hf://"):
+        remainder = text[5:]
+    elif lowered.startswith("https://huggingface.co/"):
+        remainder = text[len("https://huggingface.co/") :]
+    else:
+        raise RuntimeError(f"rejected unsafe Hugging Face locator: {text}")
+    remainder = remainder.strip().strip("/")
+    if not remainder or "?" in remainder or "#" in remainder or "\\" in remainder or ".." in remainder:
+        raise RuntimeError(f"rejected unsafe Hugging Face locator: {text}")
+    kind = "model"
+    if remainder.lower().startswith("datasets/"):
+        kind = "dataset"
+        remainder = remainder[len("datasets/") :]
+    elif role == "dataset":
+        kind = "dataset"
+    if role == "model" and kind != "model":
+        raise RuntimeError(f"rejected dataset locator for a model CID: {text}")
+    if "/" not in remainder:
+        raise RuntimeError(f"rejected unsafe Hugging Face locator: {text}")
+    repo = validate_hf_repo_id(remainder)
+    return repo, kind
+
+
+def reject_suri_cli_flag(argv: Optional[list[str]] = None) -> None:
+    """Refuse `--suri` so wallet secrets never appear in process argv."""
+    items = list(sys.argv[1:] if argv is None else argv)
+    for item in items:
+        token = str(item)
+        if token == "--suri" or token.startswith("--suri="):
+            raise SystemExit(SURI_CLI_DISABLED_MESSAGE)
 
 
 def _gateway_timeout(gateway: str, remaining_s: Optional[float] = None) -> tuple[float, float]:
@@ -2618,25 +2716,35 @@ def _validate_cached_safetensors(path: Path, *, cid: str, limit: int) -> Optiona
         return None
 
 
+def cacheable_artifact_locator(cid: str) -> Optional[str]:
+    """Return a cache key for a safe IPFS CID or a Hugging Face locator."""
+    value = (cid or "").strip()
+    if is_safe_cid(value) or looks_like_hf_locator(value):
+        return artifact_cache_key(value)
+    return None
+
+
 def read_ipfs_cache(cid: str, *, max_bytes: Optional[int] = None) -> Optional[bytes]:
     """Load a previously downloaded CID from disk without any network request."""
     value = (cid or "").strip()
-    if not is_safe_cid(value):
+    key = cacheable_artifact_locator(value)
+    if key is None:
         return None
     limit = ipfs_max_bytes() if max_bytes is None else max(1, int(max_bytes))
-    return _validate_cached_safetensors(ipfs_cache_path(value), cid=value, limit=limit)
+    return _validate_cached_safetensors(ipfs_cache_path(key), cid=value, limit=limit)
 
 
 def write_ipfs_cache(cid: str, payload: bytes) -> None:
     """Persist a validated safetensors payload under ~/.cache/bitai-ipfs/<cid>.safetensors."""
     value = (cid or "").strip()
-    if not is_safe_cid(value):
+    key = cacheable_artifact_locator(value)
+    if key is None:
         return
     try:
         assert_parsed_safetensors_bytes(payload, name=f"ipfs:{value}")
     except RuntimeError:
         return
-    dest = ipfs_cache_path(value)
+    dest = ipfs_cache_path(key)
     try:
         atomic_write_bytes(dest, payload)
     except OSError as exc:
@@ -2782,24 +2890,26 @@ def _validate_cached_dataset(path: Path, *, cid: str, limit: int) -> Optional[by
 
 def read_ipfs_dataset_cache(cid: str, *, max_bytes: Optional[int] = None) -> Optional[bytes]:
     value = (cid or "").strip()
-    if not is_safe_cid(value):
+    key = cacheable_artifact_locator(value)
+    if key is None:
         return None
     limit = ipfs_max_bytes() if max_bytes is None else max(1, int(max_bytes))
-    cached = _validate_cached_dataset(ipfs_dataset_cache_path(value), cid=value, limit=limit)
+    cached = _validate_cached_dataset(ipfs_dataset_cache_path(key), cid=value, limit=limit)
     if cached is not None:
         return cached
-    return _validate_cached_dataset(ipfs_cache_path(value), cid=value, limit=limit)
+    return _validate_cached_dataset(ipfs_cache_path(key), cid=value, limit=limit)
 
 
 def write_ipfs_dataset_cache(cid: str, payload: bytes) -> None:
     value = (cid or "").strip()
-    if not is_safe_cid(value):
+    key = cacheable_artifact_locator(value)
+    if key is None:
         return
     try:
         fmt = assert_safe_dataset_bytes(payload, name=f"ipfs:{value}")
     except RuntimeError:
         return
-    dest = ipfs_cache_path(value) if fmt == "safetensors" else ipfs_dataset_cache_path(value)
+    dest = ipfs_cache_path(key) if fmt == "safetensors" else ipfs_dataset_cache_path(key)
     try:
         atomic_write_bytes(dest, payload)
     except OSError as exc:
@@ -2880,6 +2990,321 @@ def download_ipfs_dataset(cid: str, artifact_dir: Path) -> tuple[Path, bytes, st
     assert_safe_dataset_path(dest, must_exist=True)
     write_ipfs_dataset_cache(cid, payload)
     return dest, payload, fmt
+
+
+def hf_offline_mode() -> bool:
+    if os.environ.get("BITAI_HF_OFFLINE", "").strip() == "1":
+        return True
+    return bool(os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("BITAI_HF_ALLOW_DOWNLOAD", "").strip() != "1")
+
+
+def _hf_host_allowed(host: str) -> bool:
+    lowered = (host or "").strip().lower().rstrip(".")
+    if lowered in {"huggingface.co", "www.huggingface.co"}:
+        return True
+    return any(lowered.endswith(suffix) for suffix in HF_ALLOWED_HOST_SUFFIXES)
+
+
+def _assert_hf_response_url(url: str) -> None:
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not _hf_host_allowed(parsed.hostname or ""):
+        raise RuntimeError(f"refusing Hugging Face redirect to {url}")
+
+
+def _hf_headers() -> dict[str, str]:
+    return {"User-Agent": IPFS_USER_AGENT, "Accept": "application/json, application/octet-stream"}
+
+
+def list_hf_repo_files(repo_id: str, *, dataset: bool) -> list[str]:
+    """List files in a Hugging Face repo. Never enables remote code execution."""
+    repo = validate_hf_repo_id(repo_id)
+    if hf_offline_mode():
+        raise RuntimeError(f"Hugging Face download disabled for {repo}")
+    kind = "datasets" if dataset else "models"
+    url = f"https://huggingface.co/api/{kind}/{repo}"
+    try:
+        response = requests.get(url, timeout=ipfs_timeout_s(), headers=_hf_headers(), allow_redirects=True)
+    except requests.RequestException as exc:
+        raise RuntimeError(f"cannot list Hugging Face repo {repo}: {exc}") from exc
+    _assert_hf_response_url(str(response.url))
+    if response.status_code != 200:
+        raise RuntimeError(f"Hugging Face repo {repo} returned HTTP {response.status_code}")
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise RuntimeError(f"Hugging Face repo {repo} returned invalid JSON") from exc
+    siblings = payload.get("siblings") if isinstance(payload, dict) else None
+    if not isinstance(siblings, list):
+        raise RuntimeError(f"Hugging Face repo {repo} did not list files")
+    files: list[str] = []
+    for item in siblings:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("rfilename") or "").strip().replace("\\", "/")
+        if not name or name.startswith("/") or ".." in name.split("/"):
+            continue
+        files.append(name)
+    return files
+
+
+def _hf_resolve_url(repo_id: str, filename: str, *, dataset: bool) -> str:
+    repo = validate_hf_repo_id(repo_id)
+    name = str(filename or "").strip().replace("\\", "/")
+    if not name or name.startswith("/") or ".." in name.split("/"):
+        raise RuntimeError(f"rejected unsafe Hugging Face filename: {filename}")
+    prefix = f"https://huggingface.co/datasets/{repo}" if dataset else f"https://huggingface.co/{repo}"
+    return f"{prefix}/resolve/main/{name}"
+
+
+def download_hf_file_bytes(repo_id: str, filename: str, *, dataset: bool, max_bytes: Optional[int] = None) -> bytes:
+    """Download one Hugging Face file over HTTPS with a hard size cap."""
+    if hf_offline_mode():
+        raise RuntimeError(f"Hugging Face download disabled for {repo_id}/{filename}")
+    limit = ipfs_max_bytes() if max_bytes is None else max(1, int(max_bytes))
+    url = _hf_resolve_url(repo_id, filename, dataset=dataset)
+    try:
+        with requests.get(
+            url,
+            stream=True,
+            timeout=ipfs_timeout_s(),
+            headers=_hf_headers(),
+            allow_redirects=True,
+        ) as response:
+            _assert_hf_response_url(str(response.url))
+            if response.status_code != 200:
+                raise RuntimeError(f"{url} returned HTTP {response.status_code}")
+            length_header = response.headers.get("Content-Length")
+            if length_header:
+                try:
+                    declared = int(length_header)
+                except ValueError:
+                    declared = -1
+                if declared > limit:
+                    raise RuntimeError(f"Hugging Face payload for {repo_id}/{filename} exceeds {limit} bytes")
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in response.iter_content(chunk_size=IPFS_CHUNK_BYTES):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > limit:
+                    raise RuntimeError(f"Hugging Face payload for {repo_id}/{filename} exceeds {limit} bytes")
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except requests.RequestException as exc:
+        raise RuntimeError(f"cannot fetch Hugging Face file {repo_id}/{filename}: {exc}") from exc
+
+
+def estimate_hf_file_bytes(repo_id: str, filename: str, *, dataset: bool) -> Optional[int]:
+    if hf_offline_mode():
+        return None
+    url = _hf_resolve_url(repo_id, filename, dataset=dataset)
+    try:
+        response = requests.head(url, timeout=8.0, headers=_hf_headers(), allow_redirects=True)
+    except requests.RequestException:
+        return None
+    try:
+        _assert_hf_response_url(str(response.url))
+    except RuntimeError:
+        return None
+    if response.status_code != 200:
+        return None
+    length_header = response.headers.get("Content-Length")
+    if not length_header:
+        return None
+    try:
+        size = int(length_header)
+    except ValueError:
+        return None
+    return size if size > 0 else None
+
+
+def select_hf_model_files(files: list[str]) -> list[str]:
+    """Pick safetensors weights only. `.bin` / pickle files are never selected."""
+    lowered = {name.lower(): name for name in files}
+    for candidate in HF_SAFETENSORS_CANDIDATES:
+        if candidate in lowered:
+            return [lowered[candidate]]
+    safetensors = sorted(
+        name for name in files if name.lower().endswith(".safetensors") and not name.lower().endswith(".bin")
+    )
+    shards = [
+        name
+        for name in safetensors
+        if re.search(r"-\d{5}-of-\d{5}\.safetensors$", name.lower())
+    ]
+    if shards:
+        return shards
+    if len(safetensors) == 1:
+        return safetensors
+    if safetensors:
+        return [safetensors[0]]
+    raise RuntimeError("Hugging Face model repo has no .safetensors weights")
+
+
+def select_hf_dataset_files(files: list[str]) -> list[str]:
+    """Pick safe dataset files. Pickle and `.bin` payloads are never selected."""
+    safe = [
+        name
+        for name in files
+        if name.lower().endswith(HF_DATASET_SUFFIXES)
+        and not name.lower().endswith((".pkl", ".pickle", ".bin", ".pt", ".pth"))
+    ]
+    lowered = {name.lower(): name for name in safe}
+    for candidate in HF_DATASET_FILE_CANDIDATES:
+        if candidate in lowered:
+            chosen = lowered[candidate]
+            if chosen.lower().endswith(".parquet"):
+                shards = sorted(name for name in safe if name.lower().endswith(".parquet"))
+                return shards or [chosen]
+            return [chosen]
+    for suffix in HF_DATASET_SUFFIXES:
+        matches = sorted(name for name in safe if name.lower().endswith(suffix))
+        if matches:
+            return matches
+    raise RuntimeError("Hugging Face dataset repo has no safe .parquet/.jsonl/.csv/.txt/.safetensors files")
+
+
+def merge_safetensors_payloads(payloads: list[bytes]) -> bytes:
+    if not payloads:
+        raise RuntimeError("no safetensors payloads to merge")
+    if len(payloads) == 1:
+        assert_parsed_safetensors_bytes(payloads[0], name="hf-model")
+        return payloads[0]
+    merged: dict[str, torch.Tensor] = {}
+    metadata: dict[str, str] = {}
+    for index, payload in enumerate(payloads):
+        assert_parsed_safetensors_bytes(payload, name=f"hf-model-shard-{index}")
+        merged.update(load_safetensors_bytes(payload))
+        shard_meta = read_safetensors_metadata(payload)
+        if shard_meta:
+            metadata.update(shard_meta)
+    combined = save_safetensors_bytes(merged, metadata=metadata or None)
+    assert_parsed_safetensors_bytes(combined, name="hf-model-merged")
+    return combined
+
+
+def concat_parquet_payloads(payloads: list[bytes]) -> bytes:
+    require_pyarrow()
+    if not payloads:
+        raise RuntimeError("no parquet payloads to merge")
+    if len(payloads) == 1:
+        return payloads[0]
+    tables = [pq.read_table(io.BytesIO(payload)) for payload in payloads]
+    merged = pa.concat_tables(tables)
+    sink = io.BytesIO()
+    pq.write_table(merged, sink)
+    return sink.getvalue()
+
+
+def ensure_hf_model_vram_budget(
+    *,
+    locator: str,
+    profile: Optional[HardwareProfile],
+    weight_bytes: Optional[int],
+) -> None:
+    """Skip oversized Hugging Face model locators before they are loaded into GPU memory."""
+    if profile is None:
+        return
+    available = available_training_memory_bytes(profile)
+    if available is None:
+        return
+    size = int(weight_bytes or 0)
+    if size <= 0:
+        size = 1
+    required = size * VRAM_TRAINING_COPIES
+    usable = int(available * (1.0 - VRAM_SAFETY_MARGIN))
+    if required > usable:
+        message = (
+            f"Hugging Face model {locator} needs about {required} bytes, "
+            f"exceeding available GPU memory {available} bytes; skipping round"
+        )
+        _warn_vram_skip(message)
+        raise RuntimeError(message)
+
+
+def fetch_hf_model_bytes(locator: str, *, profile: Optional[HardwareProfile] = None) -> bytes:
+    """Download safetensors weights for a Hugging Face model locator."""
+    repo, kind = parse_hf_locator(locator, role="model")
+    if kind != "model":
+        raise RuntimeError(f"rejected dataset locator for a model CID: {locator}")
+    cached = read_ipfs_cache(locator)
+    if cached is not None:
+        LOG.info("loaded Hugging Face model %s from local cache", locator)
+        return cached
+    files = select_hf_model_files(list_hf_repo_files(repo, dataset=False))
+    estimated = 0
+    for filename in files:
+        size = estimate_hf_file_bytes(repo, filename, dataset=False)
+        if size:
+            estimated += size
+    ensure_hf_model_vram_budget(locator=locator, profile=profile, weight_bytes=estimated or None)
+    payloads = [download_hf_file_bytes(repo, filename, dataset=False) for filename in files]
+    payload = merge_safetensors_payloads(payloads)
+    write_ipfs_cache(locator, payload)
+    return payload
+
+
+def fetch_hf_dataset_bytes(locator: str) -> bytes:
+    """Download a safe dataset payload for a Hugging Face dataset locator."""
+    repo, kind = parse_hf_locator(locator, role="dataset")
+    cached = read_ipfs_dataset_cache(locator)
+    if cached is not None:
+        LOG.info("loaded Hugging Face dataset %s from local cache", locator)
+        return cached
+    files = select_hf_dataset_files(list_hf_repo_files(repo, dataset=(kind == "dataset")))
+    payloads = [download_hf_file_bytes(repo, filename, dataset=(kind == "dataset")) for filename in files]
+    if all(name.lower().endswith(".parquet") for name in files):
+        payload = concat_parquet_payloads(payloads)
+        name = "dataset.parquet"
+    elif len(payloads) == 1:
+        payload = payloads[0]
+        name = files[0]
+    else:
+        raise RuntimeError(f"Hugging Face dataset {locator} has multiple non-parquet files")
+    assert_safe_dataset_bytes(payload, name=name)
+    write_ipfs_dataset_cache(locator, payload)
+    return payload
+
+
+def download_task_model_safetensors(
+    cid: str,
+    dest: Path,
+    *,
+    profile: Optional[HardwareProfile] = None,
+) -> Path:
+    """Fetch a model CID or Hugging Face locator and write a local `.safetensors` file."""
+    value = (cid or "").strip()
+    if looks_like_hf_locator(value):
+        payload = fetch_hf_model_bytes(value, profile=profile)
+        assert_parsed_safetensors_bytes(payload, name=f"hf:{value}")
+        atomic_write_bytes(dest, payload)
+        assert_safe_model_path(dest, must_exist=True)
+        write_ipfs_cache(value, payload)
+        return dest
+    return download_ipfs_safetensors(value, dest)
+
+
+def download_task_dataset(cid: str, artifact_dir: Path) -> tuple[Path, bytes, str]:
+    """Fetch a dataset CID or Hugging Face locator into the round artifact directory."""
+    value = (cid or "").strip()
+    if looks_like_hf_locator(value):
+        payload = fetch_hf_dataset_bytes(value)
+        fmt = assert_safe_dataset_bytes(payload, name=f"hf:{value}")
+        suffix = {
+            "safetensors": ".safetensors",
+            "parquet": ".parquet",
+            "jsonl": ".jsonl",
+            "json": ".json",
+            "csv": ".csv",
+            "txt": ".txt",
+        }.get(fmt, ".txt")
+        dest = Path(artifact_dir) / f"task_data{suffix}"
+        atomic_write_bytes(dest, payload)
+        assert_safe_dataset_path(dest, must_exist=True)
+        write_ipfs_dataset_cache(value, payload)
+        return dest, payload, fmt
+    return download_ipfs_dataset(value, artifact_dir)
 
 
 def load_dataset_safetensors(
@@ -3666,7 +4091,7 @@ def maybe_load_task_model(model: nn.Module, model_cid: str, artifact_dir: Path) 
         return False
     dest = artifact_dir / "task_model.safetensors"
     try:
-        download_ipfs_safetensors(cid, dest)
+        download_task_model_safetensors(cid, dest)
         load_model_safetensors(model, dest)
     except requests.RequestException as exc:
         LOG.warning("IPFS model fetch failed (%s); falling back to synthetic weights", exc)
@@ -3888,31 +4313,42 @@ def resolve_round_model(
         return tiny
     dest = artifact_dir / "task_model.safetensors"
     try:
-        download_ipfs_safetensors(cid, dest)
+        if looks_like_hf_locator(cid):
+            parse_hf_locator(cid, role="model")
+        download_task_model_safetensors(cid, dest, profile=profile)
         payload = dest.read_bytes()
         metadata = read_safetensors_metadata(payload)
         if is_lora_adapter_metadata(metadata):
             return load_lora_adapter_model(dest, seed=seed, tier=tier, profile=profile)
         state = read_safetensors_state(dest)
+        if looks_like_hf_locator(cid):
+            ensure_hf_model_vram_budget(locator=cid, profile=profile, weight_bytes=len(payload))
     except requests.RequestException as exc:
         LOG.warning(
-            "paid task model CID %s IPFS fetch failed (%s); skipping round",
+            "paid task model CID %s fetch failed (%s); skipping round",
             cid,
             exc,
         )
         raise RuntimeError(
-            f"paid task model CID {cid} unavailable from IPFS; skipping round"
+            f"paid task model CID {cid} unavailable; skipping round"
         ) from exc
     except (RuntimeError, OSError, ValueError) as exc:
         message = str(exc).lower()
-        if "cannot fetch ipfs cid" in message:
+        if "skipping round" in message:
+            raise
+        if (
+            "cannot fetch ipfs cid" in message
+            or "cannot fetch hugging face" in message
+            or "hugging face download disabled" in message
+            or "unavailable" in message
+        ):
             LOG.warning(
                 "paid task model CID %s unavailable (%s); skipping round",
                 cid,
                 exc,
             )
             raise RuntimeError(
-                f"paid task model CID {cid} unavailable from IPFS; skipping round"
+                f"paid task model CID {cid} unavailable; skipping round"
             ) from exc
         LOG.warning(
             "paid task model CID %s is corrupted or unreadable (%s); skipping round",
@@ -3952,7 +4388,7 @@ def maybe_load_task_dataset(
     if is_placeholder_cid(cid):
         return make_dataset(seed, n=4096, input_dim=input_dim)
     try:
-        dest, payload, fmt = download_ipfs_dataset(cid, artifact_dir)
+        dest, payload, fmt = download_task_dataset(cid, artifact_dir)
         if fmt == "safetensors":
             features, labels = load_dataset_safetensors(dest, preserve_label_dtype=False)
         else:
@@ -3966,15 +4402,11 @@ def maybe_load_task_dataset(
                 artifact_dir=artifact_dir,
             )
     except requests.RequestException as exc:
-        LOG.warning("IPFS dataset fetch failed (%s); falling back to synthetic data", exc)
-        return make_dataset(seed, n=4096, input_dim=input_dim)
+        LOG.warning("paid task dataset %s fetch failed (%s); skipping round", cid, exc)
+        raise RuntimeError(f"paid task dataset {cid} unavailable; skipping round") from exc
     except (RuntimeError, OSError, ValueError) as exc:
-        message = str(exc).lower()
-        if "cannot fetch ipfs cid" in message:
-            LOG.warning("IPFS dataset %s unavailable (%s); falling back to synthetic data", cid, exc)
-            return make_dataset(seed, n=4096, input_dim=input_dim)
-        LOG.warning("IPFS dataset %s is corrupted or unreadable (%s); falling back to synthetic data", cid, exc)
-        return make_dataset(seed, n=4096, input_dim=input_dim)
+        LOG.warning("paid task dataset %s unavailable or unreadable (%s); skipping round", cid, exc)
+        raise RuntimeError(f"paid task dataset {cid} unavailable; skipping round") from exc
     if features.ndim < 2 or features.size(1) != input_dim:
         raise RuntimeError(
             f"dataset input_dim {features.size(-1)} does not match task architecture {input_dim}"
@@ -4027,10 +4459,12 @@ def maybe_load_universal_dataset(
         )
         return None
     try:
-        dest, payload, fmt = download_ipfs_dataset(cid, artifact_dir)
+        if looks_like_hf_locator(cid):
+            parse_hf_locator(cid, role="dataset")
+        dest, payload, fmt = download_task_dataset(cid, artifact_dir)
     except (requests.RequestException, RuntimeError, OSError, ValueError) as exc:
-        LOG.warning("paid task dataset CID %s unavailable or corrupted (%s); skipping dataset", cid, exc)
-        return None
+        LOG.warning("paid task dataset CID %s unavailable or corrupted (%s); skipping round", cid, exc)
+        raise RuntimeError(f"paid task dataset CID {cid} unavailable; skipping round") from exc
     if fmt == "safetensors":
         if not safetensors_has_dataset_keys(dest) and safetensors_has_float_weights(dest):
             LOG.info(
@@ -4039,11 +4473,15 @@ def maybe_load_universal_dataset(
                 cid,
             )
             return None
-        features, labels = load_dataset_safetensors(
-            dest,
-            preserve_label_dtype=True,
-            require_feature_matrix=False,
-        )
+        try:
+            features, labels = load_dataset_safetensors(
+                dest,
+                preserve_label_dtype=True,
+                require_feature_matrix=False,
+            )
+        except (RuntimeError, OSError, ValueError) as exc:
+            LOG.warning("paid task dataset CID %s is unreadable (%s); skipping round", cid, exc)
+            raise RuntimeError(f"paid task dataset CID {cid} unreadable; skipping round") from exc
     else:
         try:
             features, labels = load_dataset_from_bytes(
@@ -4057,8 +4495,8 @@ def maybe_load_universal_dataset(
                 artifact_dir=artifact_dir,
             )
         except (RuntimeError, OSError, ValueError) as exc:
-            LOG.warning("paid task dataset CID %s is unreadable (%s); skipping dataset", cid, exc)
-            return None
+            LOG.warning("paid task dataset CID %s is unreadable (%s); skipping round", cid, exc)
+            raise RuntimeError(f"paid task dataset CID {cid} unreadable; skipping round") from exc
     LOG.info(
         "loaded paid task dataset from IPFS CID %s  n=%s  label_dtype=%s",
         cid,
@@ -6780,6 +7218,7 @@ def validate_round(
 
 
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    reject_suri_cli_flag(argv)
     parser = argparse.ArgumentParser(description="bitAI miner / validator client")
     parser.add_argument(
         "--url",
@@ -6787,11 +7226,6 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         dest="url",
         default=os.environ.get("BITAI_URL", DEFAULT_URL),
         help="WebSocket RPC endpoint. Defaults to the public mainnet RPC; use ws://127.0.0.1:9944 for a local node",
-    )
-    parser.add_argument(
-        "--suri",
-        default=None,
-        help="Signing URI, mnemonic, or 0x seed. Defaults to BITAI_SURI or miner-client/.wallet.env",
     )
     parser.add_argument(
         "--role",
@@ -7063,7 +7497,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     DEBUG_MODE = bool(args.debug or args.log_level.upper() == "DEBUG" or os.environ.get("BITAI_DEBUG") == "1")
 
     try:
-        suri = resolve_suri(args.suri)
+        suri = resolve_suri(None)
         keypair = load_keypair(suri)
     except Exception as exc:  # noqa: BLE001
         configure_logging(DEBUG_MODE, "DEBUG" if DEBUG_MODE else args.log_level)

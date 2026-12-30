@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a bitAI training job from local `.safetensors` files.
+"""Prepare a bitAI training job from local `.safetensors` or `.parquet` files.
 
 Public jobs copy the model and dataset unchanged. Private jobs (`--private`)
 generate a submitter X25519 keypair, save it locally, and embed
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sys
 from pathlib import Path
 
@@ -29,6 +28,24 @@ def _copy_safetensors(src: Path, dest: Path) -> None:
     miner.assert_safe_model_path(dest, must_exist=True)
 
 
+def _copy_dataset(src: Path, out_dir: Path) -> Path:
+    source = Path(src)
+    suffix = source.suffix.lower()
+    if suffix == ".parquet":
+        miner.assert_safe_dataset_path(source, must_exist=True)
+        payload = source.read_bytes()
+        miner.assert_safe_dataset_bytes(payload, name=source.name)
+        dest = Path(out_dir) / "data.parquet"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        miner.atomic_write_bytes(dest, payload)
+        miner.assert_safe_dataset_path(dest, must_exist=True)
+        return dest
+    dest = Path(out_dir) / "data.safetensors"
+    _copy_safetensors(source, dest)
+    miner.assert_safe_dataset_path(dest, must_exist=True)
+    return dest
+
+
 def prepare_job(
     *,
     model: Path,
@@ -42,8 +59,7 @@ def prepare_job(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     model_dest = out_dir / "model.safetensors"
-    data_dest = out_dir / "data.safetensors"
-    _copy_safetensors(Path(data), data_dest)
+    data_dest = _copy_dataset(Path(data), out_dir)
 
     result = {
         "model": str(model_dest),
@@ -92,7 +108,11 @@ def prepare_job(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Prepare a bitAI model + dataset job")
     parser.add_argument("--model", required=True, help="Input model .safetensors path")
-    parser.add_argument("--data", required=True, help="Input dataset .safetensors path")
+    parser.add_argument(
+        "--data",
+        required=True,
+        help="Input dataset .safetensors or .parquet path",
+    )
     parser.add_argument("--out-dir", default=".", help="Directory for prepared job files")
     parser.add_argument(
         "--private",

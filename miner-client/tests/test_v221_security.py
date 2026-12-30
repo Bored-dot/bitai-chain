@@ -27,11 +27,15 @@ def test_h4_prebuilt_node_install_is_fail_closed_without_sha256() -> None:
 
 def test_m4_m5_linux_launcher_keeps_suri_off_python_argv() -> None:
     linux = (ROOT / "start-miner.sh").read_text(encoding="utf-8")
+    root_launcher = (REPO / "start-miner.sh").read_text(encoding="utf-8")
     assert 'export BITAI_SURI="$EXPLICIT_WALLET"' in linux
     assert 'MINER_ARGS=(--url "$URL" --role "$ROLE" --intensity "$INTENSITY" --log-level "$LOG_LEVEL")' in linux
     exec_line = [line for line in linux.splitlines() if line.startswith("exec python")][-1]
     assert "--suri" not in exec_line
     assert 'exec python "$ROOT/miner.py" "${MINER_ARGS[@]}" "${DEBUG_ARGS[@]}" "${FILTERED_PASSTHROUGH[@]}"' in linux
+    assert "--suri is disabled" in linux
+    assert "BITAI_SURI" in linux
+    assert 'exec "$ROOT/miner-client/start-miner.sh" "$@"' in root_launcher
     assert "--rpc-external" not in " ".join(
         line for line in linux.splitlines() if not line.lstrip().startswith("echo ")
     )
@@ -56,6 +60,13 @@ def test_m4_m5_miner_defaults_to_env_suri(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("BITAI_SURI", "//Alice")
     monkeypatch.delenv("SURI", raising=False)
     args = miner.parse_args(["--url", "ws://127.0.0.1:9944"])
-    assert args.suri is None
-    assert miner.resolve_suri(args.suri) == "//Alice"
+    assert not hasattr(args, "suri")
+    assert miner.resolve_suri() == "//Alice"
     assert os.environ["BITAI_SURI"] == "//Alice"
+
+
+def test_suri_cli_flag_is_rejected() -> None:
+    with pytest.raises(SystemExit, match="BITAI_SURI"):
+        miner.parse_args(["--suri", "//Alice"])
+    with pytest.raises(SystemExit, match="BITAI_SURI"):
+        miner.parse_args(["--suri=//Alice"])

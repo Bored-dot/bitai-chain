@@ -177,7 +177,6 @@ Background, `nohup`, and other non-TTY sessions skip hotkeys and keep the select
 
 ```text
 --url / --rpc URL
---suri SURI                  # prefer BITAI_SURI
 --role miner|validator|both  # default: both
 --intensity light|medium|high|auto
 --max-rounds N               # 0 = run indefinitely
@@ -195,7 +194,7 @@ Background, `nohup`, and other non-TTY sessions skip hotkeys and keep the select
 --rotate-keys
 ```
 
-`./start-miner.sh` accepts `--rpc` / `--url`, `--role`, `--intensity`, `--dev`, and `--suri`. Option `[1]`, `[2]`, and `[3]` are the launcher connection modes.
+`./start-miner.sh` accepts `--rpc` / `--url`, `--role`, `--intensity`, and `--dev`. Wallet secrets stay in `BITAI_SURI` or `miner-client/.wallet.env`; `--suri` is rejected so the secret never appears in process argv. Option `[1]`, `[2]`, and `[3]` are the launcher connection modes.
 
 ### Safe AI datasets and LoRA `.safetensors` adapters
 

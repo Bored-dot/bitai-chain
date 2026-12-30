@@ -230,7 +230,8 @@ def test_parquet_dataset_trains_with_universal_model(tmp_path: Path, monkeypatch
         fallback=False,
     )
     similarity = miner.cosine_similarity_ppm(miner_result.gradient, validator_result.gradient)
-    assert similarity >= 900_000
+    assert similarity >= miner.SIMILARITY_THRESHOLD_PPM
+    assert miner.SIMILARITY_THRESHOLD_PPM == 995_000
     assert miner_result.gradient == validator_result.gradient
 
 
@@ -272,7 +273,8 @@ def test_lora_safetensors_training_matches_validator(
         fallback=False,
     )
     similarity = miner.cosine_similarity_ppm(miner_result.gradient, validator_result.gradient)
-    assert similarity >= 900_000
+    assert similarity >= miner.SIMILARITY_THRESHOLD_PPM
+    assert miner.SIMILARITY_THRESHOLD_PPM == 995_000
     assert miner_result.gradient == validator_result.gradient
     assert len(miner_result.gradient) == miner.MAX_GRADIENT_LEN
 
