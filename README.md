@@ -95,11 +95,11 @@ Copy and paste these commands into Ubuntu / Linux:
 
 ```sh
 git clone https://github.com/Bored-dot/bitai-chain.git
-cd bitai-chain/miner-client
+cd bitai-chain
 ./start-miner.sh
 ```
 
-That is enough for a first session. `./start-miner.sh` creates a Python virtual environment, installs the client, starts mining and validation with the default `--role both`, and asks how you want to connect:
+That is enough for a first session. Root `./start-miner.sh` calls `miner-client/start-miner.sh`, creates a Python virtual environment, installs the client, starts mining and validation with the default `--role both`, and asks how you want to connect. If `nvidia-smi` is present, the Linux launcher installs CUDA PyTorch from `https://download.pytorch.org/whl/cu124`, matching `start-windows.bat`.
 
 ```
 [1] Fast Start (Recommended — Connect to Public Mainnet RPC)
@@ -198,9 +198,11 @@ Background, `nohup`, and other non-TTY sessions skip hotkeys and keep the select
 
 ### Safe AI datasets and LoRA `.safetensors` adapters
 
-Paid-task **Dataset CID** payloads may be Apache Parquet (`.parquet`), JSON Lines (`.jsonl`), plain text (`.txt`), CSV (`.csv`), or `.safetensors` feature/label tensors. The miner detects Parquet by the `.parquet` suffix or `PAR1` magic bytes and reads rows with `pyarrow`. Training samples are taken from standard Hugging Face columns in deterministic sorted order: `text`, `prompt` + `completion`, `instruction` + `output`, or `input` + `output`.
+Paid-task locators may be a CIDv0/CIDv1 IPFS CID, an `ipfs://` CID, a Pinata gateway URL, or a Hugging Face locator: `hf://org/repo`, `https://huggingface.co/org/repo`, `hf://datasets/org/repo`, or `https://huggingface.co/datasets/org/repo`. Dataset locators also accept `hf://org/repo`. Hugging Face repo ids must match `^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`.
 
-Paid-task **Model CID** payloads may be a full `.safetensors` checkpoint or a lightweight LoRA `.safetensors` adapter. A LoRA adapter stores these string fields in `__metadata__`:
+Paid-task **Dataset CID** payloads may be Apache Parquet (`.parquet`), JSON Lines (`.jsonl`), plain text (`.txt`), CSV (`.csv`), or `.safetensors` feature/label tensors. The miner detects Parquet by the `.parquet` suffix or `PAR1` magic bytes and reads rows with `pyarrow`. Training samples are taken from standard Hugging Face columns in deterministic sorted order: `text`, `prompt` + `completion`, `instruction` + `output`, or `input` + `output`. If a paid round names a real dataset locator and the miner cannot fetch or parse it, the round is skipped instead of falling back to synthetic training data.
+
+Paid-task **Model CID** payloads may be a full `.safetensors` checkpoint or a lightweight LoRA `.safetensors` adapter. A Hugging Face model locator loads `.safetensors` weights only; a failed download skips the paid round. A LoRA adapter stores these string fields in `__metadata__`:
 
 - `base_model`
 - `lora_r`
@@ -224,7 +226,7 @@ Example adapter metadata:
 
 The client refuses pickle-backed model and dataset files: `.pt`, `.pth`, `.bin`, `.pkl`, and `.pickle`, including renamed payloads. `.ckpt` and `.joblib` remain forbidden model suffixes.
 
-`./start-miner.sh` and `start-windows.bat` install `pyarrow` and `transformers` from `miner-client/requirements.txt`. If either package is missing, the launcher prints a clear install hint. See [ARCHITECTURE.md](./ARCHITECTURE.md) for the same dataset and LoRA rules.
+`./start-miner.sh` and `start-windows.bat` install `pyarrow` and `transformers` from `miner-client/requirements.txt`. If either package is missing, the launcher retries that install, then prints a warning and continues baseline mining. Paid `.parquet` and LoRA rounds still need those packages. See [ARCHITECTURE.md](./ARCHITECTURE.md) for the same dataset and LoRA rules.
 
 ### Automatic downloadable trained `.safetensors` checkpoints
 
@@ -255,7 +257,7 @@ From the repository root:
 ```sh
 git clone https://github.com/Bored-dot/bitai-chain.git
 cd bitai-chain
-./miner-client/start-miner.sh
+./start-miner.sh
 ```
 
 Then choose:
@@ -523,6 +525,7 @@ BITAI_URL=ws://host.docker.internal:9944 BITAI_SURI='your twelve word mnemonic h
 | [`/runtime`](./runtime) | Tokenomics, rounds, `spec_version` 112 / live-compat 106, pallet wiring |
 | [`/pallets/bitai-pouw`](./pallets/bitai-pouw) | PoUW: DAA, Commit-Reveal, PoL, VRAM tiers, safe-quorum producer rotation |
 | [`/miner-client`](./miner-client) | Python miner/validator (PyTorch, CUDA/CPU, Docker) |
+| [`/start-miner.sh`](./start-miner.sh) | Repository-root Linux / WSL launcher (`cu124` CUDA wheels, `BITAI_SURI` only) |
 | [`/start-windows.bat`](./start-windows.bat) | Native Windows 1-click launcher with CUDA-safe PyTorch install |
 | [`/faucet-service`](./faucet-service) | Rate-limited Starter Faucet HTTP API for miners and AI developers |
 | [`/website`](./website) | Public single-page site with live network status |

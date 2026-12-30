@@ -1,5 +1,7 @@
 # Installation
 
+This page is the Rust / Substrate build guide for **bitAI Mainnet v2.2.2**. Community mining does not require a local node compile; use [`./start-miner.sh`](../start-miner.sh) or [`start-windows.bat`](../start-windows.bat) from the repository root. Live explorer: [https://bitaichain.org](https://bitaichain.org). Source: [https://github.com/Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain). Telegram: [https://t.me/bitai_network](https://t.me/bitai_network). Discord: [https://discord.gg/88xX7sQhVP](https://discord.gg/88xX7sQhVP).
+
 This guide is for reference only, please check the latest information on getting started with Substrate [here](https://docs.substrate.io/main-docs/install/).
 
 This page will guide you through the **2 steps** needed to prepare a computer for **Substrate** development. Since

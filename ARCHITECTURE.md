@@ -222,8 +222,11 @@ The node crate publishes two binaries: `bitai-node` and `solochain-template-node
 
 `miner-client/miner.py` defaults to `wss://rpc.bitaichain.org` and `--role both`. Launchers:
 
-- Linux / WSL: `miner-client/start-miner.sh`
+- Linux / WSL repository root: `./start-miner.sh` (wrapper around `miner-client/start-miner.sh`)
+- Linux / WSL miner directory: `miner-client/start-miner.sh`
 - Native Windows: `start-windows.bat`
+
+If `nvidia-smi` is present, both the Linux and Windows launchers install CUDA PyTorch from `https://download.pytorch.org/whl/cu124` so miner and validator tensors stay aligned across operating systems.
 
 Both expose:
 
@@ -233,7 +236,7 @@ Both expose:
 
 ### Secrets
 
-The signing secret is loaded from `BITAI_SURI` or `miner-client/.wallet.env`. Launchers copy an explicit wallet argument into `BITAI_SURI` so the secret stays off process argv. Docker uses the same `BITAI_SURI` variable. The faucet loads `FAUCET_SURI` from the environment / `.faucet.env` and never hardcodes a seed.
+The signing secret is loaded from `BITAI_SURI` or `miner-client/.wallet.env`. `miner.py`, `./start-miner.sh`, and `miner-client/start-miner.sh` reject `--suri` so the secret never appears in process argv. Launchers copy an explicit development wallet argument such as `//Alice` into `BITAI_SURI`. Docker uses the same `BITAI_SURI` variable. The faucet loads `FAUCET_SURI` from the environment / `.faucet.env` and never hardcodes a seed.
 
 ### Submitter-only model encryption
 
@@ -251,9 +254,11 @@ Paid or private training artifacts can be sealed to the submitter with PyNaCl `X
 
 ### Safe datasets and LoRA adapters
 
-Paid-task **Dataset CID** payloads may be Apache Parquet (`.parquet`), JSON Lines (`.jsonl`), plain text (`.txt`), CSV (`.csv`), or `.safetensors` feature/label tensors. The miner detects Parquet by the `.parquet` suffix or `PAR1` magic bytes and reads rows with `pyarrow`. Training samples are taken from standard Hugging Face columns in deterministic sorted order: `text`, `prompt` + `completion`, `instruction` + `output`, or `input` + `output`.
+Paid-task locators may be a CIDv0/CIDv1 IPFS CID or a Hugging Face locator: `hf://org/repo`, `https://huggingface.co/org/repo`, `hf://datasets/org/repo`, or `https://huggingface.co/datasets/org/repo`. Dataset locators also accept `hf://org/repo` without the `datasets/` prefix. Repo ids must match `^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`. Hugging Face downloads use HTTPS, `trust_remote_code=False`, and never fall back to `.bin` / pickle weights.
 
-Paid-task **Model CID** payloads may be a full `.safetensors` checkpoint or a lightweight LoRA `.safetensors` adapter. A LoRA adapter stores these string fields in `__metadata__`:
+Paid-task **Dataset CID** payloads may be Apache Parquet (`.parquet`), JSON Lines (`.jsonl`), plain text (`.txt`), CSV (`.csv`), or `.safetensors` feature/label tensors. The miner detects Parquet by the `.parquet` suffix or `PAR1` magic bytes and reads rows with `pyarrow`. Training samples are taken from standard Hugging Face columns in deterministic sorted order: `text`, `prompt` + `completion`, `instruction` + `output`, or `input` + `output`. If a paid round names a real non-placeholder dataset locator and the miner cannot fetch or parse it, the round is skipped. The client does not fall back to synthetic `projection_loss` for that missing paid dataset.
+
+Paid-task **Model CID** payloads may be a full `.safetensors` checkpoint or a lightweight LoRA `.safetensors` adapter. A Hugging Face model locator is resolved to `.safetensors` weights only. If that download or load fails, the paid round is skipped instead of training synthetic TinyMLP weights. A LoRA adapter stores these string fields in `__metadata__`:
 
 - `base_model`
 - `lora_r`
@@ -293,8 +298,9 @@ Each wallet can claim once. The public widget talks to `https://faucet.bitaichai
 | `/runtime` | Tokenomics, `spec_version` 112 / live-compat 106, pallet wiring |
 | `/pallets/bitai-pouw` | Rounds, bonds, PoL, safe-quorum producer rotation |
 | `/miner-client` | Python miner / validator / producer client |
+| `/start-miner.sh` | Repository-root Linux / WSL launcher wrapper |
 | `/start-windows.bat` | Native Windows launcher |
 | `/faucet-service` | Rate-limited starter faucet |
 | `/website`, `/index.html` | Public site and live explorer |
 
-Operator entry points: [README.md](./README.md), [https://bitaichain.org](https://bitaichain.org), [https://github.com/Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain).
+Operator entry points: [README.md](./README.md), [https://bitaichain.org](https://bitaichain.org), [https://github.com/Bored-dot/bitai-chain](https://github.com/Bored-dot/bitai-chain), [https://t.me/bitai_network](https://t.me/bitai_network), [https://discord.gg/88xX7sQhVP](https://discord.gg/88xX7sQhVP).
