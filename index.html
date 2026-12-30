@@ -1046,10 +1046,10 @@ cargo build --release</pre>
           <div class="md:col-span-2">
             <label class="mb-2 block text-sm font-medium" for="model-cid">Model &amp; Dataset IPFS CID</label>
             <div class="grid gap-3 md:grid-cols-2">
-              <input id="model-cid" name="modelCid" required maxlength="128" placeholder="CID, ipfs://, Pinata URL, or hf://…" class="w-full rounded-2xl border border-line bg-ink px-4 py-3 font-mono text-sm text-white placeholder:text-slate-500" />
-              <input id="data-cid" name="dataCid" required maxlength="128" placeholder="CID, ipfs://, Pinata URL, or hf://…" class="w-full rounded-2xl border border-line bg-ink px-4 py-3 font-mono text-sm text-white placeholder:text-slate-500" />
+              <input id="model-cid" name="modelCid" required maxlength="128" placeholder="Model CID: .safetensors checkpoint or LoRA adapter" class="w-full rounded-2xl border border-line bg-ink px-4 py-3 font-mono text-sm text-white placeholder:text-slate-500" />
+              <input id="data-cid" name="dataCid" required maxlength="128" placeholder="Dataset CID: .parquet, .jsonl, .txt, .csv, or .safetensors" class="w-full rounded-2xl border border-line bg-ink px-4 py-3 font-mono text-sm text-white placeholder:text-slate-500" />
             </div>
-            <p class="mt-2 text-xs leading-relaxed text-mist">Paste a CIDv0/CIDv1, an <span class="font-mono text-slate-200">ipfs://</span> CID, a Pinata gateway URL, or an <span class="font-mono text-slate-200">hf://</span> Hugging Face locator. Models must be in <span class="font-mono text-slate-200">.safetensors</span> format. Unsafe <span class="font-mono">.pkl</span> and standard <span class="font-mono">.pt</span> files are rejected by the miner client.</p>
+            <p class="mt-2 text-xs leading-relaxed text-mist">Paste a CIDv0/CIDv1, an <span class="font-mono text-slate-200">ipfs://</span> CID, a Pinata gateway URL, or an <span class="font-mono text-slate-200">hf://</span> Hugging Face locator. <span class="font-medium text-slate-200">Model CID</span> accepts a full <span class="font-mono text-slate-200">.safetensors</span> checkpoint or a lightweight LoRA <span class="font-mono text-slate-200">.safetensors</span> adapter. <span class="font-medium text-slate-200">Dataset CID</span> accepts <span class="font-mono text-slate-200">.parquet</span>, <span class="font-mono text-slate-200">.jsonl</span>, <span class="font-mono text-slate-200">.txt</span>, <span class="font-mono text-slate-200">.csv</span>, and <span class="font-mono text-slate-200">.safetensors</span>. Unsafe <span class="font-mono">.pkl</span>, <span class="font-mono">.pt</span>, <span class="font-mono">.pth</span>, and <span class="font-mono">.bin</span> files are rejected by the miner client.</p>
           </div>
 
           <div>
@@ -1099,7 +1099,7 @@ cargo build --release</pre>
 
         <div class="mt-8 rounded-2xl border border-line bg-ink/70 p-4">
           <h3 class="font-display text-xl">Private task helper</h3>
-          <p class="mt-2 text-sm text-mist">Generate a submitter X25519 keypair in this browser, embed <span class="font-mono text-slate-200">bitai_encrypt_to</span> in <span class="font-mono text-slate-200">model.safetensors</span> metadata, and keep the private key locally. Tensor weights stay unchanged.</p>
+          <p class="mt-2 text-sm text-mist">Generate a submitter X25519 keypair in this browser, embed <span class="font-mono text-slate-200">bitai_encrypt_to</span> in <span class="font-mono text-slate-200">model.safetensors</span> metadata, and keep the private key locally. This works for full checkpoints and LoRA <span class="font-mono text-slate-200">.safetensors</span> adapters. Tensor weights stay unchanged.</p>
           <div class="mt-4 grid gap-3 md:grid-cols-2">
             <label class="block text-sm">
               <span class="mb-2 block text-mist">Model .safetensors</span>
@@ -1121,7 +1121,7 @@ cargo build --release</pre>
           <div>
             <p class="mb-3 inline-flex rounded-full border border-mint/30 bg-mint/10 px-3 py-1 text-xs font-medium uppercase tracking-[0.18em] text-mint">Completed rounds</p>
             <h2 class="font-display text-3xl font-bold">Trained Models Hub</h2>
-            <p class="mt-2 max-w-3xl text-sm text-mist">Recent completed rounds with task type, privacy status, verified work score, and a download or decrypt action. Loss progress is taken from verified miner reveals.</p>
+            <p class="mt-2 max-w-3xl text-sm text-mist">Recent completed rounds with task type, privacy status, verified work score, and a download or decrypt action. Trained outputs are full <span class="font-mono text-slate-200">.safetensors</span> checkpoints or lightweight LoRA <span class="font-mono text-slate-200">.safetensors</span> adapters. Paid-task datasets may be published as <span class="font-mono text-slate-200">.parquet</span>, <span class="font-mono text-slate-200">.jsonl</span>, <span class="font-mono text-slate-200">.txt</span>, <span class="font-mono text-slate-200">.csv</span>, or <span class="font-mono text-slate-200">.safetensors</span>. Loss progress is taken from verified miner reveals.</p>
           </div>
           <button id="refresh-hub-btn" type="button" class="rounded-full border border-line px-3 py-1.5 text-xs font-semibold">Refresh hub</button>
         </div>
@@ -1150,7 +1150,7 @@ cargo build --release</pre>
 
         <div class="mt-8 rounded-2xl border border-line bg-ink/70 p-4">
           <h3 class="font-display text-xl">Decrypt Private Model</h3>
-          <p class="mt-2 text-sm text-mist">Decrypt a downloaded <span class="font-mono text-slate-200">.bitai.enc</span> artifact locally with your X25519 private key. The file never leaves this browser. The helper checks the <span class="font-mono text-slate-200">BITAIENC</span> header, opens the NaCl SealedBox, and saves a <span class="font-mono text-slate-200">.safetensors</span> checkpoint.</p>
+          <p class="mt-2 text-sm text-mist">Decrypt a downloaded <span class="font-mono text-slate-200">.bitai.enc</span> artifact locally with your X25519 private key. The file never leaves this browser. The helper checks the <span class="font-mono text-slate-200">BITAIENC</span> header, opens the NaCl SealedBox, and saves a <span class="font-mono text-slate-200">.safetensors</span> checkpoint or LoRA adapter.</p>
           <div class="mt-4 grid gap-3 md:grid-cols-2">
             <label class="block text-sm">
               <span class="mb-2 block text-mist">Encrypted artifact</span>

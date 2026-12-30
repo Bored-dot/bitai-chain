@@ -249,9 +249,25 @@ Paid or private training artifacts can be sealed to the submitter with PyNaCl `X
 
 `--intensity light|medium|high|auto` changes only post-step sleep. Training math, batch tensors, and cosine-similarity checks stay the same. `auto` throttles at 74 °C, 78% fan, or 88% TDP and ramps back at 66 °C / 65% fan. If fewer than 12 blocks remain in the round, the client switches to `high` until the proof is submitted.
 
+### Safe datasets and LoRA adapters
+
+Paid-task **Dataset CID** payloads may be Apache Parquet (`.parquet`), JSON Lines (`.jsonl`), plain text (`.txt`), CSV (`.csv`), or `.safetensors` feature/label tensors. The miner detects Parquet by the `.parquet` suffix or `PAR1` magic bytes and reads rows with `pyarrow`. Training samples are taken from standard Hugging Face columns in deterministic sorted order: `text`, `prompt` + `completion`, `instruction` + `output`, or `input` + `output`.
+
+Paid-task **Model CID** payloads may be a full `.safetensors` checkpoint or a lightweight LoRA `.safetensors` adapter. A LoRA adapter stores these string fields in `__metadata__`:
+
+- `base_model`
+- `lora_r`
+- `lora_alpha`
+- `target_modules`
+- `learning_rate`
+
+`base_model` must be a Hugging Face repo id matching `^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$` (`org/model`). Local filesystem paths, `..`, and URLs are rejected. The client loads that base model only with `use_safetensors=True`, so Hugging Face `.bin` pickle fallback is never used. Before loading, the miner compares the estimated base-model size with local GPU VRAM and skips the round instead of risking an OOM crash. Miners and validators run the same deterministic LoRA training and 64-element gradient sketch. After training, the client exports only the LoRA adapter `.safetensors` weights. If the input adapter metadata includes `bitai_encrypt_to`, the trained adapter is still sealed with the submitter X25519 `SealedBox`.
+
+The client refuses pickle-backed model and dataset files: `.pt`, `.pth`, `.bin`, `.pkl`, and `.pickle`, including renamed payloads. `.ckpt` and `.joblib` remain forbidden model suffixes.
+
 ### Baseline checkpoints
 
-Fallback rounds train Hugging Face `prajjwal1/bert-tiny` from a cached `.safetensors` file whose SHA-256 is `6b2bd012806ff8d9039974d3c3dea015c7c53b8b00573eceb712227898fff8dc`. The client refuses `.pkl`, `.pt`, `.pth`, `.ckpt`, and `.joblib` weights.
+Fallback rounds train Hugging Face `prajjwal1/bert-tiny` from a cached `.safetensors` file whose SHA-256 is `6b2bd012806ff8d9039974d3c3dea015c7c53b8b00573eceb712227898fff8dc`. The client refuses `.pkl`, `.pt`, `.pth`, `.bin`, `.ckpt`, and `.joblib` weights.
 
 ## 9. Starter faucet
 

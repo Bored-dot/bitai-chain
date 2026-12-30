@@ -199,16 +199,17 @@ Background, `nohup`, and other non-TTY sessions skip hotkeys and keep the select
 
 ### Safe AI datasets and LoRA `.safetensors` adapters
 
-AI developers can publish paid-task datasets as Apache Parquet (`.parquet`), JSON Lines (`.jsonl`), plain text (`.txt`), CSV (`.csv`), or the existing `.safetensors` feature/label tensors. The miner detects Parquet by the `.parquet` suffix or `PAR1` magic bytes and reads rows with `pyarrow`. Training samples are taken from standard Hugging Face columns in deterministic sorted order:
+Paid-task **Dataset CID** payloads may be Apache Parquet (`.parquet`), JSON Lines (`.jsonl`), plain text (`.txt`), CSV (`.csv`), or `.safetensors` feature/label tensors. The miner detects Parquet by the `.parquet` suffix or `PAR1` magic bytes and reads rows with `pyarrow`. Training samples are taken from standard Hugging Face columns in deterministic sorted order: `text`, `prompt` + `completion`, `instruction` + `output`, or `input` + `output`.
 
-- `text`
-- `prompt` + `completion`
-- `instruction` + `output`
-- `input` + `output`
+Paid-task **Model CID** payloads may be a full `.safetensors` checkpoint or a lightweight LoRA `.safetensors` adapter. A LoRA adapter stores these string fields in `__metadata__`:
 
-Pickle-backed files stay banned for both models and datasets: `.pt`, `.pth`, `.bin`, `.pkl`, and `.pickle` are rejected even if they are renamed.
+- `base_model`
+- `lora_r`
+- `lora_alpha`
+- `target_modules`
+- `learning_rate`
 
-LoRA jobs ship a `.safetensors` adapter whose `__metadata__` contains:
+Example adapter metadata:
 
 ```json
 {
@@ -220,9 +221,11 @@ LoRA jobs ship a `.safetensors` adapter whose `__metadata__` contains:
 }
 ```
 
-`base_model` must be a Hugging Face repo id matching `^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`. Local paths, `..`, and URLs are rejected. The client loads that base model only with `use_safetensors=True`, so Hugging Face `.bin` pickle fallback is never used. Before loading, the miner compares the estimated base-model size with local GPU VRAM and skips the round instead of risking an OOM crash. Miners and validators run the same deterministic LoRA training and 64-element gradient sketch, so cosine similarity stays aligned. After training, the client exports only the LoRA adapter `.safetensors` weights. If the input adapter metadata includes `bitai_encrypt_to`, the trained adapter is still sealed with the submitter X25519 `SealedBox`.
+`base_model` must be a Hugging Face repo id matching `^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$` (`org/model`). Local filesystem paths, `..`, and URLs are rejected. The client loads that base model only with `use_safetensors=True`, so Hugging Face `.bin` pickle fallback is never used. Before loading, the miner compares the estimated base-model size with local GPU VRAM and skips the round instead of risking an OOM crash. Miners and validators run the same deterministic LoRA training and 64-element gradient sketch. After training, the client exports only the LoRA adapter `.safetensors` weights. If the input adapter metadata includes `bitai_encrypt_to`, the trained adapter is still sealed with the submitter X25519 `SealedBox`.
 
-`./start-miner.sh` and `start-windows.bat` install `pyarrow` and `transformers` from `miner-client/requirements.txt`. If either package is missing, the launcher prints a clear install hint.
+The client refuses pickle-backed model and dataset files: `.pt`, `.pth`, `.bin`, `.pkl`, and `.pickle`, including renamed payloads. `.ckpt` and `.joblib` remain forbidden model suffixes.
+
+`./start-miner.sh` and `start-windows.bat` install `pyarrow` and `transformers` from `miner-client/requirements.txt`. If either package is missing, the launcher prints a clear install hint. See [ARCHITECTURE.md](./ARCHITECTURE.md) for the same dataset and LoRA rules.
 
 ### Automatic downloadable trained `.safetensors` checkpoints
 
