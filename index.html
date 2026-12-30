@@ -64,6 +64,9 @@
     .font-mono {
       font-family: "JetBrains Mono", ui-monospace, monospace;
     }
+    @media (max-width: 1023px) {
+      pre { white-space: pre-wrap; }
+    }
     @media (max-width: 640px) {
       pre { white-space: pre-wrap; }
     }
@@ -149,7 +152,10 @@
       border-color: transparent;
     }
     .code-shell { position: relative; }
-    .code-shell pre { padding-right: 5.5rem; }
+    .code-shell pre {
+      padding-top: 2.75rem;
+      padding-right: 1rem;
+    }
     .btai-logo {
       display: block;
       border-radius: 22%;
@@ -160,6 +166,8 @@
       align-items: center;
       gap: 0.4rem;
       white-space: nowrap;
+      max-width: 100%;
+      min-width: 0;
     }
     .btai-amount img {
       width: 1.15em;
@@ -168,8 +176,32 @@
       min-height: 16px;
       flex: none;
     }
+    .grid > * {
+      min-width: 0;
+    }
+    .metric-card {
+      min-width: 0;
+      overflow: hidden;
+    }
+    .metric-value {
+      font-size: clamp(1.1rem, 1.6vw, 1.5rem);
+      line-height: 1.25;
+      max-width: 100%;
+    }
+    #bitpool-issuance {
+      display: flex;
+      max-width: 100%;
+      min-width: 0;
+      font-size: clamp(1.1rem, 1.6vw, 1.5rem);
+      line-height: 1.25;
+    }
+    #bitpool-issuance-value {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
     .table-scroll {
       overflow-x: auto;
+      overflow-y: hidden;
       max-width: 100%;
       min-width: 0;
       -webkit-overflow-scrolling: touch;
@@ -184,6 +216,23 @@
     .data-table td {
       white-space: nowrap;
       vertical-align: middle;
+      padding-left: 1rem;
+      padding-right: 1rem;
+    }
+    .data-table th:last-child,
+    .data-table td:last-child {
+      padding-right: 1.25rem;
+    }
+    @media (max-width: 1023px) {
+      .data-table th,
+      .data-table td {
+        padding-left: 0.55rem;
+        padding-right: 0.55rem;
+      }
+      .data-table th:last-child,
+      .data-table td:last-child {
+        padding-right: 0.75rem;
+      }
     }
     .data-table .allow-wrap {
       white-space: normal;
@@ -385,7 +434,7 @@
             <h2 class="font-display text-3xl font-bold">News &amp; Protocol Updates</h2>
             <p class="mt-2 max-w-3xl text-sm text-mist">Signed announcements from the bitAI Founder wallet. Posts are published with SubWallet message signing and stored by the faucet service.</p>
           </div>
-          <p id="news-status" class="text-sm text-mist">Loading updates…</p>
+          <p id="news-status" class="min-w-0 break-words text-sm text-mist md:max-w-sm md:text-right">Loading updates…</p>
         </div>
 
         <div id="founder-news-panel" class="mt-6 hidden rounded-3xl border border-gold/30 bg-ink/70 p-5">
@@ -539,8 +588,8 @@
         <div class="mt-8" data-panel="prereq">
           <h3 class="font-display text-2xl">Prerequisites</h3>
           <p class="mt-3 max-w-3xl text-sm leading-relaxed text-mist">You do not need a data-center GPU, and you do not need to compile the Rust node. Install Git and Python, then start the miner against the public mainnet RPC.</p>
-          <div class="mt-6 grid gap-4 md:grid-cols-3">
-            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+          <div class="mt-6 grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
+            <article class="min-w-0 rounded-2xl border border-line bg-ink/70 p-5">
               <h4 class="font-display text-xl">Windows 10/11 (native NVIDIA / CPU)</h4>
               <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
                 <li>Install a current NVIDIA driver if you have an NVIDIA GPU. CPU mining also works.</li>
@@ -554,7 +603,7 @@ cd bitai-chain
 start-windows.bat</pre>
               </div>
             </article>
-            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+            <article class="min-w-0 rounded-2xl border border-line bg-ink/70 p-5">
               <h4 class="font-display text-xl">Windows 10/11 (WSL2 Ubuntu)</h4>
               <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
                 <li>Install a current NVIDIA driver on Windows if you have an NVIDIA GPU. CPU mining also works.</li>
@@ -567,7 +616,7 @@ start-windows.bat</pre>
 sudo apt install -y git python3 python3-venv python3-pip</pre>
               </div>
             </article>
-            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+            <article class="min-w-0 rounded-2xl border border-line bg-ink/70 p-5">
               <h4 class="font-display text-xl">Linux (Ubuntu/Debian)</h4>
               <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
                 <li>Install Git, Python 3, and <span class="font-mono text-slate-200">python3-venv</span>.</li>
@@ -581,8 +630,8 @@ sudo apt install -y git python3 python3-venv python3-pip</pre>
               </div>
             </article>
           </div>
-          <div class="mt-6 grid gap-4 md:grid-cols-3">
-            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+          <div class="mt-6 grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
+            <article class="min-w-0 rounded-2xl border border-line bg-ink/70 p-5">
               <h4 class="font-display text-xl">Supported hardware</h4>
               <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
                 <li>NVIDIA GPU with 4 GB VRAM or more, plus a current driver.</li>
@@ -590,7 +639,7 @@ sudo apt install -y git python3 python3-venv python3-pip</pre>
                 <li>CPU fallback if no supported GPU is available. It is slower, but useful for testing.</li>
               </ul>
             </article>
-            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+            <article class="min-w-0 rounded-2xl border border-line bg-ink/70 p-5">
               <h4 class="font-display text-xl">Required packages</h4>
               <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
                 <li><span class="font-mono text-slate-200">git</span> to clone the repository.</li>
@@ -598,7 +647,7 @@ sudo apt install -y git python3 python3-venv python3-pip</pre>
                 <li>Python 3.10+ for the GitHub miner, or Docker if you prefer containers.</li>
               </ul>
             </article>
-            <article class="rounded-2xl border border-line bg-ink/70 p-5">
+            <article class="min-w-0 rounded-2xl border border-line bg-ink/70 p-5">
               <h4 class="font-display text-xl">Disk and memory</h4>
               <ul class="mt-3 space-y-2 text-sm leading-relaxed text-mist">
                 <li>Mining: 8 GB system RAM is comfortable; 16 GB is better with a GPU.</li>
@@ -1224,42 +1273,42 @@ cargo build --release</pre>
             <p id="bitpool-updated" class="text-xs text-mist">Waiting for the first block…</p>
           </div>
           <dl class="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            <div class="rounded-2xl border border-line bg-ink/70 p-4">
+            <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4">
               <dt class="text-xs uppercase tracking-widest text-mist">Best block</dt>
-              <dd id="bitpool-best" class="mt-2 font-display text-2xl">—</dd>
+              <dd id="bitpool-best" class="metric-value mt-2 font-display">—</dd>
             </div>
-            <div class="rounded-2xl border border-line bg-ink/70 p-4">
+            <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4">
               <dt class="text-xs uppercase tracking-widest text-mist">Finalized block</dt>
-              <dd id="bitpool-finalized" class="mt-2 font-display text-2xl">—</dd>
+              <dd id="bitpool-finalized" class="metric-value mt-2 font-display">—</dd>
             </div>
-            <div class="rounded-2xl border border-line bg-ink/70 p-4">
+            <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4">
               <dt class="text-xs uppercase tracking-widest text-mist">Current AI round</dt>
-              <dd id="bitpool-round" class="mt-2 font-display text-2xl">—</dd>
-              <p id="bitpool-round-help" class="mt-1 text-xs text-mist">block / 50</p>
+              <dd id="bitpool-round" class="metric-value mt-2 font-display">—</dd>
+              <p id="bitpool-round-help" class="mt-1 break-words text-xs text-mist">block / 50</p>
             </div>
-            <div class="rounded-2xl border border-line bg-ink/70 p-4">
+            <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4">
               <dt class="text-xs uppercase tracking-widest text-mist">Current difficulty</dt>
-              <dd id="bitpool-difficulty" class="mt-2 font-display text-2xl">—</dd>
+              <dd id="bitpool-difficulty" class="metric-value mt-2 font-display">—</dd>
               <p class="mt-1 text-xs text-mist">Required training iterations</p>
             </div>
-            <div class="rounded-2xl border border-line bg-ink/70 p-4 sm:col-span-2 xl:col-span-1">
+            <div class="metric-card min-w-0 overflow-hidden rounded-2xl border border-line bg-ink/70 p-4 sm:col-span-2 xl:col-span-1">
               <dt class="text-xs uppercase tracking-widest text-mist">Total BTAI issuance</dt>
-              <dd id="bitpool-issuance" class="btai-amount mt-2 font-display text-2xl">
+              <dd id="bitpool-issuance" class="btai-amount metric-value mt-2 font-display">
                 <img src="/logo.svg?v=cubes" alt="" class="btai-logo" width="28" height="28" />
                 <span id="bitpool-issuance-value">—</span>
               </dd>
-              <p class="mt-1 text-xs text-mist">Hard cap 100,000,000 BTAI</p>
+              <p id="bitpool-issuance-cap" class="mt-1 break-words text-xs text-mist">/ 100,000,000 BTAI</p>
               <div class="mt-3 h-2 rounded-full bg-white/5"><div id="bitpool-issuance-bar" class="h-2 w-0 rounded-full bg-mint"></div></div>
             </div>
-            <div class="rounded-2xl border border-line bg-ink/70 p-4">
+            <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4">
               <dt class="text-xs uppercase tracking-widest text-mist">Active miners</dt>
-              <dd id="bitpool-miners" class="mt-2 font-display text-2xl">—</dd>
+              <dd id="bitpool-miners" class="metric-value mt-2 font-display">—</dd>
               <p class="mt-1 text-xs text-mist">Currently active miners</p>
             </div>
           </dl>
         </div>
 
-        <div class="mt-8 grid gap-6 xl:grid-cols-2">
+        <div class="mt-8 grid gap-6">
           <div class="min-w-0">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <h3 class="font-display text-xl">Latest blocks</h3>
@@ -1272,7 +1321,7 @@ cargo build --release</pre>
                     <th class="w-28 px-4 py-3 font-medium">Block</th>
                     <th class="px-4 py-3 font-medium">Hash</th>
                     <th class="w-28 px-4 py-3 font-medium">Extrinsics</th>
-                    <th class="w-28 px-4 py-3 font-medium">Time ago</th>
+                    <th class="w-32 px-4 py-3 font-medium">Time ago</th>
                   </tr>
                 </thead>
                 <tbody id="bitpool-blocks" class="divide-y divide-line/80 bg-ink/40">
@@ -1284,21 +1333,21 @@ cargo build --release</pre>
 
           <div class="min-w-0">
             <div class="flex flex-wrap items-center justify-between gap-3">
-              <h3 class="font-display text-xl">Active miners and round leaderboard</h3>
-              <p id="bitpool-pool-help" class="btai-amount shrink-0 whitespace-nowrap text-xs text-mist">
+              <h3 class="min-w-0 font-display text-xl">Active miners and round leaderboard</h3>
+              <p id="bitpool-pool-help" class="btai-amount min-w-0 text-xs text-mist">
                 <img src="/logo.svg?v=cubes" alt="" class="btai-logo" width="16" height="16" />
                 <span id="bitpool-pool-help-text">84 BTAI miner pool</span>
               </p>
             </div>
             <div class="table-scroll mt-4 min-w-0 rounded-2xl border border-line">
-              <table class="data-table min-w-[720px] text-left text-sm">
+              <table class="data-table min-w-[640px] text-left text-sm">
                 <thead class="bg-ink/80 text-xs uppercase tracking-widest text-mist">
                   <tr>
                     <th class="px-4 py-3 font-medium">Miner</th>
-                    <th class="w-44 px-4 py-3 font-medium">Status</th>
-                    <th class="w-28 px-4 py-3 font-medium">VRAM tier</th>
-                    <th class="w-28 px-4 py-3 font-medium">Work score</th>
-                    <th class="w-36 px-4 py-3 font-medium">Est. share</th>
+                    <th class="px-4 py-3 font-medium">Status</th>
+                    <th class="px-4 py-3 font-medium">VRAM tier</th>
+                    <th class="px-4 py-3 font-medium">Work score</th>
+                    <th class="px-4 py-3 font-medium">Est. share</th>
                   </tr>
                 </thead>
                 <tbody id="bitpool-leaderboard" class="divide-y divide-line/80 bg-ink/40">
@@ -1332,14 +1381,14 @@ cargo build --release</pre>
         </div>
 
         <dl class="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div class="rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Endpoint</dt><dd id="stat-endpoint" class="mt-2 break-all font-mono text-sm">—</dd></div>
-          <div class="rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Chain</dt><dd id="stat-chain" class="mt-2 font-display text-2xl">—</dd></div>
-          <div class="rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Best block</dt><dd id="stat-block" class="mt-2 font-display text-2xl">—</dd></div>
-          <div class="rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Peers</dt><dd id="stat-peers" class="mt-2 font-display text-2xl">—</dd></div>
-          <div class="rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Node</dt><dd id="stat-node" class="mt-2 text-sm">—</dd></div>
-          <div class="rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Syncing</dt><dd id="stat-sync" class="mt-2 text-sm">—</dd></div>
-          <div class="rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Token</dt><dd id="stat-token" class="mt-2 text-sm">—</dd></div>
-          <div class="rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Updated</dt><dd id="stat-updated" class="mt-2 text-sm">—</dd></div>
+          <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Endpoint</dt><dd id="stat-endpoint" class="mt-2 break-all font-mono text-sm">—</dd></div>
+          <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Chain</dt><dd id="stat-chain" class="metric-value mt-2 font-display">—</dd></div>
+          <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Best block</dt><dd id="stat-block" class="metric-value mt-2 font-display">—</dd></div>
+          <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Peers</dt><dd id="stat-peers" class="metric-value mt-2 font-display">—</dd></div>
+          <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Node</dt><dd id="stat-node" class="mt-2 break-words text-sm">—</dd></div>
+          <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Syncing</dt><dd id="stat-sync" class="mt-2 text-sm">—</dd></div>
+          <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Token</dt><dd id="stat-token" class="mt-2 text-sm">—</dd></div>
+          <div class="metric-card min-w-0 rounded-2xl border border-line bg-ink/70 p-4"><dt class="text-xs uppercase tracking-widest text-mist">Updated</dt><dd id="stat-updated" class="mt-2 text-sm">—</dd></div>
         </dl>
         <p id="status-error" class="mt-4 hidden text-sm text-gold"></p>
       </div>
@@ -2202,7 +2251,7 @@ cargo build --release</pre>
           cards.push(`
             <article class="rounded-2xl border ${status.finished ? "border-gold/40" : "border-line"} bg-ink/70 p-4">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <p class="font-medium text-white">Task #${id}${id === currentTaskId ? " · current task" : ""}</p>
+                <p class="font-medium text-white">${id === 0 ? "Baseline" : `Task #${id}`}${id === currentTaskId ? " · current task" : ""}</p>
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="${badgeClass}">${status.label}</span>
                   <p class="text-xs uppercase tracking-widest text-mist">${tier}</p>
@@ -2227,7 +2276,7 @@ cargo build --release</pre>
         const summary = `
           <div class="rounded-2xl border border-line bg-ink/70 p-4">
             <p class="font-medium text-white">Current round #${currentRound}</p>
-            <p class="mt-2 text-xs text-mist">Round progress ${roundProgress}/${BLOCKS_PER_ROUND} blocks · ${blocksLeft} blocks left in this round · current task #${currentTaskId}</p>
+            <p class="mt-2 text-xs text-mist">Round progress ${roundProgress}/${BLOCKS_PER_ROUND} blocks · ${blocksLeft} blocks left in this round · current task ${currentTaskId === 0 ? "Baseline" : `#${currentTaskId}`}</p>
           </div>`;
 
         ui.tasks.innerHTML = summary + (cards.join("") || `<p>No tasks published yet.</p>`) +
@@ -2301,7 +2350,7 @@ cargo build --release</pre>
               );
               const taskId = submitted ? submitted.event.data[0].toString() : "unknown";
               setStep("finalized");
-              setTxStatus(`Finalized · task #${taskId} is on-chain in ${status.asFinalized.toHex()}.`, "ok");
+              setTxStatus(`Finalized · ${formatTaskRef(taskId)} is on-chain in ${status.asFinalized.toHex()}.`, "ok");
               resolve(result);
             }
             if (status.isDropped || status.isInvalid || status.isUsurped || status.isFinalityTimeout) {
@@ -2581,7 +2630,6 @@ cargo build --release</pre>
       const totalWork = miners.reduce((sum, miner) => sum + miner.work, 0n);
       const pool = minerPoolForRound(round);
       if (poolUi.poolHelp) poolUi.poolHelp.textContent = `${formatBtai(pool, 2)} miner pool this round`;
-      if (poolUi.miners) poolUi.miners.textContent = miners.length.toLocaleString("en-US");
 
       if (!miners.length) {
         poolUi.leaderboard.innerHTML = `<tr><td colspan="5" class="px-4 py-6 text-mist">No miners are currently active.</td></tr>`;
@@ -2657,7 +2705,7 @@ cargo build --release</pre>
         if (poolUi.round) poolUi.round.textContent = `#${currentRound.toLocaleString("en-US")}`;
         if (poolUi.roundHelp) poolUi.roundHelp.textContent = `block ${latestBest.toLocaleString("en-US")} / ${BLOCKS_PER_ROUND} · computed round ${roundFromBlocks}`;
         if (poolUi.difficulty) poolUi.difficulty.textContent = formatInt(difficulty);
-        if (poolUi.issuance) poolUi.issuance.textContent = `${formatBtai(issued, 4)} / 100,000,000`;
+        if (poolUi.issuance) poolUi.issuance.textContent = formatBtai(issued, 4);
         if (poolUi.issuanceBar) poolUi.issuanceBar.style.width = `${Math.min(100, Math.max(0, issuedPct))}%`;
         if (poolUi.miners) poolUi.miners.textContent = liveActiveMiners.toLocaleString("en-US");
         if (poolUi.updated) poolUi.updated.textContent = `Updated ${new Date().toLocaleTimeString()}`;
@@ -3552,6 +3600,13 @@ cargo build --release</pre>
       const id = Number(taskId);
       if (!Number.isFinite(id)) return "—";
       return id > 0 ? "Custom Task" : "Baseline";
+    }
+
+    function formatTaskRef(taskId) {
+      if (taskId == null || taskId === "") return "—";
+      const id = Number(taskId);
+      if (!Number.isFinite(id)) return `task #${taskId}`;
+      return id === 0 ? "Baseline" : `task #${id}`;
     }
 
     function codecTaskId(codec) {
