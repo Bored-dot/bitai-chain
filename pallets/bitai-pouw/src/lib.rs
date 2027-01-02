@@ -1235,10 +1235,7 @@ pub mod pallet {
             Ok(())
         }
 
-        /// Publish a paid AI task identified by IPFS CIDs, a VRAM tier, bounty and epoch count.
-        ///
-        /// The `bounty` is reserved from the submitter immediately. Each completed epoch pays a
-        /// share of the remaining escrow to that round's winning miners. Unused funds are refunded
+        /// Publish a paid AI task. `bounty` is reserved immediately; unused escrow is refunded
         /// when the task is cancelled or finishes without winners.
         #[pallet::call_index(3)]
         #[pallet::weight(T::WeightInfo::submit_task())]
@@ -1336,9 +1333,7 @@ pub mod pallet {
 
         /// Commit a hash of the training proof. The payload is revealed in a later block.
         ///
-        /// Successful calls are feeless (`Pays::No`) so miners with 0 BTAI can participate.
-        /// Failed calls still pay the normal transaction fee.
-        /// Per-account and per-block rate limits stop spam.
+        /// Successful calls are feeless. Per-account and per-block rate limits stop spam.
         #[pallet::call_index(6)]
         #[pallet::weight((T::WeightInfo::commit_proof(), Pays::No))]
         pub fn commit_proof(
@@ -1350,9 +1345,7 @@ pub mod pallet {
         }
 
         /// Reveal Merkle root, loss values, gradient sketch, iteration count and model CID.
-        ///
-        /// Successful calls are feeless (`Pays::No`) so miners with 0 BTAI can participate.
-        /// Failed calls still pay the normal transaction fee.
+        /// Successful calls are feeless; failed calls still pay the normal transaction fee.
         #[pallet::call_index(7)]
         #[pallet::weight((T::WeightInfo::reveal_proof(), Pays::No))]
         pub fn reveal_proof(
@@ -1379,15 +1372,8 @@ pub mod pallet {
             Ok(Pays::No.into())
         }
 
-        /// Validator verification of a revealed proof using on-chain gradient cosine similarity.
-        ///
-        /// The caller must be a registered validator and must not be the miner. Similarity is
-        /// recomputed from the stored miner `gradient` and the validator's attested sketch.
-        /// The proof is accepted when the score is at least the configured threshold (0.995)
-        /// and the reported loss decreased.
-        /// During the initial `BootstrapBlocks` Fair Launch window, successful calls
-        /// are feeless (`Pays::No`) so a validator with 0 BTAI can verify the first rounds.
-        /// Failed calls still pay the normal transaction fee.
+        /// Verify a revealed proof by on-chain cosine similarity of the 64-element sketches.
+        /// Successful calls are feeless during `BootstrapBlocks`; failed calls still pay fees.
         #[pallet::call_index(8)]
         #[pallet::weight((T::WeightInfo::verify_proof(), Pays::No))]
         pub fn verify_proof(
@@ -1399,13 +1385,8 @@ pub mod pallet {
             Ok(Self::bootstrap_validator_pays().into())
         }
 
-        /// Report a fraudulent proof during the 100-block coinbase maturity window.
-        ///
-        /// Only an already-verified proof may be challenged. A reporter sketch that merely
-        /// differs from the stored miner sketch is not enough to slash. The claim is stored
-        /// until an independent validator quorum confirms the reporter's recomputed gradient
-        /// against the miner's reveal. If the reporter attests the honest miner sketch, the
-        /// false reporter is slashed immediately.
+        /// Challenge a verified proof during coinbase maturity. A matching honest sketch
+        /// slashes the reporter; otherwise the claim waits for an independent validator quorum.
         #[pallet::call_index(9)]
         #[pallet::weight(T::WeightInfo::report_fraud())]
         pub fn report_fraud(
@@ -1464,9 +1445,7 @@ pub mod pallet {
         ///
         /// The validator submits an attested gradient sketch. If that sketch matches the canary
         /// payload above the similarity threshold, the lazy validator is slashed.
-        /// During the initial `BootstrapBlocks` Fair Launch window, successful calls
-        /// are feeless (`Pays::No`) so a validator with 0 BTAI can answer the first canaries.
-        /// Failed calls still pay the normal transaction fee.
+        /// Successful calls are feeless during `BootstrapBlocks`; failed calls still pay fees.
         #[pallet::call_index(11)]
         #[pallet::weight((T::WeightInfo::verify_canary(), Pays::No))]
         pub fn verify_canary(

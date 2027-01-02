@@ -24,6 +24,7 @@ RUN pip install --upgrade pip \
     && pip install -r /app/requirements.txt
 
 COPY miner.py docker-entrypoint.sh /app/
+COPY bitai_miner /app/bitai_miner
 RUN chmod +x /app/docker-entrypoint.sh \
     && mkdir -p /app/artifacts \
     && chown -R miner:miner /app
