@@ -288,20 +288,29 @@ PY
   fi
 }
 
+# Hardware indexes do not publish the same torch builds as PyPI. Keep exact pins
+# that exist on each index and still support Python 3.10+.
+TORCH_PYPI_PIN="torch==2.14.1"
+TORCH_CPU_PIN="torch==2.14.1"
+TORCH_CUDA_PIN="torch==2.6.0"
+TORCH_ROCM63_PIN="torch==2.9.1"
+TORCH_ROCM62_PIN="torch==2.5.1"
+PIP_PIN="pip==26.3.1"
+
 install_torch() {
   if command -v nvidia-smi >/dev/null 2>&1; then
     echo "NVIDIA GPU detected, installing PyTorch with CUDA support."
-    python -m pip install torch --index-url https://download.pytorch.org/whl/cu124 \
-      || python -m pip install torch
+    python -m pip install "${TORCH_CUDA_PIN}" --index-url https://download.pytorch.org/whl/cu124 \
+      || python -m pip install "${TORCH_PYPI_PIN}"
   elif [[ -d /opt/rocm ]] || command -v rocminfo >/dev/null 2>&1 || command -v rocm-smi >/dev/null 2>&1; then
     echo "AMD ROCm detected, installing PyTorch with ROCm support."
-    python -m pip install torch --index-url https://download.pytorch.org/whl/rocm6.3 \
-      || python -m pip install torch --index-url https://download.pytorch.org/whl/rocm6.2 \
-      || python -m pip install torch
+    python -m pip install "${TORCH_ROCM63_PIN}" --index-url https://download.pytorch.org/whl/rocm6.3 \
+      || python -m pip install "${TORCH_ROCM62_PIN}" --index-url https://download.pytorch.org/whl/rocm6.2 \
+      || python -m pip install "${TORCH_PYPI_PIN}"
   else
     echo "No GPU found, installing the CPU build of PyTorch."
-    python -m pip install torch --index-url https://download.pytorch.org/whl/cpu \
-      || python -m pip install torch
+    python -m pip install "${TORCH_CPU_PIN}" --index-url https://download.pytorch.org/whl/cpu \
+      || python -m pip install "${TORCH_PYPI_PIN}"
   fi
 }
 
@@ -314,9 +323,11 @@ fi
 if [[ -n "$CURRENT_REQ_HASH" && "$STORED_REQ_HASH" == "$CURRENT_REQ_HASH" ]]; then
   echo "requirements.txt unchanged ($CURRENT_REQ_HASH); skipping pip install."
 else
-  python -m pip install --upgrade pip -q
+  python -m pip install --upgrade "${PIP_PIN}" -q
   install_torch
   python -m pip install -q -r "$ROOT/requirements.txt"
+  # requirements.txt pins the PyPI torch build; restore the hardware wheel after.
+  install_torch
   python -c "import rich, pynvml" >/dev/null
   printf '%s\n' "$CURRENT_REQ_HASH" > "$REQ_HASH_FILE"
 fi
@@ -340,8 +351,8 @@ ensure_optional_python_package() {
   echo "Baseline mining can continue; paid .parquet / LoRA rounds need this package."
 }
 
-ensure_optional_python_package "pyarrow" "pyarrow>=15.0.0" "Apache Parquet datasets need miner-client/requirements.txt."
-ensure_optional_python_package "transformers" "transformers>=4.40.0" "LoRA .safetensors adapters need miner-client/requirements.txt."
+ensure_optional_python_package "pyarrow" "pyarrow==25.0.1" "Apache Parquet datasets need miner-client/requirements.txt."
+ensure_optional_python_package "transformers" "transformers==5.20.2" "LoRA .safetensors adapters need miner-client/requirements.txt."
 
 rpc_host_port() {
   python - "$URL" <<'PY'
