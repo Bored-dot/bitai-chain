@@ -147,15 +147,19 @@ def test_training_complete_releases_memory_before_checkpoint_save(
 
     collects: list[int] = []
     empties: list[int] = []
+    # Build the CPU profile before reporting CUDA as available so detect_hardware()
+    # does not call torch.cuda.get_device_properties on CPU-only PyTorch builds.
+    profile = _cpu_profile()
     monkeypatch.setattr(miner, "release_host_and_device_memory", tracking_release)
     monkeypatch.setattr(miner, "save_state_dict_safetensors", tracking_save)
     monkeypatch.setattr(miner.gc, "collect", lambda: collects.append(1))
     monkeypatch.setattr(miner.torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(miner.torch.cuda, "empty_cache", lambda: empties.append(1))
+    monkeypatch.setattr(miner.torch.cuda, "ipc_collect", lambda: None)
     monkeypatch.setattr(miner.time, "sleep", lambda _seconds: None)
 
     with caplog.at_level("INFO", logger="bitai-miner"):
-        result = miner.train_round(_cpu_profile(), b"\x11" * 32, 2, "Tier1", tmp_path)
+        result = miner.train_round(profile, b"\x11" * 32, 2, "Tier1", tmp_path)
 
     assert result.model_path.exists()
     assert "training complete" in caplog.text
@@ -170,6 +174,7 @@ def test_release_host_and_device_memory_collects_and_empties_cuda(monkeypatch: p
     monkeypatch.setattr(miner.gc, "collect", lambda: collects.append(1))
     monkeypatch.setattr(miner.torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(miner.torch.cuda, "empty_cache", lambda: empties.append(1))
+    monkeypatch.setattr(miner.torch.cuda, "ipc_collect", lambda: None)
     miner.release_host_and_device_memory()
     assert collects == [1]
     assert empties == [1]

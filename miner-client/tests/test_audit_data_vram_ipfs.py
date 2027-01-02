@@ -169,11 +169,14 @@ def test_universal_cuda_oom_clears_cache_and_skips_round(
     def boom(self: miner.UniversalSafetensorsModel) -> torch.Tensor:
         raise torch.cuda.OutOfMemoryError("CUDA out of memory")
 
-    monkeypatch.setattr(torch.cuda, "empty_cache", fake_empty_cache)
-    monkeypatch.setattr(miner.UniversalSafetensorsModel, "projection_loss", boom)
-
+    # Build the CPU profile before reporting CUDA as available so detect_hardware()
+    # does not call real device APIs on CPU-only PyTorch builds.
     profile = _cpu_profile()
     profile.device = torch.device("cpu")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", fake_empty_cache)
+    monkeypatch.setattr(torch.cuda, "ipc_collect", lambda: None)
+    monkeypatch.setattr(miner.UniversalSafetensorsModel, "projection_loss", boom)
     with pytest.raises(RuntimeError, match="skipping round"):
         miner.train_round(
             profile,
